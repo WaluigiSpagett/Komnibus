@@ -4,6 +4,9 @@ import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.Entry
 import app.komibus.core.model.EntryType
 import app.komibus.core.model.PublicationStatus
+import app.komibus.core.model.ReadingMode
+import app.komibus.core.model.RepoKind
+import app.komibus.core.model.SubscribedRepo
 import app.komibus.core.model.Work
 import java.io.ByteArrayInputStream
 import java.io.InputStream
@@ -15,14 +18,29 @@ import java.util.zip.GZIPInputStream
 data class ImportedMihonBackup(
     val works: List<Work>,
     val entries: List<Entry>,
+    val repos: List<SubscribedRepo> = emptyList(),
+    val categoryNames: List<String> = emptyList(),
+    val sourceNamesById: Map<Long, String> = emptyMap(),
 )
 
 /**
- * Lightweight zero-dependency Protobuf wire-format decoder for Mihon/Tachiyomi `.tachibk` backups.
- * Unzips gzip stream and decodes `Backup` (field 1: repeated BackupManga) -> `BackupManga` & `BackupChapter`
- * into Komibus domain [Work] and [Entry] records.
+ * Zero-dependency Protobuf wire-format decoder for Tachiyomi / Mihon `.tachibk` and `.proto.gz` backups.
+ * Carries over:
+ * - Library works (`BackupManga`), metadata, `favorite` flag, and reading mode (`viewer_flags`)
+ * - Chapters (`BackupChapter`) with `read`, `lastPageRead`, `chapterNumber`, `scanlator`, `dateUpload`
+ * - Reading history timestamps (`BackupHistory`)
+ * - User categories (`BackupCategory`) preserved as tags on imported works
+ * - Source names (`BackupSource`)
+ * - Extension repositories (`BackupExtensionRepos`) auto-imported into Komibus's `SubscribedRepo` list
  */
 object MihonBackupImporter {
+
+    private data class RawCategory(val name: String, val order: Long)
+    private data class RawMangaRecord(
+        val work: Work,
+        val entries: List<Entry>,
+        val categoryOrders: List<Long>,
+    )
 
     fun parseTachibk(inputStream: InputStream): ImportedMihonBackup {
         val rawBytes = inputStream.readBytes()
@@ -32,27 +50,111 @@ object MihonBackupImporter {
             rawBytes
         }
 
-        val works = mutableListOf<Work>()
-        val entries = mutableListOf<Entry>()
+        val rawMangas = mutableListOf<RawMangaRecord>()
+        val rawCategories = mutableListOf<RawCategory>()
+        val sourceNames = linkedMapOf<Long, String>()
+        val repos = mutableListOf<SubscribedRepo>()
 
         val reader = ProtoWireReader(protoBytes)
         while (reader.hasRemaining()) {
             val tag = reader.readVarint()
             val fieldNum = (tag ushr 3).toInt()
             val wireType = (tag and 0x7).toInt()
-            if (fieldNum == 1 && wireType == 2) {
-                val mangaBytes = reader.readBytes()
-                val (work, mangaEntries) = parseBackupManga(mangaBytes)
-                works += work
-                entries += mangaEntries
-            } else {
-                reader.skip(wireType)
+            when {
+                fieldNum == 1 && wireType == 2 -> rawMangas += parseBackupManga(reader.readBytes())
+                fieldNum == 2 && wireType == 2 -> parseBackupCategory(reader.readBytes())?.let { rawCategories += it }
+                fieldNum == 101 && wireType == 2 -> parseBackupSource(reader.readBytes())?.let { (id, name) ->
+                    sourceNames[id] = name
+                }
+                fieldNum == 106 && wireType == 2 -> parseBackupExtensionRepo(reader.readBytes())?.let { repos += it }
+                else -> reader.skip(wireType)
             }
         }
-        return ImportedMihonBackup(works = works, entries = entries)
+
+        val categoryByOrder = rawCategories.associate { it.order to it.name }
+        val works = rawMangas.map { rec ->
+            val mappedCats = rec.categoryOrders.mapNotNull { categoryByOrder[it] }
+            if (mappedCats.isEmpty()) {
+                rec.work
+            } else {
+                rec.work.copy(genres = (rec.work.genres + mappedCats).distinct())
+            }
+        }
+        val entries = rawMangas.flatMap { it.entries }
+
+        return ImportedMihonBackup(
+            works = works,
+            entries = entries,
+            repos = repos.distinctBy { it.indexUrl },
+            categoryNames = rawCategories.sortedBy { it.order }.map { it.name },
+            sourceNamesById = sourceNames,
+        )
     }
 
-    private fun parseBackupManga(bytes: ByteArray): Pair<Work, List<Entry>> {
+    private fun parseBackupCategory(bytes: ByteArray): RawCategory? {
+        var name = ""
+        var order = 0L
+        val r = ProtoWireReader(bytes)
+        while (r.hasRemaining()) {
+            val tag = r.readVarint()
+            val field = (tag ushr 3).toInt()
+            val wire = (tag and 0x7).toInt()
+            when {
+                field == 1 && wire == 2 -> name = r.readString()
+                field == 2 && wire == 0 -> order = r.readVarint()
+                else -> r.skip(wire)
+            }
+        }
+        return name.takeIf { it.isNotBlank() }?.let { RawCategory(it, order) }
+    }
+
+    private fun parseBackupSource(bytes: ByteArray): Pair<Long, String>? {
+        var name = ""
+        var sourceId = 0L
+        val r = ProtoWireReader(bytes)
+        while (r.hasRemaining()) {
+            val tag = r.readVarint()
+            val field = (tag ushr 3).toInt()
+            val wire = (tag and 0x7).toInt()
+            when {
+                field == 1 && wire == 2 -> name = r.readString()
+                field == 2 && wire == 0 -> sourceId = r.readVarint()
+                else -> r.skip(wire)
+            }
+        }
+        return if (sourceId != 0L && name.isNotBlank()) sourceId to name else null
+    }
+
+    private fun parseBackupExtensionRepo(bytes: ByteArray): SubscribedRepo? {
+        var baseUrl = ""
+        var name = ""
+        var shortName = ""
+        val r = ProtoWireReader(bytes)
+        while (r.hasRemaining()) {
+            val tag = r.readVarint()
+            val field = (tag ushr 3).toInt()
+            val wire = (tag and 0x7).toInt()
+            when {
+                field == 1 && wire == 2 -> baseUrl = r.readString()
+                field == 2 && wire == 2 -> name = r.readString()
+                field == 3 && wire == 2 -> shortName = r.readString()
+                else -> r.skip(wire)
+            }
+        }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        if (!cleanBase.startsWith("http://") && !cleanBase.startsWith("https://")) return null
+        val indexUrl = if (cleanBase.endsWith(".json")) cleanBase else "$cleanBase/index.min.json"
+        val displayName = name.ifBlank { shortName }.ifBlank { cleanBase }
+        return SubscribedRepo(
+            id = "mihon-repo:${indexUrl.stableId()}",
+            kind = RepoKind.MIHON_EXTENSIONS,
+            name = displayName,
+            indexUrl = indexUrl,
+            enabled = true,
+        )
+    }
+
+    private fun parseBackupManga(bytes: ByteArray): RawMangaRecord {
         var sourceNum = 0L
         var url = ""
         var title = ""
@@ -63,7 +165,11 @@ object MihonBackupImporter {
         var status = 0
         var thumbUrl: String? = null
         var dateAdded = System.currentTimeMillis()
+        var favorite = true
+        var viewerFlags = 0
+        val categoryOrders = mutableListOf<Long>()
         val rawChapters = mutableListOf<ByteArray>()
+        val historyByChapterUrl = mutableMapOf<String, Long>()
 
         val r = ProtoWireReader(bytes)
         while (r.hasRemaining()) {
@@ -82,6 +188,17 @@ object MihonBackupImporter {
                 field == 9 && wire == 2 -> thumbUrl = r.readString()
                 field == 10 && wire == 0 -> dateAdded = r.readVarint()
                 field == 16 && wire == 2 -> rawChapters += r.readBytes()
+                field == 17 && wire == 0 -> categoryOrders += r.readVarint()
+                field == 17 && wire == 2 -> {
+                    val packed = ProtoWireReader(r.readBytes())
+                    while (packed.hasRemaining()) categoryOrders += packed.readVarint()
+                }
+                field == 100 && wire == 0 -> favorite = r.readVarint() != 0L
+                field == 103 && wire == 0 -> viewerFlags = r.readVarint().toInt()
+                field == 104 && wire == 2 -> parseBackupHistory(r.readBytes())?.let { (chUrl, lastRead) ->
+                    val prev = historyByChapterUrl[chUrl] ?: 0L
+                    if (lastRead > prev) historyByChapterUrl[chUrl] = lastRead
+                }
                 else -> r.skip(wire)
             }
         }
@@ -89,7 +206,9 @@ object MihonBackupImporter {
         val sourceId = "mihon-apk:$sourceNum"
         val workId = "$sourceId::$url".stableId()
         val lowerGenres = genres.map { it.lowercase() }
+        val readingModeOverride = mapViewerFlags(viewerFlags)
         val format = when {
+            readingModeOverride == ReadingMode.WEBTOON_VERTICAL -> ComicFormat.WEBTOON
             lowerGenres.any { it.contains("webtoon") || it.contains("manhwa") || it.contains("long strip") } -> ComicFormat.WEBTOON
             lowerGenres.any { it.contains("comic") || it.contains("marvel") || it.contains("dc") } -> ComicFormat.WESTERN_COMIC
             else -> ComicFormat.MANGA
@@ -113,16 +232,38 @@ object MihonBackupImporter {
                 6 -> PublicationStatus.HIATUS
                 else -> PublicationStatus.UNKNOWN
             },
-            inLibrary = true,
+            inLibrary = favorite,
+            readingModeOverride = readingModeOverride,
             addedAtEpochMs = dateAdded,
             updatedAtEpochMs = System.currentTimeMillis(),
         )
 
-        val entries = rawChapters.map { chBytes -> parseBackupChapter(workId, chBytes) }
-        return work to entries
+        val entries = rawChapters.map { chBytes -> parseBackupChapter(workId, chBytes, historyByChapterUrl) }
+        return RawMangaRecord(work = work, entries = entries, categoryOrders = categoryOrders)
     }
 
-    private fun parseBackupChapter(workId: String, bytes: ByteArray): Entry {
+    private fun parseBackupHistory(bytes: ByteArray): Pair<String, Long>? {
+        var url = ""
+        var lastRead = 0L
+        val r = ProtoWireReader(bytes)
+        while (r.hasRemaining()) {
+            val tag = r.readVarint()
+            val field = (tag ushr 3).toInt()
+            val wire = (tag and 0x7).toInt()
+            when {
+                field == 1 && wire == 2 -> url = r.readString()
+                field == 2 && wire == 0 -> lastRead = r.readVarint()
+                else -> r.skip(wire)
+            }
+        }
+        return if (url.isNotBlank() && lastRead > 0L) url to lastRead else null
+    }
+
+    private fun parseBackupChapter(
+        workId: String,
+        bytes: ByteArray,
+        historyByChapterUrl: Map<String, Long>,
+    ): Entry {
         var url = ""
         var name = ""
         var scanlator: String? = null
@@ -148,6 +289,9 @@ object MihonBackupImporter {
             }
         }
 
+        val historyTs = historyByChapterUrl[url]
+        val lastReadTs = historyTs ?: if (read || lastPageRead > 0) System.currentTimeMillis() else null
+
         return Entry(
             id = "$workId::$url".stableId(),
             workId = workId,
@@ -159,8 +303,18 @@ object MihonBackupImporter {
             isRead = read,
             lastPageRead = lastPageRead,
             publishedAtEpochMs = dateUpload.takeIf { it > 0L },
-            lastReadAtEpochMs = if (read || lastPageRead > 0) System.currentTimeMillis() else null,
+            lastReadAtEpochMs = lastReadTs,
         )
+    }
+
+    /**
+     * Maps Tachiyomi/Mihon `ReadingModeType` bitmask (lower bits of `viewer_flags`) into Komibus [ReadingMode].
+     */
+    private fun mapViewerFlags(viewerFlags: Int): ReadingMode? = when (viewerFlags and 0x07) {
+        1 -> ReadingMode.SINGLE_PAGE_LTR
+        2 -> ReadingMode.SINGLE_PAGE_RTL
+        4, 5 -> ReadingMode.WEBTOON_VERTICAL
+        else -> null
     }
 
     private class ProtoWireReader(private val data: ByteArray) {
@@ -208,6 +362,6 @@ object MihonBackupImporter {
         }
     }
 
-    private fun String.stableId(): String =
+    internal fun String.stableId(): String =
         MessageDigest.getInstance("SHA-1").digest(toByteArray()).joinToString("") { "%02x".format(it) }.take(20)
 }

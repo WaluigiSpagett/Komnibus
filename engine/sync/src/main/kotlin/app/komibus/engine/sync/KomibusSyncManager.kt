@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.documentfile.provider.DocumentFile
 import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.PullListDao
 import app.komibus.core.database.dao.ReadingGuideDao
@@ -28,6 +29,9 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.ByteArrayInputStream
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -38,15 +42,40 @@ data class WebDavConfig(
     val password: String = "",
 )
 
+@Serializable
+private data class PendingGoogleAuth(
+    val clientId: String,
+    val codeVerifier: String,
+    val state: String,
+)
+
 data class SyncSummary(
     val worksCount: Int,
     val entriesCount: Int,
     val guidesCount: Int,
+    val reposCount: Int = 0,
 )
 
+data class DailyBackupResult(
+    val uploadedDriveFiles: List<String> = emptyList(),
+    val savedLocalFiles: List<String> = emptyList(),
+    val prunedCount: Int = 0,
+    val worksCount: Int = 0,
+    val entriesCount: Int = 0,
+) {
+    fun summaryMessage(): String {
+        val destinations = buildList {
+            if (uploadedDriveFiles.isNotEmpty()) add("Google Drive (${uploadedDriveFiles.size} file${if (uploadedDriveFiles.size == 1) "" else "s"})")
+            if (savedLocalFiles.isNotEmpty()) add("Backup Folder (${savedLocalFiles.size} file${if (savedLocalFiles.size == 1) "" else "s"})")
+        }.joinToString(" & ")
+        val prunedPart = if (prunedCount > 0) ", pruned $prunedCount old" else ""
+        return "Backed up $worksCount series ($entriesCount chapters) to $destinations$prunedPart."
+    }
+}
+
 /**
- * Coordinates local-first Snapshot export/import, Mihon `.tachibk` migration,
- * and BYO WebDAV / Nextcloud two-way merge sync.
+ * Coordinates local-first Snapshot export/import, full Tachiyomi/Mihon `.tachibk` migration & export,
+ * daily automatic Google Drive / SAF folder backups with retention pruning, and BYO WebDAV sync.
  */
 @Singleton
 class KomibusSyncManager @Inject constructor(
@@ -57,6 +86,7 @@ class KomibusSyncManager @Inject constructor(
     private val pullListDao: PullListDao,
     private val repoDao: SubscribedRepoDao,
     private val okHttpClient: OkHttpClient,
+    private val googleDriveClient: GoogleDriveBackupClient,
     private val dataStore: DataStore<Preferences>,
 ) {
     private val json = Json {
@@ -66,14 +96,126 @@ class KomibusSyncManager @Inject constructor(
     }
 
     private val webDavKey = stringPreferencesKey("byo_webdav_config")
+    private val googleDriveKey = stringPreferencesKey("google_drive_backup_config")
+    private val pendingGoogleAuthKey = stringPreferencesKey("google_drive_pending_oauth")
 
     val webDavConfig: Flow<WebDavConfig> = dataStore.data.map { prefs ->
         prefs[webDavKey]?.let { runCatching { json.decodeFromString<WebDavConfig>(it) }.getOrNull() }
             ?: WebDavConfig()
     }
 
+    val googleDriveConfig: Flow<GoogleDriveConfig> = dataStore.data.map { prefs ->
+        prefs[googleDriveKey]?.let { runCatching { json.decodeFromString<GoogleDriveConfig>(it) }.getOrNull() }
+            ?: GoogleDriveConfig()
+    }
+
     suspend fun saveWebDavConfig(config: WebDavConfig) {
         dataStore.edit { it[webDavKey] = json.encodeToString(config) }
+    }
+
+    suspend fun saveGoogleDriveConfig(config: GoogleDriveConfig) {
+        dataStore.edit { it[googleDriveKey] = json.encodeToString(config) }
+        DailyBackupWorker.syncSchedule(
+            context = context,
+            enabled = config.dailyBackupEnabled && config.hasAnyDailyDestination,
+            requiresNetwork = config.isConnected && config.localSafFolderUri.isBlank(),
+        )
+    }
+
+    suspend fun beginGoogleDriveAuth(clientId: String): PkceAuthRequest {
+        val cleanId = clientId.trim()
+        require(cleanId.isNotBlank()) { "Enter your Google OAuth Client ID first." }
+        val authReq = GoogleDriveOAuth.buildAuthorizeRequest(cleanId)
+        val pending = PendingGoogleAuth(
+            clientId = cleanId,
+            codeVerifier = authReq.codeVerifier,
+            state = authReq.state,
+        )
+        dataStore.edit { prefs ->
+            prefs[pendingGoogleAuthKey] = json.encodeToString(pending)
+            val existing = prefs[googleDriveKey]?.let {
+                runCatching { json.decodeFromString<GoogleDriveConfig>(it) }.getOrNull()
+            } ?: GoogleDriveConfig()
+            prefs[googleDriveKey] = json.encodeToString(existing.copy(clientId = cleanId))
+        }
+        return authReq
+    }
+
+    suspend fun completeGoogleDriveAuth(callbackUri: Uri): Result<GoogleDriveConfig> = withContext(Dispatchers.IO) {
+        runCatching {
+            val error = callbackUri.getQueryParameter("error")
+            if (!error.isNullOrBlank()) {
+                error("Google sign-in cancelled or denied ($error).")
+            }
+            val code = callbackUri.getQueryParameter("code")
+                ?: error("Missing OAuth authorization code in redirect URI.")
+            val returnedState = callbackUri.getQueryParameter("state")
+
+            val pendingRaw = dataStore.data.first()[pendingGoogleAuthKey]
+                ?: error("No pending Google Drive sign-in request found. Please start sign-in again.")
+            val pending = json.decodeFromString<PendingGoogleAuth>(pendingRaw)
+            check(returnedState == pending.state) { "OAuth state mismatch. Please retry Google Drive sign-in." }
+
+            val exchanged = googleDriveClient.exchangeAuthCode(
+                clientId = pending.clientId,
+                authCode = code,
+                codeVerifier = pending.codeVerifier,
+            ).getOrThrow()
+
+            val current = googleDriveConfig.first()
+            val merged = current.copy(
+                clientId = exchanged.clientId,
+                accessToken = exchanged.accessToken,
+                refreshToken = exchanged.refreshToken.ifBlank { current.refreshToken },
+                tokenExpiresAtEpochMs = exchanged.tokenExpiresAtEpochMs,
+                accountEmail = exchanged.accountEmail.ifBlank { current.accountEmail },
+                folderId = exchanged.folderId,
+                dailyBackupEnabled = true,
+            )
+            dataStore.edit { prefs ->
+                prefs.remove(pendingGoogleAuthKey)
+                prefs[googleDriveKey] = json.encodeToString(merged)
+            }
+            DailyBackupWorker.syncSchedule(
+                context = context,
+                enabled = true,
+                requiresNetwork = merged.localSafFolderUri.isBlank(),
+            )
+            merged
+        }
+    }
+
+    suspend fun disconnectGoogleDrive() {
+        val current = googleDriveConfig.first()
+        val updated = current.copy(
+            accessToken = "",
+            refreshToken = "",
+            tokenExpiresAtEpochMs = 0L,
+            accountEmail = "",
+            folderId = "",
+            dailyBackupEnabled = current.localSafFolderUri.isNotBlank() && current.dailyBackupEnabled,
+        )
+        saveGoogleDriveConfig(updated)
+    }
+
+    suspend fun updateDailyBackupSettings(
+        dailyEnabled: Boolean? = null,
+        includeTachibk: Boolean? = null,
+        includeKomibusJson: Boolean? = null,
+        retentionCount: Int? = null,
+        localSafFolderUri: String? = null,
+        clientId: String? = null,
+    ) {
+        val cur = googleDriveConfig.first()
+        val updated = cur.copy(
+            dailyBackupEnabled = dailyEnabled ?: cur.dailyBackupEnabled,
+            includeTachibk = includeTachibk ?: cur.includeTachibk,
+            includeKomibusJson = includeKomibusJson ?: cur.includeKomibusJson,
+            retentionCount = (retentionCount ?: cur.retentionCount).coerceIn(1, 30),
+            localSafFolderUri = localSafFolderUri ?: cur.localSafFolderUri,
+            clientId = clientId?.trim() ?: cur.clientId,
+        )
+        saveGoogleDriveConfig(updated)
     }
 
     suspend fun exportLocalSnapshot(): KomibusSyncSnapshot = withContext(Dispatchers.IO) {
@@ -96,7 +238,18 @@ class KomibusSyncManager @Inject constructor(
             context.contentResolver.openOutputStream(uri)?.use { out ->
                 out.write(payload.toByteArray(Charsets.UTF_8))
             } ?: error("Unable to open destination file")
-            SyncSummary(snapshot.works.size, snapshot.entries.size, snapshot.guides.size)
+            SyncSummary(snapshot.works.size, snapshot.entries.size, snapshot.guides.size, snapshot.repos.size)
+        }
+    }
+
+    suspend fun exportMihonBackupToUri(uri: Uri): Result<SyncSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val snapshot = exportLocalSnapshot()
+            val tachibkBytes = MihonBackupExporter.encodeTachibk(snapshot)
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(tachibkBytes)
+            } ?: error("Unable to open destination .tachibk file")
+            SyncSummary(snapshot.works.size, snapshot.entries.size, snapshot.guides.size, snapshot.repos.size)
         }
     }
 
@@ -107,7 +260,7 @@ class KomibusSyncManager @Inject constructor(
             val remote = json.decodeFromString<KomibusSyncSnapshot>(raw)
             val merged = SyncMergeEngine.merge(exportLocalSnapshot(), remote)
             persistSnapshot(merged)
-            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size)
+            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
         }
     }
 
@@ -116,16 +269,181 @@ class KomibusSyncManager @Inject constructor(
             val imported = context.contentResolver.openInputStream(uri)?.use { stream ->
                 MihonBackupImporter.parseTachibk(stream)
             } ?: error("Unable to open .tachibk backup")
-
-            val remoteSnap = KomibusSyncSnapshot(
-                exportedAtEpochMs = System.currentTimeMillis(),
-                works = imported.works,
-                entries = imported.entries,
-            )
-            val merged = SyncMergeEngine.merge(exportLocalSnapshot(), remoteSnap)
-            persistSnapshot(merged)
-            SyncSummary(imported.works.size, imported.entries.size, 0)
+            mergeImportedMihonBackup(imported)
         }
+    }
+
+    private suspend fun mergeImportedMihonBackup(imported: ImportedMihonBackup): SyncSummary {
+        val remoteSnap = KomibusSyncSnapshot(
+            exportedAtEpochMs = System.currentTimeMillis(),
+            works = imported.works,
+            entries = imported.entries,
+            repos = imported.repos,
+        )
+        val merged = SyncMergeEngine.merge(exportLocalSnapshot(), remoteSnap)
+        persistSnapshot(merged)
+        return SyncSummary(
+            worksCount = imported.works.size,
+            entriesCount = imported.entries.size,
+            guidesCount = 0,
+            reposCount = imported.repos.size,
+        )
+    }
+
+    /**
+     * Runs a daily backup to Google Drive (if connected) and/or local SAF backup folder (if configured),
+     * writing Tachiyomi/Mihon `.tachibk` and/or Komibus `.komibus.json` backups and pruning older copies.
+     */
+    suspend fun runDailyBackupNow(): Result<DailyBackupResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            var cfg = googleDriveConfig.first()
+            require(cfg.hasAnyDailyDestination) {
+                "Connect Google Drive or choose a Backup Folder before running a backup."
+            }
+            val wantTachibk = cfg.includeTachibk || !cfg.includeKomibusJson
+            val wantJson = cfg.includeKomibusJson
+
+            val snapshot = exportLocalSnapshot()
+            val dateStamp = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val tachibkName = "komibus-$dateStamp.tachibk"
+            val jsonName = "komibus-$dateStamp.komibus.json"
+            val tachibkBytes = if (wantTachibk) MihonBackupExporter.encodeTachibk(snapshot) else null
+            val jsonBytes = if (wantJson) json.encodeToString(snapshot).toByteArray(Charsets.UTF_8) else null
+
+            val uploadedDrive = mutableListOf<String>()
+            val savedLocal = mutableListOf<String>()
+            var pruned = 0
+
+            // 1. Google Drive REST API v3 upload + retention pruning
+            if (cfg.isConnected) {
+                cfg = googleDriveClient.ensureFreshToken(cfg).getOrThrow()
+                val folderId = cfg.folderId.ifBlank {
+                    googleDriveClient.ensureBackupFolder(cfg.accessToken, cfg.folderName)
+                }
+                cfg = cfg.copy(folderId = folderId)
+
+                if (tachibkBytes != null) {
+                    googleDriveClient.uploadBackupFile(
+                        accessToken = cfg.accessToken,
+                        folderId = folderId,
+                        fileName = tachibkName,
+                        mimeType = "application/octet-stream",
+                        bytes = tachibkBytes,
+                    )
+                    uploadedDrive += tachibkName
+                }
+                if (jsonBytes != null) {
+                    googleDriveClient.uploadBackupFile(
+                        accessToken = cfg.accessToken,
+                        folderId = folderId,
+                        fileName = jsonName,
+                        mimeType = "application/json",
+                        bytes = jsonBytes,
+                    )
+                    uploadedDrive += jsonName
+                }
+
+                val allDriveFiles = googleDriveClient.listBackups(cfg.accessToken, folderId)
+                val toDelete = GoogleDriveOAuth.selectFilesToPrune(allDriveFiles, cfg.retentionCount)
+                for (oldFile in toDelete) {
+                    if (googleDriveClient.deleteFile(cfg.accessToken, oldFile.id)) {
+                        pruned += 1
+                    }
+                }
+            }
+
+            // 2. Optional SAF folder daily backup (works with local folders or Google Drive sync apps)
+            if (cfg.localSafFolderUri.isNotBlank()) {
+                val treeUri = Uri.parse(cfg.localSafFolderUri)
+                val folder = DocumentFile.fromTreeUri(context, treeUri)
+                if (folder != null && folder.canWrite()) {
+                    if (tachibkBytes != null) {
+                        writeDocumentFile(folder, tachibkName, "application/octet-stream", tachibkBytes)
+                        savedLocal += tachibkName
+                    }
+                    if (jsonBytes != null) {
+                        writeDocumentFile(folder, jsonName, "application/json", jsonBytes)
+                        savedLocal += jsonName
+                    }
+                    pruned += pruneSafFolder(folder, cfg.retentionCount)
+                }
+            }
+
+            val result = DailyBackupResult(
+                uploadedDriveFiles = uploadedDrive,
+                savedLocalFiles = savedLocal,
+                prunedCount = pruned,
+                worksCount = snapshot.works.size,
+                entriesCount = snapshot.entries.size,
+            )
+
+            saveGoogleDriveConfig(
+                cfg.copy(
+                    lastBackupEpochMs = System.currentTimeMillis(),
+                    lastBackupSummary = result.summaryMessage(),
+                ),
+            )
+            result
+        }
+    }
+
+    suspend fun listGoogleDriveBackups(): Result<List<GoogleDriveBackupFile>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawCfg = googleDriveConfig.first()
+            require(rawCfg.isConnected) { "Connect Google Drive first." }
+            val fresh = googleDriveClient.ensureFreshToken(rawCfg).getOrThrow()
+            val folderId = fresh.folderId.ifBlank {
+                googleDriveClient.ensureBackupFolder(fresh.accessToken, fresh.folderName)
+            }
+            if (fresh != rawCfg || folderId != fresh.folderId) {
+                saveGoogleDriveConfig(fresh.copy(folderId = folderId))
+            }
+            googleDriveClient.listBackups(fresh.accessToken, folderId)
+        }
+    }
+
+    suspend fun restoreFromGoogleDrive(file: GoogleDriveBackupFile): Result<SyncSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawCfg = googleDriveConfig.first()
+            val fresh = googleDriveClient.ensureFreshToken(rawCfg).getOrThrow()
+            val bytes = googleDriveClient.downloadFileBytes(fresh.accessToken, file.id)
+            if (file.isTachibk) {
+                val imported = MihonBackupImporter.parseTachibk(ByteArrayInputStream(bytes))
+                mergeImportedMihonBackup(imported)
+            } else {
+                val remote = json.decodeFromString<KomibusSyncSnapshot>(bytes.toString(Charsets.UTF_8))
+                val merged = SyncMergeEngine.merge(exportLocalSnapshot(), remote)
+                persistSnapshot(merged)
+                SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
+            }
+        }
+    }
+
+    private fun writeDocumentFile(
+        folder: DocumentFile,
+        fileName: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ) {
+        folder.findFile(fileName)?.delete()
+        val created = folder.createFile(mimeType, fileName) ?: error("Unable to create $fileName in backup folder")
+        context.contentResolver.openOutputStream(created.uri)?.use { out ->
+            out.write(bytes)
+        } ?: error("Unable to write $fileName in backup folder")
+    }
+
+    private fun pruneSafFolder(folder: DocumentFile, keepCount: Int): Int {
+        val safeKeep = keepCount.coerceAtLeast(1)
+        val children = folder.listFiles()
+            .filter { it.isFile && it.name != null }
+            .sortedByDescending { it.lastModified() }
+        val oldTachibk = children.filter { it.name!!.endsWith(".tachibk", ignoreCase = true) }.drop(safeKeep)
+        val oldJson = children.filter { it.name!!.endsWith(".komibus.json", ignoreCase = true) }.drop(safeKeep)
+        var deleted = 0
+        for (doc in oldTachibk + oldJson) {
+            if (doc.delete()) deleted += 1
+        }
+        return deleted
     }
 
     /**
@@ -174,7 +492,7 @@ class KomibusSyncManager @Inject constructor(
                 }
             }
 
-            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size)
+            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
         }
     }
 

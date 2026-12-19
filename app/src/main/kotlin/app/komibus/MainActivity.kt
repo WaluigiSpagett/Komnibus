@@ -1,7 +1,9 @@
 package app.komibus
 
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -10,12 +12,15 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import app.komibus.core.datastore.UserPreferences
 import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.ThemeColorMode
 import app.komibus.core.ui.theme.KomibusTheme
+import app.komibus.engine.sync.KomibusSyncManager
 import app.komibus.ui.KomibusRoot
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 @AndroidEntryPoint
@@ -24,8 +29,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var preferencesRepository: UserPreferencesRepository
 
+    @Inject
+    lateinit var syncManager: KomibusSyncManager
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleOAuthIntent(intent)
         enableEdgeToEdge()
         setContent {
             val prefs by preferencesRepository.preferences.collectAsStateWithLifecycle(
@@ -50,6 +59,36 @@ class MainActivity : ComponentActivity() {
                 dynamicColor = prefs.useDynamicColor,
             ) {
                 KomibusRoot()
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleOAuthIntent(intent)
+    }
+
+    private fun handleOAuthIntent(intent: Intent?) {
+        val data = intent?.data ?: return
+        if (data.scheme == "app.komibus" && data.path == "/oauth2redirect") {
+            lifecycleScope.launch {
+                syncManager.completeGoogleDriveAuth(data)
+                    .onSuccess { cfg ->
+                        val account = cfg.accountEmail.ifBlank { "Google Drive" }
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Connected $account — Daily backups enabled!",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    .onFailure { err ->
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Google Drive sign-in failed: ${err.message}",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
             }
         }
     }

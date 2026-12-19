@@ -41,7 +41,7 @@ Komibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial 
 - **Self-Hosted (`:source:selfhosted`)**: Native **Komga REST v1** and **OPDS 1.2 + OPDS-PSE** (Kavita, Ubooquity, Calibre-Web).
 - **Mihon / Tachiyomi Compatibility (`:source:mihon-compat`)**: Clean-room ABI shim, `index.min.json` repo parser, SHA-256 certificate trust store, `PathClassLoader` plugin loader, and `FileProvider` APK installer.
 - **Sandboxed QuickJS Plugins (`:source:quickjs`)**: Memory-capped (`32MB` RAM) JavaScript extension runtime with TypeScript SDK (`sdk/quickjs-ext-sdk/komibus-ext-sdk.d.ts`) and shared WebView cookie jar.
-- **Portable Sync & Backups (`:engine:sync`)**: Deterministic "max progress wins" JSON snapshot export/import, 2-way WebDAV sync, and zero-dependency `.tachibk` (Tachiyomi/Mihon) Protobuf backup importer.
+- **Portable Sync & Backups (`:engine:sync`)**: Full two-way Tachiyomi/Mihon `.tachibk` import & export (library, chapter progress, history, categories & extension repos), **automatic daily Google Drive backups** (OAuth 2.0 PKCE `drive.file` + retention pruning + one-tap cloud restore — see [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)), daily SAF folder backups, JSON snapshot merge, and WebDAV 2-way sync.
 
 ---
 

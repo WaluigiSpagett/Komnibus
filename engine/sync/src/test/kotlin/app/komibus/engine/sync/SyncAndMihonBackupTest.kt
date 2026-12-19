@@ -1,8 +1,14 @@
 package app.komibus.engine.sync
 
+import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.Entry
+import app.komibus.core.model.PublicationStatus
+import app.komibus.core.model.ReadingMode
+import app.komibus.core.model.RepoKind
+import app.komibus.core.model.SubscribedRepo
 import app.komibus.core.model.Work
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -30,13 +36,17 @@ class SyncAndMihonBackupTest {
     }
 
     @Test
-    fun `decodes gzipped protobuf tachibk backup into Komibus works and entries`() {
+    fun `decodes gzipped protobuf tachibk backup including categories, history, viewer flags, and extension repos`() {
         val chapterBytes = buildProto {
             writeString(1, "/manga/berserk/ch1")
             writeString(2, "Chapter 1: The Black Swordsman")
             writeVarint(4, 1L) // read = true
             writeVarint(6, 42L) // lastPageRead = 42
             writeFloat32(9, 1.0f)
+        }
+        val historyBytes = buildProto {
+            writeString(1, "/manga/berserk/ch1")
+            writeVarint(2, 1734500000000L)
         }
         val mangaBytes = buildProto {
             writeVarint(1, 123456L) // source id
@@ -46,9 +56,23 @@ class SyncAndMihonBackupTest {
             writeString(7, "Dark Fantasy")
             writeVarint(8, 1L) // ONGOING
             writeBytes(16, chapterBytes)
+            writeVarint(17, 2L) // category order 2
+            writeVarint(100, 1L) // favorite = true
+            writeVarint(103, 2L) // RTL viewer
+            writeBytes(104, historyBytes)
+        }
+        val categoryBytes = buildProto {
+            writeString(1, "Favorites")
+            writeVarint(2, 2L)
+        }
+        val repoBytes = buildProto {
+            writeString(1, "https://example.org/mihon-repo")
+            writeString(2, "Community Repo")
         }
         val backupProto = buildProto {
             writeBytes(1, mangaBytes)
+            writeBytes(2, categoryBytes)
+            writeBytes(106, repoBytes)
         }
 
         val gzipOut = ByteArrayOutputStream()
@@ -56,15 +80,113 @@ class SyncAndMihonBackupTest {
 
         val imported = MihonBackupImporter.parseTachibk(ByteArrayInputStream(gzipOut.toByteArray()))
         assertEquals(1, imported.works.size)
-        assertEquals("Berserk", imported.works.first().title)
-        assertEquals("mihon-apk:123456", imported.works.first().sourceId)
-        assertEquals(listOf("Kentaro Miura"), imported.works.first().authors)
+        val work = imported.works.first()
+        assertEquals("Berserk", work.title)
+        assertEquals("mihon-apk:123456", work.sourceId)
+        assertEquals(listOf("Kentaro Miura"), work.authors)
+        assertEquals(ReadingMode.SINGLE_PAGE_RTL, work.readingModeOverride)
+        assertTrue(work.genres.contains("Favorites"))
 
         assertEquals(1, imported.entries.size)
-        assertEquals("Chapter 1: The Black Swordsman", imported.entries.first().title)
-        assertTrue(imported.entries.first().isRead)
-        assertEquals(42, imported.entries.first().lastPageRead)
-        assertEquals(1.0f, imported.entries.first().number)
+        val entry = imported.entries.first()
+        assertEquals("Chapter 1: The Black Swordsman", entry.title)
+        assertTrue(entry.isRead)
+        assertEquals(42, entry.lastPageRead)
+        assertEquals(1.0f, entry.number)
+        assertEquals(1734500000000L, entry.lastReadAtEpochMs)
+
+        assertEquals(1, imported.repos.size)
+        assertEquals("https://example.org/mihon-repo/index.min.json", imported.repos.first().indexUrl)
+        assertEquals(RepoKind.MIHON_EXTENSIONS, imported.repos.first().kind)
+    }
+
+    @Test
+    fun `round-trips Komibus snapshot through MihonBackupExporter and MihonBackupImporter`() {
+        val work = Work(
+            id = "w-spider",
+            sourceId = "mihon-apk:987654321",
+            sourceKey = "/comics/ultimate-spider-man",
+            title = "Ultimate Spider-Man",
+            format = ComicFormat.WESTERN_COMIC,
+            authors = listOf("Jonathan Hickman"),
+            artists = listOf("Marco Checchetto"),
+            genres = listOf("Comic", "Superhero"),
+            status = PublicationStatus.ONGOING,
+            inLibrary = true,
+            readingModeOverride = ReadingMode.SINGLE_PAGE_LTR,
+            addedAtEpochMs = 1700000000000L,
+        )
+        val entry = Entry(
+            id = "e-usm-1",
+            workId = "w-spider",
+            sourceKey = "/comics/ultimate-spider-man/1",
+            title = "Issue #1",
+            number = 1.0f,
+            isRead = false,
+            lastPageRead = 19,
+            lastReadAtEpochMs = 1734600000000L,
+        )
+        val repo = SubscribedRepo(
+            id = "r1",
+            kind = RepoKind.MIHON_EXTENSIONS,
+            name = "My Extension Repo",
+            indexUrl = "https://extensions.example.com/index.min.json",
+        )
+        val snapshot = KomibusSyncSnapshot(
+            exportedAtEpochMs = 1734600000000L,
+            works = listOf(work),
+            entries = listOf(entry),
+            repos = listOf(repo),
+        )
+
+        val tachibkBytes = MihonBackupExporter.encodeTachibk(snapshot)
+        assertTrue("Expected gzip header 0x1f 0x8b", tachibkBytes.size > 20 && tachibkBytes[0] == 0x1f.toByte() && tachibkBytes[1] == 0x8b.toByte())
+
+        val decoded = MihonBackupImporter.parseTachibk(ByteArrayInputStream(tachibkBytes))
+        assertEquals(1, decoded.works.size)
+        assertEquals("Ultimate Spider-Man", decoded.works.first().title)
+        assertEquals("mihon-apk:987654321", decoded.works.first().sourceId)
+        assertEquals(ReadingMode.SINGLE_PAGE_LTR, decoded.works.first().readingModeOverride)
+        assertEquals(1, decoded.entries.size)
+        assertFalse(decoded.entries.first().isRead)
+        assertEquals(19, decoded.entries.first().lastPageRead)
+        assertEquals(1734600000000L, decoded.entries.first().lastReadAtEpochMs)
+        assertEquals(1, decoded.repos.size)
+        assertEquals("https://extensions.example.com/index.min.json", decoded.repos.first().indexUrl)
+    }
+
+    @Test
+    fun `GoogleDriveOAuth builds valid PKCE URL, multipart body, and retention prune set`() {
+        val authReq = GoogleDriveOAuth.buildAuthorizeRequest("12345-test.apps.googleusercontent.com")
+        assertTrue(authReq.authorizeUrl.contains("code_challenge_method=S256"))
+        assertTrue(authReq.authorizeUrl.contains("access_type=offline"))
+        assertTrue(authReq.authorizeUrl.contains("drive.file"))
+        assertEquals(
+            GoogleDriveOAuth.generateCodeChallenge(authReq.codeVerifier),
+            GoogleDriveOAuth.generateCodeChallenge(authReq.codeVerifier),
+        )
+
+        val multipart = GoogleDriveOAuth.buildMultipartRelatedBody(
+            boundary = "test_bound",
+            metadataJson = """{"name":"komibus-2026-12-19.tachibk"}""",
+            contentMimeType = "application/octet-stream",
+            fileBytes = byteArrayOf(1, 2, 3),
+        )
+        val text = multipart.toString(Charsets.UTF_8)
+        assertTrue(text.contains("--test_bound\r\n"))
+        assertTrue(text.contains("komibus-2026-12-19.tachibk"))
+        assertTrue(text.contains("--test_bound--\r\n"))
+
+        val files = listOf(
+            GoogleDriveBackupFile("t1", "komibus-2026-12-19.tachibk"),
+            GoogleDriveBackupFile("t2", "komibus-2026-12-18.tachibk"),
+            GoogleDriveBackupFile("t3", "komibus-2026-12-17.tachibk"),
+            GoogleDriveBackupFile("j1", "komibus-2026-12-19.komibus.json"),
+            GoogleDriveBackupFile("j2", "komibus-2026-12-18.komibus.json"),
+            GoogleDriveBackupFile("j3", "komibus-2026-12-17.komibus.json"),
+        )
+        val pruned = GoogleDriveOAuth.selectFilesToPrune(files, keepCount = 2)
+        assertEquals(listOf("t3", "j3"), pruned.map { it.id })
     }
 
     private class ProtoBuilder {
