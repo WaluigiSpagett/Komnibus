@@ -30,6 +30,33 @@ data class MihonRepoSourceStubDto(
 object MihonRepoIndexParser {
     private val json = Json { ignoreUnknownKeys = true }
 
+    /**
+     * Normalizes user-pasted Mihon repository URLs:
+     * - Converts `.../index.pb` (Protobuf index) to companion `.../index.min.json` and `.../index.json`
+     * - Converts GitHub `/blob/` links to `/raw/`
+     * - Appends `/index.min.json` if the user pasted a bare repo directory URL
+     */
+    fun candidateJsonIndexUrls(rawUrl: String): List<String> {
+        var normalized = rawUrl.trim().removeSuffix("/")
+        if (normalized.isEmpty()) return emptyList()
+        // Convert github.com/<org>/<repo>/blob/<branch>/... -> github.com/<org>/<repo>/raw/<branch>/...
+        if (normalized.startsWith("https://github.com/") && normalized.contains("/blob/")) {
+            normalized = normalized.replaceFirst("/blob/", "/raw/")
+        }
+        return when {
+            normalized.endsWith("/index.pb", ignoreCase = true) -> {
+                val base = normalized.removeSuffix("/index.pb").removeSuffix("/INDEX.PB")
+                listOf("$base/index.min.json", "$base/index.json")
+            }
+            normalized.endsWith(".pb", ignoreCase = true) -> {
+                val base = normalized.substringBeforeLast('/')
+                listOf("$base/index.min.json", "$base/index.json")
+            }
+            normalized.endsWith(".json", ignoreCase = true) -> listOf(normalized)
+            else -> listOf("$normalized/index.min.json", "$normalized/index.json")
+        }.distinct()
+    }
+
     fun parse(rawJson: String, indexUrl: String): List<ExtensionPackage> {
         val baseRepoUrl = indexUrl.substringBeforeLast('/', indexUrl)
         val dtos = json.decodeFromString<List<MihonRepoExtensionDto>>(rawJson)

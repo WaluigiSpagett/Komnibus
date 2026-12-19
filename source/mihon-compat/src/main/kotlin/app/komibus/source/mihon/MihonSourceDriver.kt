@@ -73,12 +73,18 @@ class MihonSourceDriver @Inject constructor(
     private val _untrustedApks = MutableStateFlow<List<UntrustedMihonApk>>(emptyList())
     val untrustedApks: StateFlow<List<UntrustedMihonApk>> = _untrustedApks.asStateFlow()
 
+    private val _lastRepoError = MutableStateFlow<String?>(null)
+    val lastRepoError: StateFlow<String?> = _lastRepoError.asStateFlow()
+
     init {
         Injekt.register(NetworkHelper::class.java, NetworkHelper(okHttpClient))
         (context.applicationContext as? Application)?.let {
             Injekt.register(Application::class.java, it)
         }
-        appScope.launch { scanInstalledApks() }
+        appScope.launch {
+            scanInstalledApks()
+            refreshRepos()
+        }
     }
 
     suspend fun scanInstalledApks() = withContext(Dispatchers.IO) {
@@ -126,18 +132,36 @@ class MihonSourceDriver @Inject constructor(
     override suspend fun refreshRepos() = withContext(Dispatchers.IO) {
         val repos = repoDao.observeByKind(RepoKind.MIHON_EXTENSIONS).first().filter { it.enabled }
         val allPackages = mutableListOf<ExtensionPackage>()
+        var firstError: String? = null
         for (repo in repos) {
-            runCatching {
-                val req = Request.Builder().url(repo.indexUrl).build()
-                okHttpClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
+            val candidates = MihonRepoIndexParser.candidateJsonIndexUrls(repo.indexUrl)
+            var loadedForRepo = false
+            var repoLastError: String? = null
+            for (url in candidates) {
+                val parsed = runCatching {
+                    val req = Request.Builder().url(url).build()
+                    okHttpClient.newCall(req).execute().use { resp ->
+                        check(resp.isSuccessful) { "HTTP ${resp.code} from $url" }
                         val body = resp.body?.string().orEmpty()
-                        allPackages += MihonRepoIndexParser.parse(body, repo.indexUrl)
+                        MihonRepoIndexParser.parse(body, url)
                     }
                 }
+                if (parsed.isSuccess) {
+                    allPackages += parsed.getOrThrow()
+                    loadedForRepo = true
+                    break
+                } else {
+                    repoLastError = parsed.exceptionOrNull()?.message
+                }
+            }
+            if (!loadedForRepo && firstError == null) {
+                firstError = "Failed to load ${repo.name}: ${repoLastError ?: "unreachable"}"
             }
         }
-        _availableExtensions.value = allPackages.sortedBy { it.name.lowercase() }
+        _lastRepoError.value = firstError
+        _availableExtensions.value = allPackages
+            .distinctBy { it.id }
+            .sortedBy { it.name.lowercase() }
     }
 
     override suspend fun installExtension(pkg: ExtensionPackage): Result<Unit> = withContext(Dispatchers.IO) {

@@ -30,7 +30,10 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -137,6 +140,7 @@ class ExtensionsViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebDavConfig())
     val googleDriveConfig: StateFlow<GoogleDriveConfig> = syncManager.googleDriveConfig
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), GoogleDriveConfig())
+    val mihonRepoError: StateFlow<String?> = mihonSourceDriver.lastRepoError
 
     val uiState: StateFlow<ExtensionsUiState> = combine(
         repoDao.observeAll(),
@@ -169,9 +173,24 @@ class ExtensionsViewModel @Inject constructor(
         }
     }
 
+    fun rescanInstalledApks() {
+        viewModelScope.launch {
+            runCatching { mihonSourceDriver.scanInstalledApks() }
+        }
+    }
+
     fun trustMihonApk(apk: UntrustedMihonApk) {
         viewModelScope.launch {
             mihonSourceDriver.trustApk(apk.packageName, apk.signatureSha256)
+        }
+    }
+
+    fun trustAllMihonApks() {
+        viewModelScope.launch {
+            val pending = mihonSourceDriver.untrustedApks.value
+            for (apk in pending) {
+                mihonSourceDriver.trustApk(apk.packageName, apk.signatureSha256)
+            }
         }
     }
 
@@ -416,10 +435,17 @@ fun ExtensionsScreen(
     val driveBackups by viewModel.driveBackups.collectAsStateWithLifecycle()
     val webDavConfig by viewModel.webDavConfig.collectAsStateWithLifecycle()
     val driveConfig by viewModel.googleDriveConfig.collectAsStateWithLifecycle()
+    val mihonRepoError by viewModel.mihonRepoError.collectAsStateWithLifecycle()
 
     var showAddRepoDialog by remember { mutableStateOf(false) }
     var showAddServerDialog by remember { mutableStateOf(false) }
     var showSyncSheet by remember { mutableStateOf(false) }
+    var extensionSearchQuery by remember { mutableStateOf("") }
+    var englishOnlyExtensions by remember { mutableStateOf(true) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.rescanInstalledApks()
+    }
 
     val exportSnapshotLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
@@ -543,9 +569,24 @@ fun ExtensionsScreen(
                 )
             }
 
+            if (mihonRepoError != null) {
+                item {
+                    Text(
+                        text = mihonRepoError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
             if (state.untrustedMihonApks.isNotEmpty()) {
                 item {
-                    SectionHeader(title = "Pending Mihon Extension APKs (${state.untrustedMihonApks.size})")
+                    SectionHeader(
+                        title = "Pending Mihon Extension APKs (${state.untrustedMihonApks.size})",
+                        actionLabel = if (state.untrustedMihonApks.size > 1) "Trust All" else null,
+                        onActionClick = if (state.untrustedMihonApks.size > 1) viewModel::trustAllMihonApks else null,
+                    )
                 }
                 items(state.untrustedMihonApks, key = { it.packageName }) { apk ->
                     ListItem(
@@ -579,10 +620,46 @@ fun ExtensionsScreen(
             }
 
             if (state.availableMihonApks.isNotEmpty()) {
-                item {
-                    SectionHeader(title = "Available Mihon APK Extensions (${state.availableMihonApks.size})")
+                val filteredMihon = state.availableMihonApks.filter { pkg ->
+                    val langOk = !englishOnlyExtensions || pkg.languages.any {
+                        it.equals("en", ignoreCase = true) || it.equals("all", ignoreCase = true)
+                    }
+                    val queryOk = extensionSearchQuery.isBlank() ||
+                        pkg.name.contains(extensionSearchQuery, ignoreCase = true) ||
+                        pkg.id.contains(extensionSearchQuery, ignoreCase = true)
+                    langOk && queryOk
                 }
-                items(state.availableMihonApks.take(40), key = { it.id }) { pkg ->
+                item {
+                    SectionHeader(title = "Available Mihon Extensions (${filteredMihon.size})")
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = extensionSearchQuery,
+                            onValueChange = { extensionSearchQuery = it },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            placeholder = { Text("Search extensions to install...") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = englishOnlyExtensions,
+                                onClick = { englishOnlyExtensions = true },
+                                label = { Text("English & All") },
+                            )
+                            FilterChip(
+                                selected = !englishOnlyExtensions,
+                                onClick = { englishOnlyExtensions = false },
+                                label = { Text("All Languages (${state.availableMihonApks.size})") },
+                            )
+                        }
+                    }
+                }
+                items(filteredMihon.take(80), key = { it.id }) { pkg ->
                     ListItem(
                         headlineContent = { Text(pkg.name, fontWeight = FontWeight.SemiBold) },
                         supportingContent = { Text("v${pkg.versionName} • ${pkg.languages.joinToString(", ")}") },

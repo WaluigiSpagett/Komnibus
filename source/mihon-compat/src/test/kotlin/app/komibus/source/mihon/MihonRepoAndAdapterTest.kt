@@ -16,6 +16,28 @@ import rx.Observable
 class MihonRepoAndAdapterTest {
 
     @Test
+    fun `normalizes index_pb, blob, and bare Mihon repo URLs into index_min_json candidates`() {
+        assertEquals(
+            listOf(
+                "https://github.com/example/ext/raw/repo/index.min.json",
+                "https://github.com/example/ext/raw/repo/index.json",
+            ),
+            MihonRepoIndexParser.candidateJsonIndexUrls("https://github.com/example/ext/raw/repo/index.pb"),
+        )
+        assertEquals(
+            listOf("https://github.com/example/ext/raw/repo/index.min.json"),
+            MihonRepoIndexParser.candidateJsonIndexUrls("https://github.com/example/ext/blob/repo/index.min.json"),
+        )
+        assertEquals(
+            listOf(
+                "https://repo.example.org/extensions/index.min.json",
+                "https://repo.example.org/extensions/index.json",
+            ),
+            MihonRepoIndexParser.candidateJsonIndexUrls("https://repo.example.org/extensions/"),
+        )
+    }
+
+    @Test
     fun `parses keiyoushi-style index_min_json repository manifest`() {
         val raw = """
             [

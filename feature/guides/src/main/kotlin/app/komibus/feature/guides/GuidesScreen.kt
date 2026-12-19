@@ -115,66 +115,78 @@ class GuidesViewModel @Inject constructor(
     }
 
     companion object {
-        private val SAMPLE_EVENT_GUIDE_JSON = """
+        internal val SAMPLE_EVENT_GUIDE_JSON = """
             {
               "schemaVersion": 1,
               "id": "guide-krakoa-dawn-sample",
               "title": "House of X / Powers of X",
               "subtitle": "Classic alternating cross-series reading order — resolves each issue across your local files & sources",
-              "author": "Komibus Sample Guide",
+              "tags": ["Event", "X-Men", "Sci-Fi"],
               "items": [
                 {
                   "order": 1,
                   "tier": "CORE",
-                  "seriesTitle": "House of X",
-                  "publisher": "Marvel",
-                  "startYear": 2019,
-                  "issueNumber": "1",
+                  "canonical": {
+                    "seriesTitle": "House of X",
+                    "publisher": "Marvel",
+                    "startYear": 2019,
+                    "issueNumber": "1"
+                  },
                   "note": "Start here — introduces Krakoa and the new status quo."
                 },
                 {
                   "order": 2,
                   "tier": "CORE",
-                  "seriesTitle": "Powers of X",
-                  "publisher": "Marvel",
-                  "startYear": 2019,
-                  "issueNumber": "1",
+                  "canonical": {
+                    "seriesTitle": "Powers of X",
+                    "publisher": "Marvel",
+                    "startYear": 2019,
+                    "issueNumber": "1"
+                  },
                   "note": "Jumps across four timelines (Year 1, 10, 100, and 1000)."
                 },
                 {
                   "order": 3,
                   "tier": "CORE",
-                  "seriesTitle": "House of X",
-                  "publisher": "Marvel",
-                  "startYear": 2019,
-                  "issueNumber": "2",
+                  "canonical": {
+                    "seriesTitle": "House of X",
+                    "publisher": "Marvel",
+                    "startYear": 2019,
+                    "issueNumber": "2"
+                  },
                   "note": "The Many Lives of Moira X."
                 },
                 {
                   "order": 4,
                   "tier": "CORE",
-                  "seriesTitle": "Powers of X",
-                  "publisher": "Marvel",
-                  "startYear": 2019,
-                  "issueNumber": "2",
+                  "canonical": {
+                    "seriesTitle": "Powers of X",
+                    "publisher": "Marvel",
+                    "startYear": 2019,
+                    "issueNumber": "2"
+                  },
                   "note": "Connects Krakoa's mission to the Year 100 timeline."
                 },
                 {
                   "order": 5,
                   "tier": "TIE_IN",
-                  "seriesTitle": "Powers of X",
-                  "publisher": "Marvel",
-                  "startYear": 2019,
-                  "issueNumber": "3",
+                  "canonical": {
+                    "seriesTitle": "Powers of X",
+                    "publisher": "Marvel",
+                    "startYear": 2019,
+                    "issueNumber": "3"
+                  },
                   "note": "Optional deeper timeline dive before House of X #3."
                 },
                 {
                   "order": 6,
                   "tier": "CORE",
-                  "seriesTitle": "House of X",
-                  "publisher": "Marvel",
-                  "startYear": 2019,
-                  "issueNumber": "3",
+                  "canonical": {
+                    "seriesTitle": "House of X",
+                    "publisher": "Marvel",
+                    "startYear": 2019,
+                    "issueNumber": "3"
+                  },
                   "note": "The Mother Mold strike team launches."
                 }
               ]
@@ -219,6 +231,14 @@ fun GuidesScreen(
                     .padding(top = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                if (importError != null) {
+                    Text(
+                        text = importError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 20.dp),
+                    )
+                }
                 KomibusEmptyStateCard(
                     icon = Icons.Rounded.Map,
                     title = "Cross-series reading orders",
