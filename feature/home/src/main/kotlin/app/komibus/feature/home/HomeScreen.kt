@@ -2,10 +2,12 @@ package app.komibus.feature.home
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,18 +17,24 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,10 +47,20 @@ import app.komibus.core.database.dao.PullListDao
 import app.komibus.core.database.dao.ReadingGuideDao
 import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
+import app.komibus.core.datastore.UserPreferences
+import app.komibus.core.datastore.UserPreferencesRepository
+import app.komibus.core.model.AppVisualStyle
+import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.Entry
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.ReadingGuide
+import app.komibus.core.model.ThemeColorMode
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.AppearanceBottomSheet
+import app.komibus.core.ui.components.ComicPosterCard
+import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HeroContinueCard
+import app.komibus.core.ui.components.KomibusBrandWordmark
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
 import app.komibus.source.api.SourceRegistry
@@ -63,6 +81,7 @@ data class ContinueReadingItem(
     val entry: Entry,
     val sourceId: String,
     val workTitle: String,
+    val coverUrl: String?,
 )
 
 data class HomeUiState(
@@ -71,6 +90,7 @@ data class HomeUiState(
     val pinnedGuides: List<ReadingGuide> = emptyList(),
     val discoveredWorks: List<WorkStub> = emptyList(),
     val activeSourceCount: Int = 0,
+    val preferences: UserPreferences = UserPreferences(),
 )
 
 @HiltViewModel
@@ -79,6 +99,7 @@ class HomeViewModel @Inject constructor(
     workDao: WorkDao,
     pullListDao: PullListDao,
     readingGuideDao: ReadingGuideDao,
+    private val preferencesRepository: UserPreferencesRepository,
     private val sourceRegistry: SourceRegistry,
 ) : ViewModel() {
 
@@ -102,8 +123,12 @@ class HomeViewModel @Inject constructor(
         workDao.observeLibrary(),
         pullListDao.observeReleases(),
         readingGuideDao.observePinnedGuides(),
-        combine(sourceRegistry.sources, discoveredWorks) { s, d -> s.size to d },
-    ) { entries, libraryWorks, releases, guides, (sourceCount, discovered) ->
+        combine(
+            sourceRegistry.sources,
+            discoveredWorks,
+            preferencesRepository.preferences,
+        ) { s, d, prefs -> Triple(s.size, d, prefs) },
+    ) { entries, libraryWorks, releases, guides, (sourceCount, discovered, prefs) ->
         val worksById: Map<String, Work> = libraryWorks.associate { it.id to it.toDomain() }
         val pullItems = releases.map { it.toDomain() }
             .sortedByDescending { it.matchedRuleId != null }
@@ -117,14 +142,28 @@ class HomeViewModel @Inject constructor(
                     entry = domainEntry,
                     sourceId = work.sourceId,
                     workTitle = work.title,
+                    coverUrl = work.coverUrl,
                 )
             },
             pullDrops = pullItems,
             pinnedGuides = guides.map { it.toDomain() },
             discoveredWorks = discovered,
             activeSourceCount = sourceCount,
+            preferences = prefs,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
+
+    fun setVisualStyle(style: AppVisualStyle) {
+        viewModelScope.launch { preferencesRepository.setVisualStyle(style) }
+    }
+
+    fun setThemeColorMode(mode: ThemeColorMode) {
+        viewModelScope.launch { preferencesRepository.setThemeColorMode(mode) }
+    }
+
+    fun setUseDynamicColor(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setUseDynamicColor(enabled) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -139,49 +178,88 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    var showAppearanceSheet by remember { mutableStateOf(false) }
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            LargeTopAppBar(
-                title = {
-                    Text(
-                        text = "Komibus",
-                        fontWeight = FontWeight.ExtraBold,
-                    )
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { KomibusBrandWordmark() },
+                actions = {
+                    IconButton(onClick = { showAppearanceSheet = true }) {
+                        Icon(Icons.Rounded.Palette, contentDescription = "Appearance and Style")
+                    }
                 },
-                scrollBehavior = scrollBehavior,
             )
         },
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                SectionHeader(title = "Continue Reading")
-                if (state.continueReading.isEmpty()) {
-                    KomibusEmptyStateCard(
-                        icon = Icons.Rounded.AutoStories,
-                        title = "Your reading desk is clear",
-                        description = "Connect a local comic folder, Komga/Kavita server, or extension repository to start reading.",
-                        ctaLabel = "Add Sources & Repos",
-                        onCtaClick = onOpenExtensions,
-                    )
-                } else {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(state.continueReading, key = { it.entry.id }) { item ->
-                            Card(
-                                modifier = Modifier
-                                    .width(260.dp)
-                                    .clickable {
+        Box(modifier = Modifier.fillMaxSize()) {
+            // Subtle top halftone texture visible in Comic Hero style
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(220.dp),
+            )
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                item {
+                    SectionHeader(title = "Continue Reading")
+                    if (state.continueReading.isEmpty()) {
+                        KomibusEmptyStateCard(
+                            icon = Icons.Rounded.AutoStories,
+                            title = "Your reading desk is clear",
+                            description = "Connect a local comic folder, Komga/Kavita server, or extension repository to start reading.",
+                            ctaLabel = "Add Sources & Repos",
+                            onCtaClick = onOpenExtensions,
+                        )
+                    } else if (state.continueReading.size == 1) {
+                        val item = state.continueReading.first()
+                        val pageLabel = if (item.entry.totalPages > 0) {
+                            "Page ${item.entry.lastPageRead + 1} of ${item.entry.totalPages}"
+                        } else {
+                            "In progress"
+                        }
+                        HeroContinueCard(
+                            workTitle = item.workTitle,
+                            entryTitle = item.entry.title,
+                            coverUrl = item.coverUrl,
+                            progressFraction = item.entry.progressFraction,
+                            pageSummary = pageLabel,
+                            onClick = {
+                                onResumeEntry(
+                                    item.sourceId,
+                                    item.entry.workId,
+                                    item.entry.id,
+                                    item.entry.sourceKey,
+                                    item.entry.title,
+                                )
+                            },
+                            modifier = Modifier.padding(horizontal = 16.dp),
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.continueReading, key = { it.entry.id }) { item ->
+                                val pageLabel = if (item.entry.totalPages > 0) {
+                                    "Page ${item.entry.lastPageRead + 1}/${item.entry.totalPages}"
+                                } else {
+                                    "In progress"
+                                }
+                                HeroContinueCard(
+                                    workTitle = item.workTitle,
+                                    entryTitle = item.entry.title,
+                                    coverUrl = item.coverUrl,
+                                    progressFraction = item.entry.progressFraction,
+                                    pageSummary = pageLabel,
+                                    onClick = {
                                         onResumeEntry(
                                             item.sourceId,
                                             item.entry.workId,
@@ -190,160 +268,114 @@ fun HomeScreen(
                                             item.entry.title,
                                         )
                                     },
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(
-                                        text = item.workTitle,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = item.entry.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    LinearProgressIndicator(
-                                        progress = { item.entry.progressFraction },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 12.dp),
-                                    )
-                                }
+                                    modifier = Modifier.width(328.dp),
+                                )
                             }
                         }
                     }
                 }
-            }
 
-            if (state.pullDrops.isNotEmpty()) {
+                if (state.pullDrops.isNotEmpty()) {
+                    item {
+                        SectionHeader(
+                            title = "This Week on Your Pull List",
+                            actionLabel = "Calendar",
+                            onActionClick = onOpenPullList,
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.pullDrops, key = { it.id }) { drop ->
+                                ComicPosterCard(
+                                    title = drop.title,
+                                    subtitle = drop.releaseDateIso,
+                                    coverUrl = drop.coverUrl,
+                                    badge = if (drop.matchedRuleId != null) "PULLED" else null,
+                                    onClick = onOpenPullList,
+                                    modifier = Modifier.width(142.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 item {
                     SectionHeader(
-                        title = "This Week on Your Pull List",
-                        actionLabel = "Calendar",
-                        onActionClick = onOpenPullList,
+                        title = "Popular Across Your Sources (${state.activeSourceCount})",
+                        actionLabel = "Manage",
+                        onActionClick = onOpenExtensions,
                     )
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(state.pullDrops, key = { it.id }) { drop ->
-                            Card(
-                                modifier = Modifier
-                                    .width(210.dp)
-                                    .clickable { onOpenPullList() },
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = drop.releaseDateIso,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
-                                    Text(
-                                        text = drop.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
+                    if (state.discoveredWorks.isEmpty()) {
+                        KomibusEmptyStateCard(
+                            icon = Icons.Rounded.Extension,
+                            title = "Clean-room by design",
+                            description = "Komibus ships with zero bundled third-party sources. Add local folders, self-hosted OPDS/Komga/Kavita servers, Mihon repos, or QuickJS plugins anytime.",
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.discoveredWorks, key = { "${it.sourceId}::${it.sourceKey}" }) { stub ->
+                                ComicPosterCard(
+                                    title = stub.title,
+                                    subtitle = stub.sourceId.substringBefore(':').uppercase(),
+                                    coverUrl = stub.coverUrl,
+                                    badge = stub.formatHint.shortBadge(),
+                                    onClick = { onOpenWorkDetail(stub.sourceId, stub.sourceKey) },
+                                    modifier = Modifier.width(146.dp),
+                                )
                             }
                         }
                     }
                 }
-            }
 
-            item {
-                SectionHeader(
-                    title = "Active Reading Guides",
-                    actionLabel = "All Guides",
-                    onActionClick = onOpenGuides,
-                )
-                if (state.pinnedGuides.isEmpty()) {
-                    KomibusEmptyStateCard(
-                        icon = Icons.Rounded.Explore,
-                        title = "No pinned reading guides yet",
-                        description = "Import community event reading orders and Komibus will resolve each issue across your local files and installed sources.",
-                        ctaLabel = "Browse Guides",
-                        onCtaClick = onOpenGuides,
+                item {
+                    SectionHeader(
+                        title = "Active Reading Guides",
+                        actionLabel = "All Guides",
+                        onActionClick = onOpenGuides,
                     )
-                } else {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(state.pinnedGuides, key = { it.id }) { guide ->
-                            Card(
-                                modifier = Modifier
-                                    .width(250.dp)
-                                    .clickable { onOpenGuideDetail(guide.id) },
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(
-                                        text = guide.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = "${guide.completedItems} / ${guide.totalItems} issues",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                    LinearProgressIndicator(
-                                        progress = { guide.progressFraction },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 10.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                SectionHeader(
-                    title = "Popular Across Your Sources (${state.activeSourceCount})",
-                    actionLabel = "Manage",
-                    onActionClick = onOpenExtensions,
-                )
-                if (state.discoveredWorks.isEmpty()) {
-                    KomibusEmptyStateCard(
-                        icon = Icons.Rounded.Extension,
-                        title = "Clean-room by design",
-                        description = "Komibus ships with zero bundled third-party sources. Add local folders, self-hosted OPDS/Komga/Kavita servers, Mihon repos, or QuickJS plugins anytime.",
-                    )
-                } else {
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(state.discoveredWorks, key = { "${it.sourceId}::${it.sourceKey}" }) { stub ->
-                            Card(
-                                modifier = Modifier
-                                    .width(170.dp)
-                                    .clickable { onOpenWorkDetail(stub.sourceId, stub.sourceKey) },
-                            ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Text(
-                                        text = stub.formatHint.name.replace('_', ' '),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary,
-                                    )
-                                    Text(
-                                        text = stub.title,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(top = 4.dp),
-                                    )
+                    if (state.pinnedGuides.isEmpty()) {
+                        KomibusEmptyStateCard(
+                            icon = Icons.Rounded.Explore,
+                            title = "No pinned reading guides yet",
+                            description = "Import community event reading orders and Komibus will resolve each issue across your local files and installed sources.",
+                            ctaLabel = "Browse Guides",
+                            onCtaClick = onOpenGuides,
+                        )
+                    } else {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.pinnedGuides, key = { it.id }) { guide ->
+                                Card(
+                                    modifier = Modifier
+                                        .width(250.dp)
+                                        .clickable { onOpenGuideDetail(guide.id) },
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp)) {
+                                        Text(
+                                            text = guide.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "${guide.completedItems} / ${guide.totalItems} issues",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { guide.progressFraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 10.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -352,4 +384,22 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showAppearanceSheet) {
+        AppearanceBottomSheet(
+            visualStyle = state.preferences.visualStyle,
+            themeColorMode = state.preferences.themeColorMode,
+            useDynamicColor = state.preferences.useDynamicColor,
+            onSelectVisualStyle = viewModel::setVisualStyle,
+            onSelectColorMode = viewModel::setThemeColorMode,
+            onToggleDynamicColor = viewModel::setUseDynamicColor,
+            onDismiss = { showAppearanceSheet = false },
+        )
+    }
+}
+
+private fun ComicFormat.shortBadge(): String = when (this) {
+    ComicFormat.WESTERN_COMIC -> "Comic"
+    ComicFormat.MANGA -> "Manga"
+    ComicFormat.WEBTOON -> "Webtoon"
 }

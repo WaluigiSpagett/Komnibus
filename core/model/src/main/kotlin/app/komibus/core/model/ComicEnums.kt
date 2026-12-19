@@ -70,3 +70,21 @@ enum class DownloadState {
     DOWNLOADED,
     ERROR,
 }
+
+/**
+ * User-selectable UI presentation style:
+ * - [COMIC_HERO]: Stylized, editorial Marvel/WEBTOON-inspired comic aesthetics (halftone accents, ink borders, hero backdrops, poster grids).
+ * - [CLEAN_MATERIAL]: Minimalist, understated Material 3 layout.
+ */
+@Serializable
+enum class AppVisualStyle {
+    COMIC_HERO,
+    CLEAN_MATERIAL,
+}
+
+@Serializable
+enum class ThemeColorMode {
+    DARK,
+    LIGHT,
+    SYSTEM,
+}

@@ -33,6 +33,7 @@ import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -141,33 +142,24 @@ fun LibraryScreen(
                 )
             } else {
                 LazyVerticalGrid(
-                    columns = GridCells.Adaptive(minSize = 132.dp),
+                    columns = GridCells.Adaptive(minSize = 140.dp),
                     contentPadding = PaddingValues(16.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(state.works, key = { it.id }) { work ->
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onOpenWorkDetail(work.sourceId, work.sourceKey) },
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = work.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                )
-                                work.publisher?.let {
-                                    Text(
-                                        text = it,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
+                        ComicPosterCard(
+                            title = work.title,
+                            subtitle = listOfNotNull(work.publisher, work.startYear?.toString()).joinToString(" • ").ifBlank { null },
+                            coverUrl = work.coverUrl,
+                            badge = when (work.format) {
+                                ComicFormat.WESTERN_COMIC -> "Comic"
+                                ComicFormat.MANGA -> "Manga"
+                                ComicFormat.WEBTOON -> "Webtoon"
+                            },
+                            onClick = { onOpenWorkDetail(work.sourceId, work.sourceKey) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
                 }
             }

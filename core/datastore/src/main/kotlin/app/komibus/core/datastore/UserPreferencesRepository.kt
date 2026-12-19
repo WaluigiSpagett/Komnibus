@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.ReadingMode
+import app.komibus.core.model.ThemeColorMode
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -21,6 +23,8 @@ import javax.inject.Singleton
 private val Context.komibusPreferences: DataStore<Preferences> by preferencesDataStore(name = "komibus_prefs")
 
 data class UserPreferences(
+    val visualStyle: AppVisualStyle = AppVisualStyle.COMIC_HERO,
+    val themeColorMode: ThemeColorMode = ThemeColorMode.DARK,
     val useDynamicColor: Boolean = false,
     val pageCurlEnabled: Boolean = true,
     val autoDetectSpreads: Boolean = true,
@@ -34,6 +38,8 @@ class UserPreferencesRepository @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) {
     private object Keys {
+        val VISUAL_STYLE = stringPreferencesKey("visual_style")
+        val THEME_COLOR_MODE = stringPreferencesKey("theme_color_mode")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val PAGE_CURL_ENABLED = booleanPreferencesKey("page_curl_enabled")
         val AUTO_DETECT_SPREADS = booleanPreferencesKey("auto_detect_spreads")
@@ -44,6 +50,12 @@ class UserPreferencesRepository @Inject constructor(
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
         UserPreferences(
+            visualStyle = prefs[Keys.VISUAL_STYLE]
+                ?.let { runCatching { AppVisualStyle.valueOf(it) }.getOrNull() }
+                ?: AppVisualStyle.COMIC_HERO,
+            themeColorMode = prefs[Keys.THEME_COLOR_MODE]
+                ?.let { runCatching { ThemeColorMode.valueOf(it) }.getOrNull() }
+                ?: ThemeColorMode.DARK,
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             pageCurlEnabled = prefs[Keys.PAGE_CURL_ENABLED] ?: true,
             autoDetectSpreads = prefs[Keys.AUTO_DETECT_SPREADS] ?: true,
@@ -55,6 +67,14 @@ class UserPreferencesRepository @Inject constructor(
                 ?.let { runCatching { ReadingMode.valueOf(it) }.getOrNull() }
                 ?: ReadingMode.SINGLE_PAGE_RTL,
         )
+    }
+
+    suspend fun setVisualStyle(style: AppVisualStyle) {
+        dataStore.edit { it[Keys.VISUAL_STYLE] = style.name }
+    }
+
+    suspend fun setThemeColorMode(mode: ThemeColorMode) {
+        dataStore.edit { it[Keys.THEME_COLOR_MODE] = mode.name }
     }
 
     suspend fun setUseDynamicColor(enabled: Boolean) {

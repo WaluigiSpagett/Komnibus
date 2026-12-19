@@ -1,5 +1,6 @@
 package app.komibus.feature.workdetail
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +17,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
@@ -54,9 +59,12 @@ import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.database.entity.toEntity
+import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.theme.LocalKomibusStyle
 import app.komibus.engine.downloader.KomibusDownloadManager
 import app.komibus.source.api.SourceRegistry
 import coil3.compose.AsyncImage
@@ -265,12 +273,41 @@ fun WorkDetailScreen(
                 ) {
                     if (work != null) {
                         item {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                            ) {
+                            val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                if (isHero && work.coverUrl != null) {
+                                    AsyncImage(
+                                        model = work.coverUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .blur(24.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        MaterialTheme.colorScheme.background.copy(alpha = 0.55f),
+                                                        MaterialTheme.colorScheme.background.copy(alpha = 0.92f),
+                                                        MaterialTheme.colorScheme.background,
+                                                    ),
+                                                ),
+                                            ),
+                                    )
+                                    HalftoneDotBackdrop(
+                                        modifier = Modifier.matchParentSize(),
+                                        dotColor = Color.White.copy(alpha = 0.08f),
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                ) {
                                 AsyncImage(
                                     model = work.coverUrl,
                                     contentDescription = work.title,
@@ -337,6 +374,7 @@ fun WorkDetailScreen(
                                     }
                                 }
                             }
+                        }
                         }
 
                         if (!work.summary.isNullOrBlank()) {

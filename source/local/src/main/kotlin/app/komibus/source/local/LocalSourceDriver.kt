@@ -182,16 +182,31 @@ class LocalFolderComicSource(
         val children = root.listFiles()?.filterNot { it.name.startsWith(".") } ?: return emptyList()
         return children.mapNotNull { file ->
             when {
-                file.isDirectory -> WorkStub(
-                    sourceId = id,
-                    sourceKey = "fs:${file.absolutePath}",
-                    title = file.name,
-                )
-                LocalFileRules.isSupportedArchive(file.name) -> WorkStub(
-                    sourceId = id,
-                    sourceKey = "fs:${file.absolutePath}",
-                    title = file.nameWithoutExtension,
-                )
+                file.isDirectory -> {
+                    val firstCbz = file.listFiles()
+                        ?.filter { it.isFile && it.extension.lowercase() in setOf("cbz", "zip") }
+                        ?.sortedWith(compareBy(NaturalOrderComparator) { it.name })
+                        ?.firstOrNull()
+                    val meta = firstCbz?.let { CbzArchiveReader.readComicInfo(it) }
+                    WorkStub(
+                        sourceId = id,
+                        sourceKey = "fs:${file.absolutePath}",
+                        title = meta?.series ?: file.name,
+                        coverUrl = firstCbz?.let { extractCachedCoverUri(it) },
+                        formatHint = meta?.formatHint ?: ComicFormat.WESTERN_COMIC,
+                    )
+                }
+                LocalFileRules.isSupportedArchive(file.name) -> {
+                    val isZip = file.extension.lowercase() in setOf("cbz", "zip")
+                    val meta = if (isZip) CbzArchiveReader.readComicInfo(file) else null
+                    WorkStub(
+                        sourceId = id,
+                        sourceKey = "fs:${file.absolutePath}",
+                        title = meta?.series ?: meta?.title ?: file.nameWithoutExtension,
+                        coverUrl = if (isZip) extractCachedCoverUri(file) else null,
+                        formatHint = meta?.formatHint ?: ComicFormat.WESTERN_COMIC,
+                    )
+                }
                 else -> null
             }
         }
