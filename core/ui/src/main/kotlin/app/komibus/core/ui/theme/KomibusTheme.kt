@@ -18,84 +18,87 @@ import androidx.compose.ui.unit.sp
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.ThemeColorMode
 
-// Light Mode ("Silver Age Print"): punchy comic red on crisp newsprint white
-val KomibusCrimson = Color(0xFFE62429)
+// Light Mode ("Marvel Newsstand"): Classic Comic Crimson, Action Yellow & Crisp Page White
+val KomibusMarvelRed = Color(0xFFE62429)
+val KomibusMarvelYellow = Color(0xFFFFCC00)
+val KomibusInkBlack = Color(0xFF101218)
 
-// Dark Mode ("Midnight Variant Cover"): electric action yellow + neon cyan + hot punch magenta on midnight ink
-val KomibusActionYellow = Color(0xFFFFD026)
-val KomibusNeonCyan = Color(0xFF22D3EE)
-val KomibusHotPunch = Color(0xFFFF3358)
-val KomibusMidnightInk = Color(0xFF070913)
-val KomibusMidnightPanel = Color(0xFF111626)
-val KomibusMidnightElevated = Color(0xFF182036)
+// Dark Mode ("DC Gotham Noir"): Iconic DC Hero Blue, Electric Ice Blue & True Pitch Black
+val KomibusDcHeroBlue = Color(0xFF0476F2)
+val KomibusDcIceBlue = Color(0xFF38BDF8)
+val KomibusGothamBlack = Color(0xFF05070C)
+val KomibusGothamPanel = Color(0xFF0E131E)
+val KomibusGothamElevated = Color(0xFF161F30)
 
 val LocalKomibusStyle = staticCompositionLocalOf { AppVisualStyle.COMIC_HERO }
 val LocalKomibusIsDark = staticCompositionLocalOf { true }
 
 /**
- * Distinct "Midnight Variant Cover" Comic Hero Dark Mode:
- * Electric Action Yellow primary (with pitch-black ink text for unmistakable comic pop),
- * Neon Cyan secondary highlights, Hot Punch tertiary badges, and crisp bright panel outlines.
+ * "DC Gotham Noir" Comic Hero Dark Mode:
+ * True pitch-black ink backdrop with Iconic DC Hero Cobalt Blue primary buttons/mastheads,
+ * pure white typography, Electric Ice Blue highlights, and crisp steel-blue panel borders.
  */
 private val ComicHeroDarkColors = darkColorScheme(
-    primary = KomibusActionYellow,
-    onPrimary = Color(0xFF080A12),
-    primaryContainer = Color(0xFF332905),
-    onPrimaryContainer = Color(0xFFFFE98A),
-    secondary = KomibusNeonCyan,
-    onSecondary = Color(0xFF031922),
-    secondaryContainer = Color(0xFF0C2B3B),
-    onSecondaryContainer = Color(0xFFADF2FF),
-    tertiary = KomibusHotPunch,
-    onTertiary = Color.White,
-    tertiaryContainer = Color(0xFF4A0A1B),
-    onTertiaryContainer = Color(0xFFFFD9E0),
-    background = KomibusMidnightInk,
-    onBackground = Color(0xFFF6F8FF),
-    surface = KomibusMidnightPanel,
-    onSurface = Color(0xFFF6F8FF),
-    surfaceVariant = KomibusMidnightElevated,
-    onSurfaceVariant = Color(0xFFB3C0D9),
-    outline = Color(0xFF3B4B72),
-    outlineVariant = Color(0xFF24304C),
+    primary = KomibusDcHeroBlue,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF0B254B),
+    onPrimaryContainer = Color(0xFFD6E9FF),
+    secondary = KomibusDcIceBlue,
+    onSecondary = Color(0xFF021A29),
+    secondaryContainer = Color(0xFF0B2C40),
+    onSecondaryContainer = Color(0xFFC8EEFF),
+    tertiary = Color(0xFF60A5FA),
+    onTertiary = Color(0xFF03152B),
+    tertiaryContainer = Color(0xFF112645),
+    onTertiaryContainer = Color(0xFFDCEBFF),
+    background = KomibusGothamBlack,
+    onBackground = Color(0xFFF5F8FF),
+    surface = KomibusGothamPanel,
+    onSurface = Color(0xFFF5F8FF),
+    surfaceVariant = KomibusGothamElevated,
+    onSurfaceVariant = Color(0xFFA6B6D0),
+    outline = Color(0xFF28426E),
+    outlineVariant = Color(0xFF1A2B47),
 )
 
 /**
- * Classic "Silver Age Print" Comic Hero Light Mode:
- * Bright comic book crimson on warm newsprint white with crisp black ink borders.
+ * "Marvel Newsstand" Comic Hero Light Mode:
+ * Iconic Marvel Crimson Red, Classic Comic Action Yellow accents, crisp white newsprint pages,
+ * and bold pitch-black ink panel borders.
  */
 private val ComicHeroLightColors = lightColorScheme(
-    primary = KomibusCrimson,
+    primary = KomibusMarvelRed,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFFFE0DF),
     onPrimaryContainer = Color(0xFF410002),
-    secondary = Color(0xFF1D4ED8),
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFFDBEAFE),
-    onSecondaryContainer = Color(0xFF1E3A8A),
+    secondary = KomibusMarvelYellow,
+    onSecondary = KomibusInkBlack,
+    secondaryContainer = Color(0xFFFFF3BF),
+    onSecondaryContainer = Color(0xFF2B2100),
     tertiary = Color(0xFFD97706),
     onTertiary = Color.White,
-    background = Color(0xFFF6F5F0),
-    onBackground = Color(0xFF101218),
+    background = Color(0xFFF8F7F2),
+    onBackground = KomibusInkBlack,
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF101218),
-    surfaceVariant = Color(0xFFEBE9E2),
+    onSurface = KomibusInkBlack,
+    surfaceVariant = Color(0xFFEEECE5),
     onSurfaceVariant = Color(0xFF4B5263),
-    outline = Color(0xFF181B24),
+    outline = Color(0xFF141720),
+    outlineVariant = Color(0xFFD7D4CA),
 )
 
 private val CleanMaterialDarkColors = darkColorScheme(
-    primary = Color(0xFFE57373),
-    onPrimary = Color(0xFF2B0002),
-    primaryContainer = Color(0xFF5A1D20),
-    onPrimaryContainer = Color(0xFFFFDAD6),
-    secondary = Color(0xFF90CAF9),
+    primary = Color(0xFF60A5FA),
+    onPrimary = Color(0xFF001B3E),
+    primaryContainer = Color(0xFF15345C),
+    onPrimaryContainer = Color(0xFFD6E6FF),
+    secondary = Color(0xFF93C5FD),
     onSecondary = Color(0xFF002140),
-    background = Color(0xFF101216),
+    background = Color(0xFF0E1014),
     onBackground = Color(0xFFECEEF2),
-    surface = Color(0xFF171A20),
+    surface = Color(0xFF15181F),
     onSurface = Color(0xFFECEEF2),
-    surfaceVariant = Color(0xFF22262F),
+    surfaceVariant = Color(0xFF202530),
     onSurfaceVariant = Color(0xFFADB3C0),
     outline = Color(0xFF3A404D),
 )

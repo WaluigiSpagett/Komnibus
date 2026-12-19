@@ -66,7 +66,7 @@ fun AppearanceBottomSheet(
             ) {
                 StyleOptionCard(
                     title = "Comic Hero",
-                    description = "Stylized backdrops, halftone accents, bold badges & ink frames",
+                    description = "Red/Yellow/White Light & DC Blue/Black Dark with halftone accents & ink frames",
                     selected = visualStyle == AppVisualStyle.COMIC_HERO,
                     onClick = { onSelectVisualStyle(AppVisualStyle.COMIC_HERO) },
                     modifier = Modifier.weight(1f),

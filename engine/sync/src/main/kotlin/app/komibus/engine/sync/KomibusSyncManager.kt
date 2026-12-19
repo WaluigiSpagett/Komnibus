@@ -253,6 +253,23 @@ class KomibusSyncManager @Inject constructor(
         }
     }
 
+    /**
+     * Writes a timestamped `.tachibk` archive into `cacheDir/backups/` ready to hand off directly
+     * to Android's native "Save to Google Drive" sheet (zero OAuth setup required).
+     */
+    suspend fun prepareShareableTachibkFile(): Result<java.io.File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val snapshot = exportLocalSnapshot()
+            val bytes = MihonBackupExporter.encodeTachibk(snapshot)
+            val dateStamp = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+            val dir = java.io.File(context.cacheDir, "backups").apply { mkdirs() }
+            dir.listFiles()?.forEach { old ->
+                if (System.currentTimeMillis() - old.lastModified() > 24L * 60 * 60 * 1000) old.delete()
+            }
+            java.io.File(dir, "komibus-$dateStamp.tachibk").apply { writeBytes(bytes) }
+        }
+    }
+
     suspend fun importSnapshotFromUri(uri: Uri): Result<SyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }

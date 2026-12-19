@@ -57,7 +57,7 @@ import coil3.compose.AsyncImage
 
 /**
  * Crisp hard-offset comic-panel drop shadow for authentic graphic-novel framing in [AppVisualStyle.COMIC_HERO].
- * Uses Neon Cyan glow-offset in Midnight Dark mode and Ink Black offset in Silver Age Light mode.
+ * Uses DC Hero Cobalt Blue offset in Dark mode and crisp Ink Black offset in Marvel Light mode.
  */
 @Composable
 fun Modifier.comicPanelFrameShadow(
@@ -68,9 +68,9 @@ fun Modifier.comicPanelFrameShadow(
     if (!isHero) return this
     val isDark = LocalKomibusIsDark.current
     val shadowColor = if (isDark) {
-        MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
     } else {
-        Color(0xFF101218).copy(alpha = 0.22f)
+        Color(0xFF101218).copy(alpha = 0.24f)
     }
     return this.drawBehind {
         val off = offsetDp.toPx()
@@ -92,7 +92,7 @@ fun Modifier.comicPanelFrameShadow(
 fun HalftoneDotBackdrop(
     modifier: Modifier = Modifier,
     dotColor: Color = if (LocalKomibusIsDark.current) {
-        MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
     } else {
         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     },
@@ -124,8 +124,8 @@ fun HalftoneDotBackdrop(
 
 /**
  * Iconic comic masthead wordmark:
- * - Light Mode: Bright comic red badge with crisp white lettering + ink border
- * - Dark Mode: Electric Action Yellow badge with pitch-black bold lettering + Neon Cyan "NOIR ARCHIVE" tag
+ * - Light Mode ("Marvel Newsstand"): Crimson red badge with white bold text + Action Yellow ISSUE tag
+ * - Dark Mode ("DC Gotham Noir"): DC Hero Cobalt Blue badge with white bold text + Electric Ice Blue ISSUE tag
  */
 @Composable
 fun KomibusBrandWordmark(
@@ -137,14 +137,14 @@ fun KomibusBrandWordmark(
         Row(
             modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.primary,
                 shape = RoundedCornerShape(4.dp),
                 border = BorderStroke(
-                    width = 1.5.dp,
-                    color = if (isDark) Color(0xFF070913) else Color(0xFF101218),
+                    width = 1.6.dp,
+                    color = if (isDark) MaterialTheme.colorScheme.secondary else Color(0xFF101218),
                 ),
                 modifier = Modifier.comicPanelFrameShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
             ) {
@@ -157,13 +157,24 @@ fun KomibusBrandWordmark(
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 )
             }
-            Text(
-                text = if (isDark) "ISSUE #01" else "OPEN ARCHIVE",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 1.4.sp,
-                color = if (isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Surface(
+                color = if (isDark) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondary,
+                shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(
+                    width = 1.2.dp,
+                    color = if (isDark) MaterialTheme.colorScheme.primary else Color(0xFF101218),
+                ),
+            ) {
+                Text(
+                    text = if (isDark) "NOIR #01" else "ISSUE #01",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Black,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.1.sp,
+                    color = if (isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSecondary,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
         }
     } else {
         Text(
@@ -284,9 +295,9 @@ fun HeroContinueCard(
                         .background(
                             Brush.horizontalGradient(
                                 colors = listOf(
-                                    Color(0xEB070913),
-                                    Color(0xD2070913),
-                                    Color(0x9E070913),
+                                    Color(0xEB05070C),
+                                    Color(0xD205070C),
+                                    Color(0x9E05070C),
                                 ),
                             ),
                         ),
@@ -356,9 +367,9 @@ fun HeroContinueCard(
 
                     Surface(
                         color = if (isHero && isDark) {
-                            MaterialTheme.colorScheme.tertiary
-                        } else if (isHero) {
                             MaterialTheme.colorScheme.primary
+                        } else if (isHero) {
+                            MaterialTheme.colorScheme.secondary
                         } else {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                         },
@@ -366,7 +377,11 @@ fun HeroContinueCard(
                     ) {
                         Text(
                             text = if (isHero) "NOW READING" else "Continue Reading",
-                            color = if (isHero) Color.White else MaterialTheme.colorScheme.primary,
+                            color = when {
+                                isHero && isDark -> MaterialTheme.colorScheme.onPrimary
+                                isHero -> MaterialTheme.colorScheme.onSecondary
+                                else -> MaterialTheme.colorScheme.primary
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 0.9.sp,
@@ -512,18 +527,23 @@ fun ComicPosterCard(
 
                 if (!badge.isNullOrBlank()) {
                     val badgeBg = when {
-                        isHero && isDark -> MaterialTheme.colorScheme.primary
-                        isHero -> MaterialTheme.colorScheme.primary
+                        isHero && !isDark -> MaterialTheme.colorScheme.secondary // Action Yellow corner box in Marvel Light
+                        isHero && isDark -> MaterialTheme.colorScheme.primary // DC Hero Blue corner box in Gotham Dark
                         else -> MaterialTheme.colorScheme.secondaryContainer
                     }
                     val badgeFg = when {
-                        isHero -> MaterialTheme.colorScheme.onPrimary
+                        isHero && !isDark -> MaterialTheme.colorScheme.onSecondary
+                        isHero && isDark -> MaterialTheme.colorScheme.onPrimary
                         else -> MaterialTheme.colorScheme.onSecondaryContainer
                     }
                     Surface(
                         color = badgeBg,
                         shape = RoundedCornerShape(4.dp),
-                        border = if (isHero) BorderStroke(1.dp, Color(0xFF070913)) else null,
+                        border = if (isHero) {
+                            BorderStroke(1.2.dp, if (isDark) MaterialTheme.colorScheme.secondary else Color(0xFF101218))
+                        } else {
+                            null
+                        },
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp),
@@ -623,13 +643,18 @@ fun KomibusEmptyStateCard(
             ) {
                 Surface(
                     color = if (isHero && isDark) {
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                    } else if (isHero) {
+                        MaterialTheme.colorScheme.secondary
                     } else {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     },
                     shape = RoundedCornerShape(10.dp),
-                    border = if (isHero && isDark) {
-                        BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+                    border = if (isHero) {
+                        BorderStroke(
+                            1.3.dp,
+                            if (isDark) MaterialTheme.colorScheme.primary else Color(0xFF101218),
+                        )
                     } else {
                         null
                     },
@@ -640,7 +665,11 @@ fun KomibusEmptyStateCard(
                         modifier = Modifier
                             .padding(12.dp)
                             .size(30.dp),
-                        tint = if (isHero && isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        tint = when {
+                            isHero && isDark -> MaterialTheme.colorScheme.secondary
+                            isHero -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.primary
+                        },
                     )
                 }
                 Spacer(modifier = Modifier.height(14.dp))

@@ -12,9 +12,9 @@ Komibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial 
 
 ## Screenshots
 
-| Midnight Variant Cover (Dark) | Silver Age Print (Light) | Reader & Thumbnail Scrubber | Power Reader Settings |
+| DC Gotham Noir (Dark) | Marvel Newsstand (Light) | Reader & Thumbnail Scrubber | Power Reader Settings |
 | :---: | :---: | :---: | :---: |
-| ![Midnight Dark](docs/screenshots/home_midnight_dark.png) | ![Silver Light](docs/screenshots/home_silver_light.png) | ![Reader Scrubber](docs/screenshots/reader_scrubber.png) | ![Reader Settings](docs/screenshots/reader_settings.png) |
+| ![DC Gotham Dark](docs/screenshots/home_midnight_dark.png) | ![Marvel Newsstand Light](docs/screenshots/home_silver_light.png) | ![Reader Scrubber](docs/screenshots/reader_scrubber.png) | ![Reader Settings](docs/screenshots/reader_settings.png) |
 
 ---
 
@@ -22,7 +22,7 @@ Komibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial 
 
 ### Editorial & Stylized UI (Optional)
 - **Two instant visual styles** switchable live with zero restart:
-  - **Comic Hero**: Distinct **Silver Age Print** Light Mode (punchy comic crimson on newsprint white) and **Midnight Variant Cover** Dark Mode (Electric Action Yellow, Neon Cyan, halftone dot backdrops, and comic panel offset shadows).
+  - **Comic Hero**: Distinct **Marvel Newsstand** Light Mode (comic crimson red, action yellow & crisp newsprint white with ink frames) and **DC Gotham Noir** Dark Mode (iconic DC Hero cobalt blue, electric ice blue & pitch ink black with halftone accents).
   - **Clean Material 3**: Minimalist, calm surfaces with optional Material You wallpaper Dynamic Color.
 
 ### Flagship Comic, Manga & Webtoon Reader
@@ -41,7 +41,7 @@ Komibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial 
 - **Self-Hosted (`:source:selfhosted`)**: Native **Komga REST v1** and **OPDS 1.2 + OPDS-PSE** (Kavita, Ubooquity, Calibre-Web).
 - **Mihon / Tachiyomi Compatibility (`:source:mihon-compat`)**: Clean-room ABI shim, `index.min.json` repo parser, SHA-256 certificate trust store, `PathClassLoader` plugin loader, and `FileProvider` APK installer.
 - **Sandboxed QuickJS Plugins (`:source:quickjs`)**: Memory-capped (`32MB` RAM) JavaScript extension runtime with TypeScript SDK (`sdk/quickjs-ext-sdk/komibus-ext-sdk.d.ts`) and shared WebView cookie jar.
-- **Portable Sync & Backups (`:engine:sync`)**: Full two-way Tachiyomi/Mihon `.tachibk` import & export (library, chapter progress, history, categories & extension repos), **automatic daily Google Drive backups** (OAuth 2.0 PKCE `drive.file` + retention pruning + one-tap cloud restore — see [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)), daily SAF folder backups, JSON snapshot merge, and WebDAV 2-way sync.
+- **Portable Sync & Backups (`:engine:sync`)**: Full two-way Tachiyomi/Mihon `.tachibk` import & export (library, chapter progress, history, categories & extension repos), **3-click Save to Google Drive**, automatic Android Google Cloud Backup (`data_extraction_rules.xml`), automatic 24h daily backup folder with retention pruning (see [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)), JSON snapshots, and WebDAV sync.
 
 ---
 

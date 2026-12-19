@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="mihon_apks" path="mihon_apks/" />
     <cache-path name="local_covers" path="local_covers/" />
+    <cache-path name="backups" path="backups/" />
 </paths>

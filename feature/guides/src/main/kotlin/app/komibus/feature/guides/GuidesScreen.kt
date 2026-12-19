@@ -109,6 +109,78 @@ class GuidesViewModel @Inject constructor(
                 .onFailure { _importError.value = it.message ?: "Invalid Reading Guide JSON" }
         }
     }
+
+    fun loadSampleGuide() {
+        importJson(SAMPLE_EVENT_GUIDE_JSON) {}
+    }
+
+    companion object {
+        private val SAMPLE_EVENT_GUIDE_JSON = """
+            {
+              "schemaVersion": 1,
+              "id": "guide-krakoa-dawn-sample",
+              "title": "House of X / Powers of X",
+              "subtitle": "Classic alternating cross-series reading order — resolves each issue across your local files & sources",
+              "author": "Komibus Sample Guide",
+              "items": [
+                {
+                  "order": 1,
+                  "tier": "CORE",
+                  "seriesTitle": "House of X",
+                  "publisher": "Marvel",
+                  "startYear": 2019,
+                  "issueNumber": "1",
+                  "note": "Start here — introduces Krakoa and the new status quo."
+                },
+                {
+                  "order": 2,
+                  "tier": "CORE",
+                  "seriesTitle": "Powers of X",
+                  "publisher": "Marvel",
+                  "startYear": 2019,
+                  "issueNumber": "1",
+                  "note": "Jumps across four timelines (Year 1, 10, 100, and 1000)."
+                },
+                {
+                  "order": 3,
+                  "tier": "CORE",
+                  "seriesTitle": "House of X",
+                  "publisher": "Marvel",
+                  "startYear": 2019,
+                  "issueNumber": "2",
+                  "note": "The Many Lives of Moira X."
+                },
+                {
+                  "order": 4,
+                  "tier": "CORE",
+                  "seriesTitle": "Powers of X",
+                  "publisher": "Marvel",
+                  "startYear": 2019,
+                  "issueNumber": "2",
+                  "note": "Connects Krakoa's mission to the Year 100 timeline."
+                },
+                {
+                  "order": 5,
+                  "tier": "TIE_IN",
+                  "seriesTitle": "Powers of X",
+                  "publisher": "Marvel",
+                  "startYear": 2019,
+                  "issueNumber": "3",
+                  "note": "Optional deeper timeline dive before House of X #3."
+                },
+                {
+                  "order": 6,
+                  "tier": "CORE",
+                  "seriesTitle": "House of X",
+                  "publisher": "Marvel",
+                  "startYear": 2019,
+                  "issueNumber": "3",
+                  "note": "The Mother Mold strike team launches."
+                }
+              ]
+            }
+        """.trimIndent()
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -140,16 +212,27 @@ fun GuidesScreen(
         },
     ) { innerPadding ->
         if (guides.isEmpty()) {
-            KomibusEmptyStateCard(
-                icon = Icons.Rounded.Map,
-                title = "Cross-series reading orders",
-                description = "Subscribe to a Reading Guide repo or tap + to paste a portable JSON event guide. Komibus resolves each issue across your local files and installed sources.",
-                ctaLabel = "Add Reading Guide Repo",
-                onCtaClick = onOpenExtensions,
+            Column(
                 modifier = Modifier
+                    .fillMaxSize()
                     .padding(innerPadding)
                     .padding(top = 16.dp),
-            )
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                KomibusEmptyStateCard(
+                    icon = Icons.Rounded.Map,
+                    title = "Cross-series reading orders",
+                    description = "Load a sample event guide in 1 tap, subscribe to a Reading Guide repo, or tap + to paste any JSON reading order. Komibus resolves each issue across your sources.",
+                    ctaLabel = "Load Sample Event Guide",
+                    onCtaClick = viewModel::loadSampleGuide,
+                )
+                TextButton(
+                    onClick = onOpenExtensions,
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text("Or Subscribe to a Reading Guide Repo →")
+                }
+            }
         } else {
             LazyColumn(
                 modifier = Modifier

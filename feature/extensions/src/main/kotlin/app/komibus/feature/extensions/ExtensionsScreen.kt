@@ -47,6 +47,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.core.content.FileProvider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -305,6 +307,19 @@ class ExtensionsViewModel @Inject constructor(
             syncManager.disconnectGoogleDrive()
             _driveBackups.value = emptyList()
             _syncMessage.value = "Disconnected Google Drive."
+        }
+    }
+
+    fun prepareSaveToGoogleDrive(onFileReady: (java.io.File) -> Unit) {
+        viewModelScope.launch {
+            _isSyncBusy.value = true
+            syncManager.prepareShareableTachibkFile()
+                .onSuccess { file ->
+                    _syncMessage.value = "Prepared ${file.name} — choose Google Drive to save."
+                    onFileReady(file)
+                }
+                .onFailure { _syncMessage.value = "Failed to prepare backup: ${it.message}" }
+            _isSyncBusy.value = false
         }
     }
 
@@ -672,7 +687,7 @@ fun ExtensionsScreen(
         var webDavUrl by remember(webDavConfig) { mutableStateOf(webDavConfig.endpointUrl) }
         var webDavUser by remember(webDavConfig) { mutableStateOf(webDavConfig.username) }
         var webDavPass by remember(webDavConfig) { mutableStateOf(webDavConfig.password) }
-        var driveClientId by remember(driveConfig.clientId) { mutableStateOf(driveConfig.clientId) }
+        var showAdvancedSync by remember { mutableStateOf(false) }
 
         ModalBottomSheet(onDismissRequest = { showSyncSheet = false }) {
             Column(
@@ -682,7 +697,7 @@ fun ExtensionsScreen(
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text("Sync, Backups & Migration", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text("Backups & Migration", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 if (syncMessage != null) {
                     Text(
                         text = syncMessage.orEmpty(),
@@ -693,12 +708,12 @@ fun ExtensionsScreen(
 
                 // 1. Tachiyomi / Mihon Carry-Over
                 Text(
-                    text = "Tachiyomi / Mihon Carry-Over",
+                    text = "Tachiyomi / Mihon Backups (.tachibk)",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    text = "Imports library, chapter progress, history, categories, and Mihon extension repos — and exports standard .tachibk backups.",
+                    text = "Carries over your library, chapter progress, reading history, categories, and Mihon extension repos.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -718,82 +733,78 @@ fun ExtensionsScreen(
                         Text("Export .tachibk")
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilledTonalButton(
-                        enabled = !isSyncBusy,
-                        onClick = { exportSnapshotLauncher.launch("komibus_backup.json") },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Export JSON")
-                    }
-                    FilledTonalButton(
-                        enabled = !isSyncBusy,
-                        onClick = { importSnapshotLauncher.launch(arrayOf("application/json", "*/*")) },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Text("Import JSON")
-                    }
-                }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                // 2. Daily Automatic Backups to Google Drive (and/or SAF Folder)
+                // 2. Simple Google Drive & Daily Backups (zero OAuth Client ID setup!)
                 Text(
-                    text = "Daily Backups to Google Drive",
+                    text = "Google Drive & Daily Backups",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                if (driveConfig.isConnected) {
-                    Text(
-                        text = "Connected: ${driveConfig.accountEmail.ifBlank { "Google Drive" }} • Folder: ${driveConfig.folderName}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                } else {
-                    Text(
-                        text = "Connect Google Drive (least-privilege drive.file scope) using your Google OAuth Client ID, or pick a local/Drive-synced folder below.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = driveClientId,
-                        onValueChange = { driveClientId = it },
-                        label = { Text("Google OAuth Client ID (Android/Installed)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "Android Google Cloud Backup: Enabled",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = "Your library & reading progress automatically back up to your Google account via Android Backup — no extra sign-in needed.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (driveConfig.isConnected) {
-                        Button(
-                            enabled = !isSyncBusy,
-                            onClick = viewModel::runDailyBackupNow,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Back Up Now")
-                        }
-                        OutlinedButton(
-                            enabled = !isSyncBusy,
-                            onClick = viewModel::disconnectGoogleDrive,
-                        ) {
-                            Text("Disconnect")
-                        }
-                    } else {
-                        Button(
-                            enabled = !isSyncBusy && driveClientId.isNotBlank(),
-                            onClick = {
-                                viewModel.startGoogleDriveAuth(driveClientId) { authUrl ->
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
-                                    }
+                Button(
+                    enabled = !isSyncBusy,
+                    onClick = {
+                        viewModel.prepareSaveToGoogleDrive { file ->
+                            val uri = FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file,
+                            )
+                            val driveIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/octet-stream"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                setPackage("com.google.android.apps.docs")
+                            }
+                            val launchedDrive = runCatching {
+                                if (driveIntent.resolveActivity(context.packageManager) != null) {
+                                    context.startActivity(driveIntent)
+                                    true
+                                } else {
+                                    false
                                 }
-                            },
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Connect Google Drive")
+                            }.getOrDefault(false)
+                            if (!launchedDrive) {
+                                val chooser = Intent.createChooser(
+                                    Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/octet-stream"
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    },
+                                    "Save Backup to Google Drive",
+                                )
+                                runCatching { context.startActivity(chooser) }
+                            }
                         }
-                    }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Cloud, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Save .tachibk Directly to Google Drive")
                 }
 
                 Row(
@@ -802,12 +813,14 @@ fun ExtensionsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Automatic Daily Backup (24h)", fontWeight = FontWeight.Medium)
+                        Text("Daily Auto-Backup Folder (Every 24h)", fontWeight = FontWeight.Medium)
                         Text(
                             text = if (driveConfig.lastBackupSummary.isNotBlank()) {
                                 driveConfig.lastBackupSummary
+                            } else if (driveConfig.localSafFolderUri.isNotBlank()) {
+                                "Daily .tachibk backups scheduled to your selected folder"
                             } else {
-                                "Uploads .tachibk & .komibus.json automatically once a day"
+                                "Pick any folder on your phone (or Drive-synced folder) for automatic daily .tachibk copies"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -821,114 +834,95 @@ fun ExtensionsScreen(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilterChip(
-                        selected = driveConfig.includeTachibk,
-                        onClick = { viewModel.updateDailyBackup(includeTachibk = !driveConfig.includeTachibk) },
-                        label = { Text(".tachibk") },
-                    )
-                    FilterChip(
-                        selected = driveConfig.includeKomibusJson,
-                        onClick = { viewModel.updateDailyBackup(includeKomibusJson = !driveConfig.includeKomibusJson) },
-                        label = { Text("Komibus JSON") },
-                    )
-                }
-
-                Text("Keep Daily Backups", style = MaterialTheme.typography.labelLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(3, 7, 14, 30).forEach { days ->
-                        FilterChip(
-                            selected = driveConfig.retentionCount == days,
-                            onClick = { viewModel.updateDailyBackup(retentionCount = days) },
-                            label = { Text("${days}d") },
-                        )
-                    }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     FilledTonalButton(
                         enabled = !isSyncBusy,
                         onClick = { backupFolderPicker.launch(null) },
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            if (driveConfig.localSafFolderUri.isNotBlank()) "Change Backup Folder"
-                            else "Pick Daily Backup Folder",
+                            if (driveConfig.localSafFolderUri.isNotBlank()) "Change Folder"
+                            else "Pick Daily Folder",
                         )
                     }
-                    if (!driveConfig.isConnected && driveConfig.localSafFolderUri.isNotBlank()) {
+                    if (driveConfig.hasAnyDailyDestination) {
                         Button(
                             enabled = !isSyncBusy,
                             onClick = viewModel::runDailyBackupNow,
                         ) {
-                            Text("Run Now")
+                            Text("Back Up Now")
                         }
                     }
                 }
 
-                if (driveConfig.isConnected) {
-                    OutlinedButton(
-                        enabled = !isSyncBusy,
-                        onClick = viewModel::refreshDriveBackups,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Browse & Restore Google Drive Backups")
-                    }
-                    if (driveBackups.isNotEmpty()) {
-                        driveBackups.take(8).forEach { file ->
-                            ListItem(
-                                modifier = Modifier.clickable(enabled = !isSyncBusy) {
-                                    viewModel.restoreDriveBackup(file)
-                                },
-                                headlineContent = { Text(file.name, maxLines = 1, fontWeight = FontWeight.Medium) },
-                                supportingContent = {
-                                    val kb = (file.sizeBytes / 1024L).coerceAtLeast(1L)
-                                    Text("${kb} KB • ${file.createdTime?.take(10).orEmpty()} • Tap to restore")
-                                },
-                                trailingContent = {
-                                    Icon(Icons.Rounded.Download, contentDescription = "Restore")
-                                },
-                            )
-                        }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    listOf(3, 7, 14, 30).forEach { days ->
+                        FilterChip(
+                            selected = driveConfig.retentionCount == days,
+                            onClick = { viewModel.updateDailyBackup(retentionCount = days) },
+                            label = { Text("Keep ${days}d") },
+                        )
                     }
                 }
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
-                // 3. BYO WebDAV / Nextcloud Two-Way Sync
-                Text(
-                    text = "BYO WebDAV / Nextcloud Sync",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-                OutlinedTextField(
-                    value = webDavUrl,
-                    onValueChange = { webDavUrl = it },
-                    label = { Text("WebDAV Folder URL") },
-                    singleLine = true,
+                // 3. Collapsible Advanced Sync (JSON snapshots + WebDAV/Nextcloud)
+                TextButton(
+                    onClick = { showAdvancedSync = !showAdvancedSync },
                     modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = webDavUser,
-                    onValueChange = { webDavUser = it },
-                    label = { Text("Username") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = webDavPass,
-                    onValueChange = { webDavPass = it },
-                    label = { Text("Password / App Token") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                FilledTonalButton(
-                    enabled = webDavUrl.isNotBlank() && !isSyncBusy,
-                    onClick = { viewModel.saveAndSyncWebDav(webDavUrl, webDavUser, webDavPass) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 24.dp),
                 ) {
-                    Text("Save & Sync Now (Max-Progress Merge)")
+                    Text(if (showAdvancedSync) "Hide Advanced Sync (JSON & WebDAV)" else "Advanced: JSON Snapshots & WebDAV Sync")
+                }
+
+                if (showAdvancedSync) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(
+                            enabled = !isSyncBusy,
+                            onClick = { exportSnapshotLauncher.launch("komibus_backup.json") },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Export JSON")
+                        }
+                        FilledTonalButton(
+                            enabled = !isSyncBusy,
+                            onClick = { importSnapshotLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Import JSON")
+                        }
+                    }
+                    OutlinedTextField(
+                        value = webDavUrl,
+                        onValueChange = { webDavUrl = it },
+                        label = { Text("WebDAV Folder URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = webDavUser,
+                        onValueChange = { webDavUser = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = webDavPass,
+                        onValueChange = { webDavPass = it },
+                        label = { Text("Password / App Token") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    FilledTonalButton(
+                        enabled = webDavUrl.isNotBlank() && !isSyncBusy,
+                        onClick = { viewModel.saveAndSyncWebDav(webDavUrl, webDavUser, webDavPass) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 24.dp),
+                    ) {
+                        Text("Save & Sync WebDAV Now")
+                    }
+                } else {
+                    Spacer(modifier = Modifier.padding(bottom = 16.dp))
                 }
             }
         }
