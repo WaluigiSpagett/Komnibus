@@ -82,9 +82,14 @@ class HybridSmartPanelEngine @Inject constructor(
     ): List<PanelBox> = withContext(Dispatchers.Default) {
         val cacheKey = if (isRtl) "${entryId}:rtl" else "${entryId}:ltr"
 
-        // 1. SQLite cache hit (auto-ignore legacy cv-v1 cache so cv-v2 runs fresh)
+        // 1. SQLite cache hit (auto-ignore legacy cv-v1/cv-v2 cache so cv-v3 squared bounds run fresh)
         panelCacheDao.getPanels(cacheKey, pageIndex)
-            ?.takeIf { it.panels.isNotEmpty() && it.detectorVersion != "cv-v1" }
+            ?.takeIf {
+                it.panels.isNotEmpty() &&
+                    it.detectorVersion != "cv-v1" &&
+                    it.detectorVersion != "cv-v2" &&
+                    it.detectorVersion != "cv-v2-cover"
+            }
             ?.let { return@withContext it.panels }
 
         // 2. Sidecar JSON override
@@ -124,7 +129,7 @@ class HybridSmartPanelEngine @Inject constructor(
             isSplashOrCover -> PanelDetectionResult(
                 panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = 0.9f)),
                 confidence = 0.9f,
-                detectorId = "cv-v2-cover",
+                detectorId = "cv-v3-cover",
             )
             mlEnabled && mlDetector.isModelInstalled -> {
                 mlDetector.detect(bitmap, isRtl)

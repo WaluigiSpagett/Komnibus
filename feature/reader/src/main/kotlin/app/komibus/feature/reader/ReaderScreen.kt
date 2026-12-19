@@ -1990,11 +1990,17 @@ private fun SmartPanelGuidedReader(
                         val pT = topOff + activePanel.top * fittedH
                         val pR = leftOff + activePanel.right * fittedW
                         val pB = topOff + activePanel.bottom * fittedH
-                        val scrim = Color.Black.copy(alpha = 0.64f)
+                        val scrim = Color.Black.copy(alpha = 0.80f)
                         drawRect(scrim, topLeft = Offset(0f, 0f), size = androidx.compose.ui.geometry.Size(size.width, pT.coerceAtLeast(0f)))
                         drawRect(scrim, topLeft = Offset(0f, pB), size = androidx.compose.ui.geometry.Size(size.width, (size.height - pB).coerceAtLeast(0f)))
                         drawRect(scrim, topLeft = Offset(0f, pT), size = androidx.compose.ui.geometry.Size(pL.coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
                         drawRect(scrim, topLeft = Offset(pR, pT), size = androidx.compose.ui.geometry.Size((size.width - pR).coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
+                        drawRect(
+                            color = Color.White.copy(alpha = 0.22f),
+                            topLeft = Offset(pL, pT),
+                            size = androidx.compose.ui.geometry.Size((pR - pL).coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)),
+                            style = Stroke(width = 2f),
+                        )
                     }
                 }
                 // Interactive Panel Map Overlay: draws numbered detected bounding boxes over full page!

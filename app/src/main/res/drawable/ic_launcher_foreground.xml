@@ -3,16 +3,28 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Heroic Crimson Comic Badge Frame -->
+    <!-- Hard Offset Comic Ink Drop Shadow (fits strictly inside 66dp circle safe zone) -->
+    <path
+        android:fillColor="#05060A"
+        android:pathData="M40,33 L72,33 Q79,33 79,40 L79,72 Q79,79 72,79 L40,79 Q33,79 33,72 L33,40 Q33,33 40,33 Z" />
+    <!-- Crisp Dark Ink Outline Around Badge -->
+    <path
+        android:fillColor="#101218"
+        android:pathData="M37,29 L69,29 Q77,29 77,37 L77,69 Q77,77 69,77 L37,77 Q29,77 29,69 L29,37 Q29,29 37,29 Z" />
+    <!-- Heroic Crimson Comic Badge Frame (44x44 centered inside safe zone, max radius ~30.5dp < 33dp) -->
     <path
         android:fillColor="#E62429"
-        android:pathData="M28,24 L80,24 Q84,24 84,28 L84,80 Q84,84 80,84 L28,84 Q24,84 24,80 L24,28 Q24,24 28,24 Z" />
+        android:pathData="M37,31 L69,31 Q75,31 75,37 L75,69 Q75,75 69,75 L37,75 Q31,75 31,69 L31,37 Q31,31 37,31 Z" />
+    <!-- Action Yellow Comic Bottom Stripe -->
+    <path
+        android:fillColor="#FFD426"
+        android:pathData="M31,68.5 L75,68.5 L75,69 Q75,75 69,75 L37,75 Q31,75 31,69 Z" />
+    <!-- Subtle Ink Divider Above Yellow Stripe -->
+    <path
+        android:fillColor="#101218"
+        android:pathData="M31,67.5 L75,67.5 L75,69 L31,69 Z" />
     <!-- Bold Crisp White Geometric "K" Monogram -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M37,34 L48,34 L48,50 L62,34 L74,34 L58,53 L75,74 L62,74 L50,58 L48,60 L48,74 L37,74 Z" />
-    <!-- Gold Panel Accent Slash -->
-    <path
-        android:fillColor="#F59E0B"
-        android:pathData="M24,77 L84,77 L84,82 Q84,84 80,84 L28,84 Q24,84 24,82 Z" />
+        android:pathData="M39.5,37 L47.5,37 L47.5,49 L58,37 L67.5,37 L55,51 L68,65 L58.5,65 L49.5,54.5 L47.5,56.5 L47.5,65 L39.5,65 Z" />
 </vector>

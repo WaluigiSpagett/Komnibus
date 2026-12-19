@@ -48,6 +48,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.komibus.core.model.ComicFormat
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.source.api.ComicSource
 import app.komibus.source.api.SourceCapability
@@ -261,11 +262,13 @@ fun SourceBrowseScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ComicPaperBackdrop(topHeightDp = 180f)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -388,6 +391,7 @@ fun SourceBrowseScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

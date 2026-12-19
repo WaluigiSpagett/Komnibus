@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -153,6 +155,51 @@ fun HalftoneDotBackdrop(
 }
 
 /**
+ * Full-screen layered comic-page halftone backdrop for [AppVisualStyle.COMIC_HERO]:
+ * - Gentle Ben-Day paper grain across the entire screen so every view has comic texture & life
+ * - Bolder top-to-bottom masthead halftone fade
+ * - Subtle bottom-to-top footer halftone wash
+ * Renders nothing in [AppVisualStyle.CLEAN_MATERIAL].
+ */
+@Composable
+fun ComicPaperBackdrop(
+    modifier: Modifier = Modifier,
+    topHeightDp: Float = 220f,
+    bottomHeightDp: Float = 112f,
+) {
+    if (LocalKomibusStyle.current != AppVisualStyle.COMIC_HERO) return
+    val isDark = LocalKomibusIsDark.current
+    Box(modifier = modifier.fillMaxSize()) {
+        HalftoneDotBackdrop(
+            modifier = Modifier.fillMaxSize(),
+            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.085f else 0.055f),
+            spacingDp = 16f,
+            fadeDirection = HalftoneFadeDirection.SUBTLE_UNIFORM,
+            maxDotRadiusDp = 1.45f,
+        )
+        HalftoneDotBackdrop(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(topHeightDp.dp),
+            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.25f else 0.16f),
+            spacingDp = 12f,
+            fadeDirection = HalftoneFadeDirection.TOP_TO_BOTTOM,
+            maxDotRadiusDp = 2.1f,
+        )
+        HalftoneDotBackdrop(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(bottomHeightDp.dp)
+                .align(Alignment.BottomCenter),
+            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.15f else 0.10f),
+            spacingDp = 12f,
+            fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
+            maxDotRadiusDp = 1.85f,
+        )
+    }
+}
+
+/**
  * Iconic comic masthead wordmark:
  * Adapts its badge color and issue tag to the selected Light Hero or Dark Hero theme palette.
  */
@@ -249,45 +296,60 @@ fun SectionHeader(
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
     val isDark = LocalKomibusIsDark.current
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.weight(1f),
-        ) {
-            if (isHero) {
-                Box(
-                    modifier = Modifier
-                        .width(5.dp)
-                        .height(18.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(MaterialTheme.colorScheme.primary),
-                )
-            }
-            Text(
-                text = if (isHero) title.uppercase() else title,
-                style = if (isHero) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                fontWeight = if (isHero) FontWeight.Black else FontWeight.Bold,
-                letterSpacing = if (isHero) 1.0.sp else 0.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (isHero) {
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .matchParentSize()
+                    .padding(horizontal = 16.dp),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.13f else 0.085f),
+                spacingDp = 9f,
+                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                maxDotRadiusDp = 1.35f,
             )
         }
-        if (actionLabel != null && onActionClick != null) {
-            TextButton(onClick = onActionClick) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                if (isHero) {
+                    Box(
+                        modifier = Modifier
+                            .width(5.dp)
+                            .height(18.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(MaterialTheme.colorScheme.primary),
+                    )
+                }
                 Text(
-                    text = if (isHero) actionLabel.uppercase() else actionLabel,
-                    fontWeight = FontWeight.Black,
-                    color = if (isHero && isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                    letterSpacing = if (isHero) 0.7.sp else 0.sp,
+                    text = if (isHero) title.uppercase() else title,
+                    style = if (isHero) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isHero) FontWeight.Black else FontWeight.Bold,
+                    letterSpacing = if (isHero) 1.0.sp else 0.sp,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+            if (actionLabel != null && onActionClick != null) {
+                TextButton(onClick = onActionClick) {
+                    Text(
+                        text = if (isHero) actionLabel.uppercase() else actionLabel,
+                        fontWeight = FontWeight.Black,
+                        color = if (isHero && isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                        letterSpacing = if (isHero) 0.7.sp else 0.sp,
+                    )
+                }
             }
         }
     }
@@ -306,6 +368,7 @@ fun HeroContinueCard(
     pageSummary: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onDismiss: (() -> Unit)? = null,
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
     val isDark = LocalKomibusIsDark.current
@@ -492,6 +555,28 @@ fun HeroContinueCard(
                     }
                 }
             }
+
+            if (onDismiss != null) {
+                Surface(
+                    onClick = onDismiss,
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(28.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Remove from Continue Reading",
+                            tint = Color.White.copy(alpha = 0.92f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -563,6 +648,13 @@ fun ComicPosterCard(
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(34.dp),
                         )
+                        HalftoneDotBackdrop(
+                            modifier = Modifier.fillMaxSize(),
+                            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.12f),
+                            spacingDp = 9f,
+                            fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                            maxDotRadiusDp = 1.5f,
+                        )
                     }
                 }
 
@@ -616,33 +708,45 @@ fun ComicPosterCard(
                 }
             }
 
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
+                    .height(74.dp),
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (isHero) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                HalftoneDotBackdrop(
+                    modifier = Modifier.fillMaxSize(),
+                    dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.09f),
+                    spacingDp = 8f,
+                    fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                    maxDotRadiusDp = 1.35f,
                 )
-                Text(
-                    text = subtitle.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isHero && isDark) {
-                        MaterialTheme.colorScheme.secondary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    fontWeight = if (isHero) FontWeight.Bold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (isHero) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        minLines = 2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = subtitle.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isHero && isDark) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (isHero) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

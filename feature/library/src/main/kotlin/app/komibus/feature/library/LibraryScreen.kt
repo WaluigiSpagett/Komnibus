@@ -39,6 +39,7 @@ import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.ComicFormatClassifier
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.HalftoneFadeDirection
@@ -140,20 +141,7 @@ fun LibraryScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(200.dp),
-            )
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .align(Alignment.BottomCenter),
-                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
-                spacingDp = 12f,
-                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
-            )
+            ComicPaperBackdrop(topHeightDp = 200f)
             Column(
                 modifier = Modifier
                     .fillMaxSize()

@@ -30,8 +30,8 @@ private val Context.komibusPreferences: DataStore<Preferences> by preferencesDat
 data class UserPreferences(
     val visualStyle: AppVisualStyle = AppVisualStyle.COMIC_HERO,
     val themeColorMode: ThemeColorMode = ThemeColorMode.DARK,
-    val lightThemePalette: LightThemePalette = LightThemePalette.MARVEL_NEWSSTAND,
-    val darkThemePalette: DarkThemePalette = DarkThemePalette.GOTHAM_NOIR,
+    val lightThemePalette: LightThemePalette = LightThemePalette.FOUR_COLOR_CLASSIC,
+    val darkThemePalette: DarkThemePalette = DarkThemePalette.CAPED_NOIR,
     val useDynamicColor: Boolean = false,
     val pageCurlEnabled: Boolean = true,
     val autoDetectSpreads: Boolean = true,
@@ -81,12 +81,8 @@ class UserPreferencesRepository @Inject constructor(
             themeColorMode = prefs[Keys.THEME_COLOR_MODE]
                 ?.let { runCatching { ThemeColorMode.valueOf(it) }.getOrNull() }
                 ?: ThemeColorMode.DARK,
-            lightThemePalette = prefs[Keys.LIGHT_THEME_PALETTE]
-                ?.let { runCatching { LightThemePalette.valueOf(it) }.getOrNull() }
-                ?: LightThemePalette.MARVEL_NEWSSTAND,
-            darkThemePalette = prefs[Keys.DARK_THEME_PALETTE]
-                ?.let { runCatching { DarkThemePalette.valueOf(it) }.getOrNull() }
-                ?: DarkThemePalette.GOTHAM_NOIR,
+            lightThemePalette = parseLightPalette(prefs[Keys.LIGHT_THEME_PALETTE]),
+            darkThemePalette = parseDarkPalette(prefs[Keys.DARK_THEME_PALETTE]),
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             pageCurlEnabled = prefs[Keys.PAGE_CURL_ENABLED] ?: true,
             autoDetectSpreads = prefs[Keys.AUTO_DETECT_SPREADS] ?: true,
@@ -108,6 +104,29 @@ class UserPreferencesRepository @Inject constructor(
             alertedReleaseIds = prefs[Keys.ALERTED_RELEASE_IDS] ?: emptySet(),
             notifiedReleaseIds = prefs[Keys.NOTIFIED_RELEASE_IDS] ?: emptySet(),
         )
+    }
+
+    private fun parseLightPalette(raw: String?): LightThemePalette {
+        if (raw == null) return LightThemePalette.FOUR_COLOR_CLASSIC
+        runCatching { LightThemePalette.valueOf(raw) }.getOrNull()?.let { return it }
+        return when (raw) {
+            "METROPOLIS_DAYLIGHT", "XMEN_97" -> LightThemePalette.UP_UP_AND_AWAY
+            "FANTASTIC_FOUR" -> LightThemePalette.FLAME_ON_SQUAD
+            else -> LightThemePalette.FOUR_COLOR_CLASSIC
+        }
+    }
+
+    private fun parseDarkPalette(raw: String?): DarkThemePalette {
+        if (raw == null) return DarkThemePalette.CAPED_NOIR
+        runCatching { DarkThemePalette.valueOf(raw) }.getOrNull()?.let { return it }
+        return when (raw) {
+            "SPIDER_SYMBIOTE", "HELLS_KITCHEN" -> DarkThemePalette.SYMBIOTE_MIDNIGHT
+            "EMERALD_LANTERN", "GAMMA_SMASH" -> DarkThemePalette.DONT_MAKE_ME_ANGRY
+            "WAKANDA_VIBRANIUM" -> DarkThemePalette.ROYAL_CLAW
+            "STARK_ARC_REACTOR" -> DarkThemePalette.BILLIONAIRE_TIN_CAN
+            "MOONLIT_KNIGHT" -> DarkThemePalette.SILVER_SPECTER
+            else -> DarkThemePalette.CAPED_NOIR
+        }
     }
 
     suspend fun setVisualStyle(style: AppVisualStyle) {

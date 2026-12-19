@@ -80,6 +80,7 @@ import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.PullRule
 import app.komibus.core.model.PullRuleKind
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
@@ -484,20 +485,7 @@ fun PullListScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(200.dp),
-            )
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .align(Alignment.BottomCenter),
-                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
-                spacingDp = 12f,
-                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
-            )
+            ComicPaperBackdrop(topHeightDp = 200f)
             Column(
                 modifier = Modifier
                     .fillMaxSize()

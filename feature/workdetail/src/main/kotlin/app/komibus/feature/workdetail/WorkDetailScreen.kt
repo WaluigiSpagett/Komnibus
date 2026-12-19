@@ -74,6 +74,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.theme.LocalKomibusIsDark
 import app.komibus.core.ui.theme.LocalKomibusStyle
@@ -339,12 +340,14 @@ fun WorkDetailScreen(
             }
             else -> {
                 val work = state.work
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                    contentPadding = PaddingValues(bottom = 32.dp),
-                ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    ComicPaperBackdrop(topHeightDp = 180f, bottomHeightDp = 100f)
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding),
+                        contentPadding = PaddingValues(bottom = 32.dp),
+                    ) {
                     if (state.error != null) {
                         item {
                             Surface(
@@ -413,7 +416,8 @@ fun WorkDetailScreen(
                                     )
                                     HalftoneDotBackdrop(
                                         modifier = Modifier.matchParentSize(),
-                                        dotColor = if (isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                        dotColor = if (isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                                        spacingDp = 11f,
                                     )
                                 }
                                 Row(
@@ -662,6 +666,7 @@ fun WorkDetailScreen(
                             },
                         )
                     }
+                }
                 }
             }
         }

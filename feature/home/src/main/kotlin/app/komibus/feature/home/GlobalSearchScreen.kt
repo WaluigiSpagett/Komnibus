@@ -2,6 +2,7 @@ package app.komibus.feature.home
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,6 +44,7 @@ import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
@@ -185,11 +187,13 @@ fun GlobalSearchScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ComicPaperBackdrop(topHeightDp = 180f)
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
             if (state.isSearching) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
@@ -266,6 +270,7 @@ fun GlobalSearchScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

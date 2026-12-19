@@ -75,7 +75,7 @@ fun AppearanceBottomSheet(
             )
 
             Text(
-                text = "Choose Comic Hero or Clean Material 3, plus 6 Hero Light and 8 Hero Dark palettes.",
+                text = "Choose Comic Hero or Clean Material 3, plus ${LightPaletteSpecs.size} Light and ${DarkPaletteSpecs.size} Dark distinct pulp palettes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

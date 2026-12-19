@@ -92,6 +92,7 @@ import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.ReadingGuideItem
 import app.komibus.core.model.stableEntryId
 import app.komibus.core.model.stableWorkId
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
@@ -470,20 +471,7 @@ fun GuidesScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(200.dp),
-            )
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .align(Alignment.BottomCenter),
-                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
-                spacingDp = 12f,
-                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
-            )
+            ComicPaperBackdrop(topHeightDp = 200f)
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1315,15 +1303,40 @@ fun GuideDetailScreen(
             )
         },
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 32.dp),
-        ) {
-            state.guide?.let { guide ->
-                item {
-                    Column(modifier = Modifier.padding(16.dp)) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ComicPaperBackdrop(topHeightDp = 180f)
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(bottom = 32.dp),
+            ) {
+                state.guide?.let { guide ->
+                    item {
+                        val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+                        val isDark = LocalKomibusIsDark.current
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            border = if (isHero) {
+                                BorderStroke(1.5.dp, if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922))
+                            } else {
+                                null
+                            },
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp)
+                                .comicPanelFrameShadow(cornerRadius = 14.dp, offsetDp = 3.dp),
+                        ) {
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                HalftoneDotBackdrop(
+                                    modifier = Modifier.matchParentSize(),
+                                    dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f),
+                                    spacingDp = 10f,
+                                    fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                                    maxDotRadiusDp = 1.6f,
+                                )
+                                Column(modifier = Modifier.padding(16.dp)) {
                         guide.subtitle?.let {
                             Text(
                                 text = it,
@@ -1373,11 +1386,13 @@ fun GuideDetailScreen(
                                 )
                             }
                         }
+                                }
+                            }
+                        }
                     }
                 }
-            }
 
-            items(state.visibleItems, key = { it.id }) { item ->
+                items(state.visibleItems, key = { it.id }) { item ->
                 val title = "${item.canonical.seriesTitle} #${item.canonical.issueNumber}"
                 ListItem(
                     modifier = Modifier.clickable { viewModel.resolveItem(item) },
@@ -1416,6 +1431,7 @@ fun GuideDetailScreen(
                         }
                     },
                 )
+            }
             }
         }
     }

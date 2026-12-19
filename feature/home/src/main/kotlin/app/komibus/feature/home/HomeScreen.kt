@@ -28,6 +28,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -35,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +68,7 @@ import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.ThemeColorMode
 import app.komibus.core.model.Work
 import app.komibus.core.ui.components.AppearanceBottomSheet
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.HalftoneFadeDirection
@@ -106,7 +112,7 @@ data class HomeUiState(
 
 @HiltViewModel
 class HomeViewModel @Inject constructor(
-    entryDao: EntryDao,
+    private val entryDao: EntryDao,
     workDao: WorkDao,
     pullListDao: PullListDao,
     readingGuideDao: ReadingGuideDao,
@@ -183,6 +189,14 @@ class HomeViewModel @Inject constructor(
     fun setUseDynamicColor(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setUseDynamicColor(enabled) }
     }
+
+    fun dismissContinueReading(entryId: String) {
+        viewModelScope.launch { entryDao.setLastReadAt(entryId, null) }
+    }
+
+    fun restoreContinueReading(entryId: String, timestampMs: Long) {
+        viewModelScope.launch { entryDao.setLastReadAt(entryId, timestampMs) }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -199,8 +213,27 @@ fun HomeScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showAppearanceSheet by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+
+    fun dismissContinueItem(item: ContinueReadingItem) {
+        val prevTs = item.entry.lastReadAtEpochMs ?: System.currentTimeMillis()
+        viewModel.dismissContinueReading(item.entry.id)
+        coroutineScope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val res = snackbarHostState.showSnackbar(
+                message = "Removed \"${item.workTitle}\" from Continue Reading",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                viewModel.restoreContinueReading(item.entry.id, prevTs)
+            }
+        }
+    }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
@@ -217,21 +250,8 @@ fun HomeScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            // Subtle top & bottom halftone textures visible in Comic Hero style
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp),
-            )
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(104.dp)
-                    .align(Alignment.BottomCenter),
-                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
-                spacingDp = 12f,
-                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
-            )
+            // Full-canvas comic paper halftone texture + masthead/footer washes in Comic Hero style
+            ComicPaperBackdrop()
 
             LazyColumn(
                 modifier = Modifier
@@ -272,6 +292,7 @@ fun HomeScreen(
                                     item.entry.title,
                                 )
                             },
+                            onDismiss = { dismissContinueItem(item) },
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
                     } else {
@@ -300,6 +321,7 @@ fun HomeScreen(
                                             item.entry.title,
                                         )
                                     },
+                                    onDismiss = { dismissContinueItem(item) },
                                     modifier = Modifier.width(328.dp),
                                 )
                             }

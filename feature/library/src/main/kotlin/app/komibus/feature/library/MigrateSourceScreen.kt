@@ -77,6 +77,7 @@ import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
@@ -329,11 +330,7 @@ fun LibraryMigrationHubScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp),
-            )
+            ComicPaperBackdrop(topHeightDp = 180f)
             if (state.groups.isEmpty()) {
                 KomibusEmptyStateCard(
                     icon = Icons.Rounded.SwapHoriz,
@@ -872,11 +869,7 @@ fun MigrateSingleWorkScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            HalftoneDotBackdrop(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp),
-            )
+            ComicPaperBackdrop(topHeightDp = 180f)
             Column(
                 modifier = Modifier
                     .fillMaxSize()

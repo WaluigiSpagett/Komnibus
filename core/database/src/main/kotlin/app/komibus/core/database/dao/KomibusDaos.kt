@@ -99,6 +99,9 @@ interface EntryDao {
     @Query("UPDATE entries SET downloadState = :state WHERE id = :entryId")
     suspend fun updateDownloadState(entryId: String, state: DownloadState)
 
+    @Query("UPDATE entries SET lastReadAtEpochMs = :timestampMs WHERE id = :entryId")
+    suspend fun setLastReadAt(entryId: String, timestampMs: Long?)
+
     @Query("SELECT * FROM entries")
     suspend fun getAll(): List<EntryEntity>
 
