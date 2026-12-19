@@ -49,7 +49,7 @@ class MihonComicSourceAdapter(
     }
 
     override suspend fun getPopular(page: Int): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
-        val result = delegate.fetchPopularManga(page).toBlocking().first()
+        val result = delegate.getPopularManga(page)
         PagedResult(
             items = result.mangas.map { it.toWorkStub(id) },
             hasNextPage = result.hasNextPage,
@@ -58,9 +58,9 @@ class MihonComicSourceAdapter(
 
     override suspend fun getLatest(page: Int): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
         val result = if (delegate.supportsLatest) {
-            delegate.fetchLatestUpdates(page).toBlocking().first()
+            delegate.getLatestUpdates(page)
         } else {
-            delegate.fetchPopularManga(page).toBlocking().first()
+            delegate.getPopularManga(page)
         }
         PagedResult(
             items = result.mangas.map { it.toWorkStub(id) },
@@ -70,7 +70,7 @@ class MihonComicSourceAdapter(
 
     override suspend fun search(query: String, filters: FilterList, page: Int): PagedResult<WorkStub> =
         withContext(Dispatchers.IO) {
-            val result = delegate.fetchSearchManga(page, query, MihonFilterList()).toBlocking().first()
+            val result = delegate.getSearchManga(page, query, MihonFilterList())
             PagedResult(
                 items = result.mangas.map { it.toWorkStub(id) },
                 hasNextPage = result.hasNextPage,
@@ -79,7 +79,7 @@ class MihonComicSourceAdapter(
 
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
         val stub = SManga.create().apply { url = workKey }
-        val details = delegate.fetchMangaDetails(stub).toBlocking().first()
+        val details = delegate.getMangaDetails(stub)
         WorkDetails(
             sourceId = id,
             sourceKey = details.url.ifBlank { workKey },
@@ -102,7 +102,7 @@ class MihonComicSourceAdapter(
 
     override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
         val stub = SManga.create().apply { url = workKey }
-        val chapters = delegate.fetchChapterList(stub).toBlocking().first()
+        val chapters = delegate.getChapterList(stub)
         chapters.map { ch ->
             EntryStub(
                 sourceKey = ch.url,
@@ -117,17 +117,16 @@ class MihonComicSourceAdapter(
 
     override suspend fun getPageList(entryKey: String): List<PageSource> = withContext(Dispatchers.IO) {
         val chapter = SChapter.create().apply { url = entryKey }
-        val pages = delegate.fetchPageList(chapter).toBlocking().first()
+        val pages = delegate.getPageList(chapter)
         val httpSource = delegate as? HttpSource
         val defaultHeaders = httpSource?.headers?.toMultimap()?.mapValues { it.value.joinToString(", ") }.orEmpty()
 
+        // Store page.url lazily in archiveEntryPath when imageUrl is not yet populated (avoids upfront HTTP flood)
         pages.map { page ->
-            val resolvedUrl = page.imageUrl
-                ?: httpSource?.let { src -> runCatching { src.fetchImageUrl(page).toBlocking().first() }.getOrNull() }
-                ?: page.url
             PageSource(
                 index = page.index,
-                imageUrl = resolvedUrl,
+                imageUrl = page.imageUrl,
+                archiveEntryPath = if (page.imageUrl.isNullOrBlank()) page.url else null,
                 headers = defaultHeaders,
             )
         }
@@ -135,11 +134,18 @@ class MihonComicSourceAdapter(
 
     override suspend fun fetchPageStream(page: PageSource): ImageStream = withContext(Dispatchers.IO) {
         val httpSource = delegate as? HttpSource
-        val request = if (httpSource != null && !page.imageUrl.isNullOrBlank()) {
-            httpSource.imageRequest(Page(page.index, imageUrl = page.imageUrl))
+        val resolvedImageUrl = page.imageUrl?.takeIf { it.isNotBlank() }
+            ?: httpSource?.let { src ->
+                val lazyPageUrl = page.archiveEntryPath.orEmpty()
+                if (lazyPageUrl.isNotBlank()) src.getImageUrl(Page(page.index, url = lazyPageUrl)) else null
+            }
+            ?: page.archiveEntryPath
+            ?: throw IllegalArgumentException("Mihon page missing imageUrl")
+
+        val request = if (httpSource != null) {
+            httpSource.imageRequest(Page(page.index, url = page.archiveEntryPath.orEmpty(), imageUrl = resolvedImageUrl))
         } else {
-            val url = page.imageUrl ?: throw IllegalArgumentException("Mihon page missing imageUrl")
-            Request.Builder().url(url).apply {
+            Request.Builder().url(resolvedImageUrl).apply {
                 page.headers.forEach { (k, v) -> header(k, v) }
             }.build()
         }

@@ -2,10 +2,14 @@ package app.komibus.source.quickjs
 
 import app.komibus.core.model.ComicFormat
 import kotlinx.coroutines.test.runTest
+import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
 
 class QuickJsPluginRuntimeTest {
 
@@ -107,5 +111,42 @@ class QuickJsPluginRuntimeTest {
         val pages = source.getPageList("/captain-flash/issue-1")
         assertEquals(2, pages.size)
         assertEquals("https://cdn.example.org/captain-flash/issue-1/p02.jpg", pages[1].imageUrl)
+    }
+
+    @Test
+    fun `sandbox blocks loopback, RFC1918, link-local, and ULA IPv6 SSRF targets and strips cookies`() {
+        val blocked = listOf(
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "192.168.1.50",
+            "169.254.169.254",
+            "::1",
+            "fc00::1",
+            "fd12:3456:789a::1",
+        )
+        blocked.forEach { ip ->
+            assertTrue("Expected $ip to be blocked", QuickJsComicSource.isDisallowedAddress(InetAddress.getByName(ip)))
+        }
+        assertFalse(QuickJsComicSource.isDisallowedAddress(InetAddress.getByName("93.184.216.34")))
+        val isolated = QuickJsComicSource.sandboxedClient(OkHttpClient())
+        assertSame(CookieJar.NO_COOKIES, isolated.cookieJar)
+    }
+
+    @Test
+    fun `sandbox denies non-HTTP schemes in hostHttpGet`() = runTest {
+        val evilPlugin = """
+            globalThis.komibusPlugin = {
+              manifest: { id: "evil", name: "Evil", language: "en", formats: ["WESTERN_COMIC"] },
+              getPopular(page) {
+                hostHttpGet("file:///etc/hosts", "{}");
+                return { items: [], hasNextPage: false };
+              }
+            };
+        """.trimIndent()
+        val manifest = QuickJsComicSource.inspectManifest(evilPlugin)
+        val source = QuickJsComicSource(manifest, evilPlugin, OkHttpClient())
+        val failed = runCatching { source.getPopular(1) }.isFailure
+        assertTrue("Expected file:// hostHttpGet to throw", failed)
     }
 }

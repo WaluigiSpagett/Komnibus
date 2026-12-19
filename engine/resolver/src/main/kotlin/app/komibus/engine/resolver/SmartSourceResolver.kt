@@ -10,6 +10,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -75,7 +76,11 @@ class SmartSourceResolver @Inject constructor(
         }
 
         val sourceMatches = sortedSources.map { source ->
-            async { searchSingleSource(source, ref, minTitleSimilarity) }
+            async {
+                withTimeoutOrNull(10_000L) {
+                    searchSingleSource(source, ref, minTitleSimilarity)
+                }.orEmpty()
+            }
         }.awaitAll().flatten()
 
         // Deduplicate by (sourceId, entryKey) preferring library/local highest confidence

@@ -17,12 +17,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.CookieJar
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
 import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -33,12 +38,13 @@ import java.util.concurrent.ConcurrentHashMap
 class QuickJsComicSource(
     val manifest: QuickJsManifestDto,
     private val scriptSource: String,
-    private val okHttpClient: OkHttpClient,
+    okHttpClient: OkHttpClient,
     private val httpFetcher: (url: String, headers: Map<String, String>) -> JsHttpResponseDto = { url, headers ->
-        defaultHttpGet(okHttpClient, url, headers)
+        defaultHttpGet(sandboxedClient(okHttpClient), url, headers)
     },
 ) : ComicSource {
 
+    private val isolatedHttpClient: OkHttpClient = sandboxedClient(okHttpClient)
     private val json = Json { ignoreUnknownKeys = true }
     private val evalMutex = Mutex()
     private val pluginStorage = ConcurrentHashMap<String, String>()
@@ -123,12 +129,15 @@ class QuickJsComicSource(
 
     override suspend fun fetchPageStream(page: PageSource): ImageStream = withContext(Dispatchers.IO) {
         val url = page.imageUrl ?: throw IllegalArgumentException("QuickJS page missing imageUrl")
+        require(url.startsWith("https://") || url.startsWith("http://")) {
+            "Sandbox denied non-HTTP page URL"
+        }
         val req = Request.Builder().url(url).apply {
             page.headers.forEach { (k, v) -> header(k, v) }
         }.build()
-        okHttpClient.newCall(req).execute().use { resp ->
+        isolatedHttpClient.newCall(req).execute().use { resp ->
             check(resp.isSuccessful) { "QuickJS page HTTP ${resp.code} for $url" }
-            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            val bytes = readBoundedBytes(resp.body?.byteStream(), MAX_IMAGE_BYTES)
             ImageStream(
                 stream = ByteArrayInputStream(bytes),
                 mimeType = resp.header("Content-Type"),
@@ -157,24 +166,27 @@ class QuickJsComicSource(
     private suspend fun invokePluginJson(methodName: String, jsArgLiterals: List<String>): String =
         evalMutex.withLock {
             withContext(Dispatchers.IO) {
-                QuickJs.create(Dispatchers.IO).use { qjs ->
-                    qjs.memoryLimit = 32L * 1024L * 1024L
-                    qjs.maxStackSize = 512L * 1024L
-                    installHostBridge(qjs)
+                withTimeout(PLUGIN_EXECUTION_TIMEOUT_MS) {
+                    QuickJs.create(Dispatchers.IO).use { qjs ->
+                        qjs.memoryLimit = 32L * 1024L * 1024L
+                        qjs.maxStackSize = 512L * 1024L
+                        installHostBridge(qjs)
 
-                    qjs.evaluate<Any?>(scriptSource, "${manifest.id}.js")
-                    val callExpr = """
-                        (function() {
-                            const plugin = globalThis.komibusPlugin;
-                            const fn = plugin && plugin.$methodName;
-                            if (typeof fn !== "function") {
-                                throw new Error("Plugin '${manifest.id}' does not implement $methodName()");
-                            }
-                            const res = fn.call(plugin${if (jsArgLiterals.isEmpty()) "" else ", " + jsArgLiterals.joinToString(",")});
-                            return typeof res === "string" ? res : JSON.stringify(res);
-                        })();
-                    """.trimIndent()
-                    qjs.evaluate<String>(callExpr, "${manifest.id}_call_$methodName.js")
+                        val safeIdLiteral = json.encodeToString(manifest.id)
+                        qjs.evaluate<Any?>(scriptSource, "${manifest.id}.js")
+                        val callExpr = """
+                            (function() {
+                                const plugin = globalThis.komibusPlugin;
+                                const fn = plugin && plugin.$methodName;
+                                if (typeof fn !== "function") {
+                                    throw new Error("Plugin " + $safeIdLiteral + " does not implement $methodName()");
+                                }
+                                const res = fn.call(plugin${if (jsArgLiterals.isEmpty()) "" else ", " + jsArgLiterals.joinToString(",")});
+                                return typeof res === "string" ? res : JSON.stringify(res);
+                            })();
+                        """.trimIndent()
+                        qjs.evaluate<String>(callExpr, "${manifest.id}_call_$methodName.js")
+                    }
                 }
             }
         }
@@ -214,26 +226,70 @@ class QuickJsComicSource(
         }
 
         qjs.function("hostStorageSet") { args ->
-            val key = args.getOrNull(0)?.toString().orEmpty()
+            val key = args.getOrNull(0)?.toString().orEmpty().take(128)
             val value = args.getOrNull(1)?.toString().orEmpty()
+            if (key.isBlank() || value.length > MAX_STORAGE_VALUE_CHARS) return@function false
+            if (!pluginStorage.containsKey(key) && pluginStorage.size >= MAX_STORAGE_ENTRIES) return@function false
             pluginStorage[key] = value
             true
         }
     }
 
     companion object {
+        private const val PLUGIN_EXECUTION_TIMEOUT_MS = 15_000L
+        private const val MANIFEST_TIMEOUT_MS = 5_000L
+        private const val MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024
+        private const val MAX_IMAGE_BYTES = 25 * 1024 * 1024
+        private const val MAX_STORAGE_ENTRIES = 128
+        private const val MAX_STORAGE_VALUE_CHARS = 8 * 1024
+
         suspend fun inspectManifest(scriptSource: String): QuickJsManifestDto = withContext(Dispatchers.IO) {
-            val json = Json { ignoreUnknownKeys = true }
-            QuickJs.create(Dispatchers.IO).use { qjs ->
-                qjs.memoryLimit = 16L * 1024L * 1024L
-                qjs.maxStackSize = 256L * 1024L
-                qjs.evaluate<Any?>(scriptSource, "inspect_manifest.js")
-                val raw = qjs.evaluate<String>(
-                    "JSON.stringify(globalThis.komibusPlugin.manifest)",
-                    "read_manifest.js",
-                )
-                json.decodeFromString<QuickJsManifestDto>(raw)
+            withTimeout(MANIFEST_TIMEOUT_MS) {
+                val json = Json { ignoreUnknownKeys = true }
+                QuickJs.create(Dispatchers.IO).use { qjs ->
+                    qjs.memoryLimit = 16L * 1024L * 1024L
+                    qjs.maxStackSize = 256L * 1024L
+                    qjs.evaluate<Any?>(scriptSource, "inspect_manifest.js")
+                    val raw = qjs.evaluate<String>(
+                        "JSON.stringify(globalThis.komibusPlugin.manifest)",
+                        "read_manifest.js",
+                    )
+                    json.decodeFromString<QuickJsManifestDto>(raw)
+                }
             }
+        }
+
+        /**
+         * Creates an isolated OkHttpClient for untrusted QuickJS plugins:
+         * - Strips shared WebView cookies (`CookieJar.NO_COOKIES`) to prevent session hijacking
+         * - Blocks loopback, link-local, and RFC1918 private LAN IPs (including after redirects) to prevent SSRF
+         */
+        internal fun sandboxedClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
+            .cookieJar(CookieJar.NO_COOKIES)
+            .dns(
+                object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        val addresses = Dns.SYSTEM.lookup(hostname)
+                        if (addresses.any { isDisallowedAddress(it) }) {
+                            throw IOException("QuickJS sandbox blocked private/loopback host: $hostname")
+                        }
+                        return addresses
+                    }
+                },
+            )
+            .build()
+
+        internal fun isDisallowedAddress(addr: InetAddress): Boolean =
+            addr.isAnyLocalAddress ||
+                addr.isLoopbackAddress ||
+                addr.isLinkLocalAddress ||
+                addr.isSiteLocalAddress ||
+                addr.isMulticastAddress ||
+                isUniqueLocalIpv6(addr)
+
+        private fun isUniqueLocalIpv6(addr: InetAddress): Boolean {
+            val raw = addr.address
+            return raw.size == 16 && (raw[0].toInt() and 0xFE) == 0xFC
         }
 
         private fun defaultHttpGet(
@@ -245,12 +301,30 @@ class QuickJsComicSource(
                 headers.forEach { (k, v) -> header(k, v) }
             }.build()
             client.newCall(req).execute().use { resp ->
+                val bodyBytes = readBoundedBytes(resp.body?.byteStream(), MAX_HTTP_RESPONSE_BYTES)
                 return JsHttpResponseDto(
                     status = resp.code,
-                    body = resp.body?.string().orEmpty(),
+                    body = bodyBytes.toString(Charsets.UTF_8),
                     finalUrl = resp.request.url.toString(),
                 )
             }
+        }
+
+        private fun readBoundedBytes(stream: java.io.InputStream?, maxBytes: Int): ByteArray {
+            if (stream == null) return ByteArray(0)
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IOException("QuickJS response exceeded limit of ${maxBytes / (1024 * 1024)} MB")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 }

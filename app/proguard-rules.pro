@@ -15,6 +15,9 @@
 -keep class rx.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class okhttp3.** { *; }
+-keep class okio.** { *; }
+-keep class androidx.preference.** { *; }
+-keep class kotlinx.serialization.** { *; }
 
 # 3. Kotlinx Serialization (Navigation routes, Community Repos, Sync Snapshots, Sidecars)
 -keepattributes RuntimeVisibleAnnotations, AnnotationDefault
@@ -23,6 +26,9 @@
 -keep,includedescriptorclasses class app.komibus.engine.sync.** { *; }
 -keep,includedescriptorclasses class app.komibus.engine.smartpanel.SidecarPanelMap** { *; }
 -keep,includedescriptorclasses class app.komibus.source.mihon.Mihon** { *; }
+-keep,includedescriptorclasses class app.komibus.source.local.LocalFolderConfig** { *; }
+-keep,includedescriptorclasses class app.komibus.source.selfhosted.** { *; }
+-keep,includedescriptorclasses class app.komibus.source.quickjs.** { *; }
 -keepclassmembers class * {
     @kotlinx.serialization.Serializable <fields>;
     static *** Companion;

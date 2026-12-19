@@ -1,6 +1,9 @@
 package app.komibus.feature.guides
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,7 +24,6 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
@@ -37,6 +39,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -59,12 +64,15 @@ import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.GuideItemTier
 import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.ReadingGuideItem
+import app.komibus.core.model.stableEntryId
+import app.komibus.core.model.stableWorkId
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.engine.metadata.CommunityRepoSyncEngine
 import app.komibus.engine.resolver.ResolvedIssueCandidate
 import app.komibus.engine.resolver.SmartSourceResolver
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -89,9 +97,36 @@ class GuidesViewModel @Inject constructor(
     private val _importError = MutableStateFlow<String?>(null)
     val importError: StateFlow<String?> = _importError.asStateFlow()
 
+    private val _isSyncing = MutableStateFlow(false)
+    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    fun clearImportError() {
+        _importError.value = null
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
     fun syncRepos() {
+        if (_isSyncing.value) return
         viewModelScope.launch {
+            _isSyncing.value = true
             runCatching { syncEngine.syncReadingGuideRepos() }
+                .onSuccess { count ->
+                    _statusMessage.value = if (count > 0) {
+                        "Synced $count reading guide(s)."
+                    } else {
+                        "No reading guide repositories configured. Tap + or add a repo in Sources."
+                    }
+                }
+                .onFailure { err ->
+                    _statusMessage.value = "Sync failed: ${err.message ?: "Unknown error"}"
+                }
+            _isSyncing.value = false
         }
     }
 
@@ -204,14 +239,24 @@ fun GuidesScreen(
 ) {
     val guides by viewModel.guides.collectAsStateWithLifecycle()
     val importError by viewModel.importError.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     var showImportDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearStatusMessage()
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Reading Guides", fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = viewModel::syncRepos) {
+                    IconButton(onClick = viewModel::syncRepos, enabled = !isSyncing) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Sync reading guide repos")
                     }
                 },
@@ -319,7 +364,10 @@ fun GuidesScreen(
     if (showImportDialog) {
         var jsonInput by remember { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { showImportDialog = false },
+            onDismissRequest = {
+                viewModel.clearImportError()
+                showImportDialog = false
+            },
             title = { Text("Import Reading Guide JSON") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -349,7 +397,12 @@ fun GuidesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportDialog = false }) {
+                TextButton(
+                    onClick = {
+                        viewModel.clearImportError()
+                        showImportDialog = false
+                    },
+                ) {
                     Text("Cancel")
                 }
             },
@@ -396,6 +449,7 @@ class GuideDetailViewModel @Inject constructor(
 
     private val _resolveState = MutableStateFlow(GuideResolveSheetState())
     val resolveState: StateFlow<GuideResolveSheetState> = _resolveState.asStateFlow()
+    private var resolveJob: Job? = null
 
     fun load(guideId: String) {
         guideIdFlow.value = guideId
@@ -413,9 +467,10 @@ class GuideDetailViewModel @Inject constructor(
     }
 
     fun resolveItem(item: ReadingGuideItem) {
+        resolveJob?.cancel()
         _resolveState.value = GuideResolveSheetState(item = item, isResolving = true)
-        viewModelScope.launch {
-            val matches = resolver.resolve(item.canonical)
+        resolveJob = viewModelScope.launch {
+            val matches = runCatching { resolver.resolve(item.canonical) }.getOrDefault(emptyList())
             _resolveState.value = GuideResolveSheetState(
                 item = item,
                 isResolving = false,
@@ -425,6 +480,7 @@ class GuideDetailViewModel @Inject constructor(
     }
 
     fun dismissResolve() {
+        resolveJob?.cancel()
         _resolveState.value = GuideResolveSheetState()
     }
 }
@@ -573,6 +629,7 @@ fun GuideDetailScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -598,9 +655,9 @@ fun GuideDetailScreen(
                                 modifier = Modifier.clickable {
                                     viewModel.dismissResolve()
                                     val resolvedWorkId = candidate.existingWorkId
-                                        ?: "${candidate.sourceId}::${candidate.workKey}"
+                                        ?: stableWorkId(candidate.sourceId, candidate.workKey)
                                     val resolvedEntryId = candidate.existingEntryId
-                                        ?: "${resolvedWorkId}::${candidate.entryKey}"
+                                        ?: stableEntryId(resolvedWorkId, candidate.entryKey)
                                     onOpenReader(
                                         candidate.sourceId,
                                         resolvedWorkId,
@@ -616,13 +673,22 @@ fun GuideDetailScreen(
                                     Text("${candidate.sourceName} • ${candidate.workTitle}")
                                 },
                                 trailingContent = {
-                                    AssistChip(
-                                        onClick = {},
-                                        label = { Text("${(candidate.confidence * 100).toInt()}%") },
-                                    )
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(6.dp),
+                                    ) {
+                                        Text(
+                                            text = "${(candidate.confidence * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        )
+                                    }
                                 },
                             )
                         }
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }

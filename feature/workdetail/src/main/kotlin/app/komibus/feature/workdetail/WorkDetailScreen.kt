@@ -63,8 +63,17 @@ import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
 import app.komibus.core.model.Work
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.theme.LocalKomibusIsDark
 import app.komibus.core.ui.theme.LocalKomibusStyle
+import app.komibus.source.api.SourceCapability
 import app.komibus.engine.downloader.KomibusDownloadManager
 import app.komibus.source.api.SourceRegistry
 import coil3.compose.AsyncImage
@@ -83,6 +92,7 @@ data class WorkDetailUiState(
     val error: String? = null,
     val work: Work? = null,
     val entries: List<Entry> = emptyList(),
+    val isOfflineLocalSource: Boolean = false,
 )
 
 @HiltViewModel
@@ -121,9 +131,16 @@ class WorkDetailViewModel @Inject constructor(
 
             val source = sourceRegistry.getSourceById(sourceId)
             if (source == null) {
-                _uiState.update { it.copy(isLoading = false, error = "Source '$sourceId' is not installed or enabled.") }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        error = "Source '$sourceId' is not installed or enabled. Install & trust the extension in Sources to fetch new chapters.",
+                    )
+                }
                 return@launch
             }
+            val isLocal = SourceCapability.OFFLINE_LOCAL in source.capabilities
+            _uiState.update { it.copy(isOfflineLocalSource = isLocal) }
 
             runCatching {
                 val existingWork = workDao.observeWork(workId).firstOrNull()?.toDomain()
@@ -137,17 +154,17 @@ class WorkDetailViewModel @Inject constructor(
                     id = workId,
                     sourceId = sourceId,
                     sourceKey = workKey,
-                    title = details.title,
+                    title = details.title.ifBlank { existingWork?.title ?: workKey },
                     format = existingWork?.format ?: details.formatHint,
-                    coverUrl = details.coverUrl,
-                    summary = details.summary,
-                    publisher = details.publisher,
-                    startYear = details.startYear,
-                    authors = details.authors,
-                    artists = details.artists,
-                    characters = details.characters,
-                    genres = details.genres,
-                    status = details.status,
+                    coverUrl = details.coverUrl?.takeIf { it.isNotBlank() } ?: existingWork?.coverUrl,
+                    summary = details.summary?.takeIf { it.isNotBlank() } ?: existingWork?.summary,
+                    publisher = details.publisher?.takeIf { it.isNotBlank() } ?: existingWork?.publisher,
+                    startYear = details.startYear ?: existingWork?.startYear,
+                    authors = details.authors.ifEmpty { existingWork?.authors ?: emptyList() },
+                    artists = details.artists.ifEmpty { existingWork?.artists ?: emptyList() },
+                    characters = details.characters.ifEmpty { existingWork?.characters ?: emptyList() },
+                    genres = details.genres.ifEmpty { existingWork?.genres ?: emptyList() },
+                    status = if (details.status == app.komibus.core.model.PublicationStatus.UNKNOWN && existingWork != null) existingWork.status else details.status,
                     readingModeOverride = existingWork?.readingModeOverride,
                     inLibrary = existingWork?.inLibrary ?: false,
                     addedAtEpochMs = existingWork?.addedAtEpochMs ?: now,
@@ -158,28 +175,42 @@ class WorkDetailViewModel @Inject constructor(
                 val remoteEntries = source.getEntries(workKey)
                 val mergedEntries = remoteEntries.map { stub ->
                     val prev = existingEntries[stub.sourceKey]
+                    val entryId = prev?.id ?: "$workId::${stub.sourceKey}".stableId()
+                    val preservedDownload = when {
+                        prev?.downloadState == DownloadState.QUEUED || prev?.downloadState == DownloadState.DOWNLOADING -> prev.downloadState
+                        downloadManager.getOfflineArchive(workId, entryId) != null -> DownloadState.DOWNLOADED
+                        else -> prev?.downloadState ?: DownloadState.NOT_DOWNLOADED
+                    }
                     Entry(
-                        id = prev?.id ?: "$workId::${stub.sourceKey}".stableId(),
+                        id = entryId,
                         workId = workId,
                         sourceKey = stub.sourceKey,
-                        title = stub.title,
-                        number = stub.number,
+                        title = stub.title.ifBlank { prev?.title ?: stub.sourceKey },
+                        number = stub.number ?: prev?.number,
                         type = stub.type,
-                        scanlatorOrImprint = stub.scanlatorOrImprint,
+                        scanlatorOrImprint = stub.scanlatorOrImprint ?: prev?.scanlatorOrImprint,
                         isRead = prev?.isRead ?: false,
                         lastPageRead = prev?.lastPageRead ?: 0,
                         totalPages = prev?.totalPages ?: 0,
                         lastPanelIndex = prev?.lastPanelIndex ?: 0,
-                        publishedAtEpochMs = stub.publishedAtEpochMs,
+                        downloadState = preservedDownload,
+                        publishedAtEpochMs = stub.publishedAtEpochMs ?: prev?.publishedAtEpochMs,
                         lastReadAtEpochMs = prev?.lastReadAtEpochMs,
                     ).toEntity()
                 }
-                entryDao.upsertAll(mergedEntries)
+                if (mergedEntries.isNotEmpty()) {
+                    entryDao.upsertAll(mergedEntries)
+                }
                 _uiState.update { it.copy(isLoading = false, error = null) }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load series.") }
             }
         }
+    }
+
+    fun retry(sourceId: String, workKey: String) {
+        loadedKey = null
+        load(sourceId, workKey)
     }
 
     fun toggleInLibrary() {
@@ -197,7 +228,10 @@ class WorkDetailViewModel @Inject constructor(
     fun toggleDownload(entry: Entry) {
         val work = _uiState.value.work ?: return
         viewModelScope.launch {
-            if (entry.downloadState == DownloadState.DOWNLOADED) {
+            if (entry.downloadState == DownloadState.DOWNLOADED ||
+                entry.downloadState == DownloadState.QUEUED ||
+                entry.downloadState == DownloadState.DOWNLOADING
+            ) {
                 downloadManager.deleteDownload(work.id, entry.id)
             } else {
                 downloadManager.enqueueDownload(
@@ -211,7 +245,7 @@ class WorkDetailViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun WorkDetailScreen(
     sourceId: String,
@@ -271,9 +305,43 @@ fun WorkDetailScreen(
                         .padding(innerPadding),
                     contentPadding = PaddingValues(bottom = 32.dp),
                 ) {
+                    if (state.error != null) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    )
+                                    Text(
+                                        text = state.error.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { viewModel.retry(sourceId, workKey) }) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     if (work != null) {
                         item {
                             val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+                            val isDark = LocalKomibusIsDark.current
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 if (isHero && work.coverUrl != null) {
                                     AsyncImage(
@@ -299,7 +367,7 @@ fun WorkDetailScreen(
                                     )
                                     HalftoneDotBackdrop(
                                         modifier = Modifier.matchParentSize(),
-                                        dotColor = Color.White.copy(alpha = 0.08f),
+                                        dotColor = if (isDark) Color.White.copy(alpha = 0.08f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                     )
                                 }
                                 Row(
@@ -308,14 +376,29 @@ fun WorkDetailScreen(
                                         .padding(16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 ) {
-                                AsyncImage(
-                                    model = work.coverUrl,
-                                    contentDescription = work.title,
-                                    contentScale = ContentScale.Crop,
+                                Box(
                                     modifier = Modifier
                                         .size(width = 112.dp, height = 168.dp)
-                                        .clip(RoundedCornerShape(12.dp)),
-                                )
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (work.coverUrl != null) {
+                                        AsyncImage(
+                                            model = work.coverUrl,
+                                            contentDescription = work.title,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    } else {
+                                        Icon(
+                                            Icons.Rounded.AutoStories,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(36.dp),
+                                        )
+                                    }
+                                }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = work.title,
@@ -390,14 +473,24 @@ fun WorkDetailScreen(
 
                         if (work.genres.isNotEmpty()) {
                             item {
-                                Row(
+                                FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    work.genres.take(4).forEach { tag ->
-                                        AssistChip(onClick = {}, label = { Text(tag) })
+                                    work.genres.take(8).forEach { tag ->
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                            shape = RoundedCornerShape(6.dp),
+                                        ) {
+                                            Text(
+                                                text = tag,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -454,30 +547,41 @@ fun WorkDetailScreen(
                                             tint = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                    when (entry.downloadState) {
-                                        DownloadState.QUEUED, DownloadState.DOWNLOADING -> {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier
-                                                    .padding(start = 8.dp)
-                                                    .size(20.dp),
-                                                strokeWidth = 2.dp,
-                                            )
-                                        }
-                                        DownloadState.DOWNLOADED -> {
-                                            IconButton(onClick = { viewModel.toggleDownload(entry) }) {
-                                                Icon(
-                                                    Icons.Rounded.DownloadDone,
-                                                    contentDescription = "Downloaded offline",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                )
+                                    if (!state.isOfflineLocalSource) {
+                                        when (entry.downloadState) {
+                                            DownloadState.QUEUED, DownloadState.DOWNLOADING -> {
+                                                IconButton(onClick = { viewModel.toggleDownload(entry) }) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(20.dp),
+                                                        strokeWidth = 2.dp,
+                                                    )
+                                                }
                                             }
-                                        }
-                                        else -> {
-                                            IconButton(onClick = { viewModel.toggleDownload(entry) }) {
-                                                Icon(
-                                                    Icons.Rounded.Download,
-                                                    contentDescription = "Download offline",
-                                                )
+                                            DownloadState.DOWNLOADED -> {
+                                                IconButton(onClick = { viewModel.toggleDownload(entry) }) {
+                                                    Icon(
+                                                        Icons.Rounded.DownloadDone,
+                                                        contentDescription = "Remove offline download",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                    )
+                                                }
+                                            }
+                                            DownloadState.ERROR -> {
+                                                IconButton(onClick = { viewModel.toggleDownload(entry) }) {
+                                                    Icon(
+                                                        Icons.Rounded.Refresh,
+                                                        contentDescription = "Retry failed download",
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                    )
+                                                }
+                                            }
+                                            else -> {
+                                                IconButton(onClick = { viewModel.toggleDownload(entry) }) {
+                                                    Icon(
+                                                        Icons.Rounded.Download,
+                                                        contentDescription = "Download offline",
+                                                    )
+                                                }
                                             }
                                         }
                                     }

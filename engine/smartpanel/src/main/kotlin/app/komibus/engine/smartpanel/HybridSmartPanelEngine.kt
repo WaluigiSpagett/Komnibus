@@ -93,17 +93,29 @@ class HybridSmartPanelEngine @Inject constructor(
             return@withContext sidecarPanels
         }
 
-        // 3. Downscale to ~720px max edge and run Fast Classic CV
-        val scaled = downscaleForAnalysis(bitmap, maxEdge = 720)
-        val pixels = IntArray(scaled.width * scaled.height)
-        scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
-        val cvResult = ClassicCvPanelDetector.detectFromPixels(
-            pixels = pixels,
-            width = scaled.width,
-            height = scaled.height,
-            isRtl = isRtl,
-        )
-        if (scaled !== bitmap) scaled.recycle()
+        // 3. Downscale to ~720px max edge and run Fast Classic CV (safe for HARDWARE bitmaps & exceptions)
+        val softwareBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+        val scaled = try {
+            downscaleForAnalysis(softwareBmp, maxEdge = 720)
+        } finally {
+            if (softwareBmp !== bitmap) softwareBmp.recycle()
+        }
+        val cvResult = try {
+            val pixels = IntArray(scaled.width * scaled.height)
+            scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+            ClassicCvPanelDetector.detectFromPixels(
+                pixels = pixels,
+                width = scaled.width,
+                height = scaled.height,
+                isRtl = isRtl,
+            )
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
 
         val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(false)
         val finalResult = when {

@@ -96,9 +96,12 @@ class DefaultMlPanelDetector @Inject constructor(
                         while (true) {
                             val read = input.read(buffer)
                             if (read < 0) break
+                            downloaded += read
+                            if (downloaded > 100L * 1024L * 1024L) {
+                                error("ONNX model exceeds 100 MB safety limit")
+                            }
                             out.write(buffer, 0, read)
                             digest.update(buffer, 0, read)
-                            downloaded += read
                             if (totalBytes > 0L) {
                                 _status.value = MlModelStatus.Downloading(
                                     (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f),

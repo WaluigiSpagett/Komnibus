@@ -14,9 +14,11 @@ import app.komibus.source.api.WorkStub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Generic OPDS 1.2 + OPDS-PSE (Page Streaming Extension) source supporting Kavita, Ubooquity, Calibre-Web, etc.
@@ -41,6 +43,8 @@ class OpdsComicSource(
         SourceCapability.AUTH,
     )
 
+    private val leafEntriesByKey = ConcurrentHashMap<String, OpdsEntry>()
+
     override suspend fun getPopular(page: Int): PagedResult<WorkStub> = fetchCatalog(config.baseUrl)
     override suspend fun getLatest(page: Int): PagedResult<WorkStub> = fetchCatalog(config.baseUrl)
     override suspend fun search(query: String, filters: FilterList, page: Int): PagedResult<WorkStub> {
@@ -52,10 +56,20 @@ class OpdsComicSource(
     private suspend fun fetchCatalog(url: String): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
         val feed = fetchFeed(url)
         val works = feed.entries.mapNotNull { entry ->
-            val targetUrl = entry.navigationUrl ?: entry.pageStreamTemplateUrl ?: entry.acquisitionUrl ?: return@mapNotNull null
+            val workKey = when {
+                entry.navigationUrl != null -> entry.navigationUrl
+                entry.pageStreamTemplateUrl != null -> {
+                    val count = (entry.pageStreamCount ?: 0).coerceIn(0, 5000)
+                    val key = "$LEAF_PSE_PREFIX$count::${entry.pageStreamTemplateUrl}"
+                    leafEntriesByKey[key] = entry
+                    key
+                }
+                entry.acquisitionUrl != null -> entry.acquisitionUrl
+                else -> return@mapNotNull null
+            }
             WorkStub(
                 sourceId = id,
-                sourceKey = targetUrl,
+                sourceKey = workKey,
                 title = entry.title,
                 coverUrl = entry.thumbnailUrl,
             )
@@ -64,6 +78,17 @@ class OpdsComicSource(
     }
 
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
+        if (workKey.startsWith(LEAF_PSE_PREFIX)) {
+            val cached = leafEntriesByKey[workKey]
+            return@withContext WorkDetails(
+                sourceId = id,
+                sourceKey = workKey,
+                title = cached?.title ?: config.name,
+                coverUrl = cached?.thumbnailUrl,
+                summary = cached?.summary,
+                authors = cached?.authors ?: emptyList(),
+            )
+        }
         val feed = fetchFeed(workKey)
         WorkDetails(
             sourceId = id,
@@ -76,6 +101,18 @@ class OpdsComicSource(
     }
 
     override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
+        if (workKey.startsWith(LEAF_PSE_PREFIX)) {
+            val cached = leafEntriesByKey[workKey]
+            val entryKey = workKey.removePrefix(LEAF_PSE_PREFIX)
+            return@withContext listOf(
+                EntryStub(
+                    sourceKey = entryKey,
+                    title = cached?.title ?: "Issue #1",
+                    number = 1f,
+                    type = EntryType.ISSUE,
+                ),
+            )
+        }
         val feed = fetchFeed(workKey)
         feed.entries.mapIndexedNotNull { idx, entry ->
             val pse = entry.pageStreamTemplateUrl ?: return@mapIndexedNotNull null
@@ -92,13 +129,13 @@ class OpdsComicSource(
     override suspend fun getPageList(entryKey: String): List<PageSource> {
         val sep = entryKey.indexOf("::")
         if (sep <= 0) return emptyList()
-        val count = entryKey.substring(0, sep).toIntOrNull() ?: return emptyList()
+        val count = (entryKey.substring(0, sep).toIntOrNull() ?: return emptyList()).coerceIn(0, 5000)
         val template = entryKey.substring(sep + 2)
         return (0 until count).map { idx ->
             val url = template
                 .replace("{pageNumber}", idx.toString())
                 .replace("{maxWidth}", "2048")
-            PageSource(index = idx, imageUrl = url, headers = authHeaders())
+            PageSource(index = idx, imageUrl = url, headers = if (isSameOrigin(url)) authHeaders() else emptyMap())
         }
     }
 
@@ -129,9 +166,23 @@ class OpdsComicSource(
         put("Authorization", Credentials.basic(user, pass))
     }
 
+    private fun isSameOrigin(targetUrl: String): Boolean {
+        val base = config.baseUrl.toHttpUrlOrNull() ?: return false
+        val target = targetUrl.toHttpUrlOrNull() ?: return false
+        return base.scheme.equals(target.scheme, ignoreCase = true) &&
+            base.host.equals(target.host, ignoreCase = true) &&
+            base.port == target.port
+    }
+
     private fun buildRequest(url: String): Request {
         val builder = Request.Builder().url(url)
-        authHeaders().forEach { (k, v) -> builder.header(k, v) }
+        if (isSameOrigin(url)) {
+            authHeaders().forEach { (k, v) -> builder.header(k, v) }
+        }
         return builder.build()
+    }
+
+    companion object {
+        private const val LEAF_PSE_PREFIX = "pse-entry::"
     }
 }

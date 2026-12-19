@@ -48,6 +48,8 @@ data class MihonRepoV2ExtensionDto(
     val resources: MihonRepoV2ResourcesDto = MihonRepoV2ResourcesDto(),
     val versionCode: String = "1",
     val versionName: String = "1.0",
+    val nsfw: Boolean = false,
+    val contentWarning: String? = null,
     val sources: List<MihonRepoV2SourceDto> = emptyList(),
 )
 
@@ -134,6 +136,7 @@ object MihonRepoIndexParser {
                 languages = langs.ifEmpty { listOf("all") },
                 downloadUrl = apkUrl,
                 iconUrl = iconUrl,
+                isNsfw = dto.nsfw != 0,
             )
         }
     }
@@ -154,6 +157,9 @@ object MihonRepoIndexParser {
                 .distinct()
                 .ifEmpty { listOf("all") }
 
+            val flaggedNsfw = dto.nsfw ||
+                dto.contentWarning?.contains("EXPLICIT", ignoreCase = true) == true ||
+                dto.contentWarning?.contains("NSFW", ignoreCase = true) == true
             ExtensionPackage(
                 id = dto.packageName,
                 driverId = MihonSourceDriver.DRIVER_ID,
@@ -163,6 +169,7 @@ object MihonRepoIndexParser {
                 languages = langs,
                 downloadUrl = apkUrl,
                 iconUrl = iconUrl,
+                isNsfw = flaggedNsfw,
             )
         }
     }

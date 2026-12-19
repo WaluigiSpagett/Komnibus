@@ -28,6 +28,12 @@ object ComicInfoParser {
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+            runCatching { setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "") }
+            runCatching { setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "") }
+            runCatching { isXIncludeAware = false }
             runCatching { isExpandEntityReferences = false }
         }
         val doc = factory.newDocumentBuilder().parse(inputStream)

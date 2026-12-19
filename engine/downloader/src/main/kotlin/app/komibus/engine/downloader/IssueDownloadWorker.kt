@@ -40,8 +40,13 @@ class IssueDownloadWorker @AssistedInject constructor(
 
         val source = sourceRegistry.getSourceById(sourceId)
         if (source == null) {
-            entryDao.updateDownloadState(entryId, DownloadState.ERROR)
-            return Result.failure()
+            // Cold-start race: drivers load installed extensions asynchronously, so retry briefly before failing
+            return if (runAttemptCount < 2) {
+                Result.retry()
+            } else {
+                entryDao.updateDownloadState(entryId, DownloadState.ERROR)
+                Result.failure()
+            }
         }
 
         entryDao.updateDownloadState(entryId, DownloadState.DOWNLOADING)
@@ -55,13 +60,25 @@ class IssueDownloadWorker @AssistedInject constructor(
 
             ZipOutputStream(FileOutputStream(temp)).use { zos ->
                 pages.forEachIndexed { idx, page ->
-                    val ext = page.imageUrl
+                    check(!isStopped) { "Download cancelled" }
+                    val rawExt = page.imageUrl
                         ?.substringBefore('?')
                         ?.substringAfterLast('.', "jpg")
                         ?.lowercase()
-                        ?.takeIf { it.length in 3..4 }
-                        ?: "jpg"
-                    val pageBytes = source.fetchPageStream(page).use { it.stream.readBytes() }
+                    val ext = if (rawExt in ALLOWED_IMAGE_EXTS) rawExt!! else "jpg"
+                    val pageBytes = source.fetchPageStream(page).use { imgStream ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (true) {
+                            val r = imgStream.stream.read(buf)
+                            if (r < 0) break
+                            total += r
+                            check(total <= MAX_PAGE_BYTES) { "Page $idx exceeded 50 MB limit" }
+                            out.write(buf, 0, r)
+                        }
+                        out.toByteArray()
+                    }
                     val entryName = "page_%04d.%s".format(idx + 1, ext)
                     zos.putNextEntry(ZipEntry(entryName))
                     zos.write(pageBytes)
@@ -85,6 +102,8 @@ class IssueDownloadWorker @AssistedInject constructor(
         const val KEY_WORK_ID = "work_id"
         const val KEY_ENTRY_ID = "entry_id"
         const val KEY_ENTRY_KEY = "entry_key"
+        private const val MAX_PAGE_BYTES = 50 * 1024 * 1024
+        private val ALLOWED_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "avif", "gif")
     }
 }
 

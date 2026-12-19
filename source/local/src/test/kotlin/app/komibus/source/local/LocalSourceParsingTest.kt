@@ -120,4 +120,30 @@ class LocalSourceParsingTest {
             assertEquals(4, img.stream.readBytes().size)
         }
     }
+
+    @Test
+    fun `comic info xml parser ignores XXE DOCTYPE declarations safely`() {
+        val xxeXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <!DOCTYPE foo [
+              <!ENTITY secret SYSTEM "file:///etc/passwd">
+            ]>
+            <ComicInfo>
+              <Series>&secret;</Series>
+            </ComicInfo>
+        """.trimIndent()
+        val parsed = ComicInfoParser.parse(ByteArrayInputStream(xxeXml.toByteArray()))
+        // Either rejected (null) or entity unexpanded — must never leak file contents
+        val series = parsed?.series.orEmpty()
+        assertEquals(false, series.contains("root:"))
+    }
+
+    @Test
+    fun `cbz archive reader handles corrupt zip file cleanly without uncaught crash`() {
+        val corrupt = tempFolder.newFile("corrupt.cbz")
+        corrupt.writeBytes("not a valid zip archive".toByteArray())
+        val failed = runCatching { CbzArchiveReader.listPages(corrupt) }.isFailure
+        assertEquals(true, failed)
+        assertEquals(null, CbzArchiveReader.readComicInfo(corrupt))
+    }
 }

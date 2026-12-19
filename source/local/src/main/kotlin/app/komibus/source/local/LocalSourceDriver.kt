@@ -211,15 +211,15 @@ class LocalFolderComicSource(
         }
     }
 
-    private fun listSafWorks(): List<WorkStub> {
+    private fun listSafWorks(): List<WorkStub> = runCatching {
         val root = DocumentFile.fromTreeUri(context, Uri.parse(config.treeUriOrPath)) ?: return emptyList()
-        return root.listFiles().mapNotNull { doc ->
+        root.listFiles().mapNotNull { doc ->
             val name = doc.name ?: return@mapNotNull null
             if (name.startsWith(".")) return@mapNotNull null
             when {
                 doc.isDirectory -> WorkStub(
                     sourceId = id,
-                    sourceKey = "saf:${doc.uri}",
+                    sourceKey = "saf-dir:${doc.name}",
                     title = name,
                 )
                 LocalFileRules.isSupportedArchive(name) -> WorkStub(
@@ -230,7 +230,7 @@ class LocalFolderComicSource(
                 else -> null
             }
         }
-    }
+    }.getOrDefault(emptyList())
 
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
         val entries = getEntries(workKey)
@@ -279,9 +279,11 @@ class LocalFolderComicSource(
         val inner = entryPath.substringAfter("::")
         val entryName = inner.removePrefix("cbr:").removePrefix("cb7:")
         val ext = entryName.substringAfterLast('.', "jpg").lowercase()
+            .takeIf { it in setOf("jpg", "jpeg", "png", "webp", "avif", "gif") } ?: "jpg"
         val coverDir = File(context.cacheDir, "local_covers").apply { mkdirs() }
-        val coverFile = File(coverDir, "${archiveFile.absolutePath.sha1Short()}.$ext")
+        val coverFile = File(coverDir, "${archiveFile.absolutePath.sha1Short()}_${archiveFile.lastModified()}.$ext")
         if (!coverFile.exists() || coverFile.length() == 0L) {
+            val tmpFile = File(coverDir, "${coverFile.name}.tmp")
             val stream = when (extLower) {
                 "cbz", "zip" -> CbzArchiveReader.openPageStream(archiveFile, entryName)
                 "cbr", "rar" -> CbrArchiveReader.openPageStream(archiveFile, entryName)
@@ -289,7 +291,11 @@ class LocalFolderComicSource(
                 else -> return null
             }
             stream.use { img ->
-                coverFile.outputStream().use { out -> img.stream.copyTo(out) }
+                tmpFile.outputStream().use { out -> img.stream.copyTo(out) }
+            }
+            if (!tmpFile.renameTo(coverFile)) {
+                tmpFile.copyTo(coverFile, overwrite = true)
+                tmpFile.delete()
             }
         }
         Uri.fromFile(coverFile).toString()
@@ -297,7 +303,7 @@ class LocalFolderComicSource(
 
     override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
         if (workKey.startsWith("fs:")) {
-            val target = File(workKey.removePrefix("fs:"))
+            val target = resolveAuthorizedFsFile(workKey.removePrefix("fs:")) ?: return@withContext emptyList()
             if (!target.exists()) return@withContext emptyList()
 
             if (target.isFile && LocalFileRules.isSupportedArchive(target.name)) {
@@ -341,24 +347,12 @@ class LocalFolderComicSource(
                 )
             }
             emptyList()
-        } else {
-            val uri = Uri.parse(workKey.removePrefix("saf:"))
-            val doc = DocumentFile.fromSingleUri(context, uri)
-                ?: DocumentFile.fromTreeUri(context, uri)
-                ?: return@withContext emptyList()
-            val name = doc.name ?: "Issue"
-            if (!doc.isDirectory) {
-                listOf(
-                    EntryStub(
-                        sourceKey = "saf:$uri",
-                        title = name.substringBeforeLast('.'),
-                        number = LocalFileRules.extractIssueNumber(name),
-                        type = EntryType.ISSUE,
-                        publishedAtEpochMs = doc.lastModified(),
-                    ),
-                )
-            } else {
-                doc.listFiles()
+        } else if (workKey.startsWith("saf-dir:")) {
+            val dirName = workKey.removePrefix("saf-dir:")
+            runCatching {
+                val root = DocumentFile.fromTreeUri(context, Uri.parse(config.treeUriOrPath)) ?: return@withContext emptyList()
+                val subDir = root.findFile(dirName)?.takeIf { it.isDirectory } ?: return@withContext emptyList()
+                subDir.listFiles()
                     .filter { !it.isDirectory && LocalFileRules.isSupportedArchive(it.name.orEmpty()) }
                     .sortedWith(compareBy(NaturalOrderComparator) { it.name.orEmpty() })
                     .map { child ->
@@ -371,13 +365,28 @@ class LocalFolderComicSource(
                             publishedAtEpochMs = child.lastModified(),
                         )
                     }
-            }
+            }.getOrDefault(emptyList())
+        } else {
+            runCatching {
+                val uri = Uri.parse(workKey.removePrefix("saf:"))
+                val doc = DocumentFile.fromSingleUri(context, uri) ?: return@withContext emptyList()
+                val name = doc.name ?: "Issue"
+                listOf(
+                    EntryStub(
+                        sourceKey = "saf:$uri",
+                        title = name.substringBeforeLast('.'),
+                        number = LocalFileRules.extractIssueNumber(name),
+                        type = EntryType.ISSUE,
+                        publishedAtEpochMs = doc.lastModified(),
+                    ),
+                )
+            }.getOrDefault(emptyList())
         }
     }
 
     override suspend fun getPageList(entryKey: String): List<PageSource> = withContext(Dispatchers.IO) {
         if (entryKey.startsWith("fs-dir:")) {
-            val dir = File(entryKey.removePrefix("fs-dir:"))
+            val dir = resolveAuthorizedFsFile(entryKey.removePrefix("fs-dir:")) ?: return@withContext emptyList()
             val images = dir.listFiles()
                 ?.filter { it.isFile && LocalFileRules.isSupportedImage(it.name) }
                 ?.sortedWith(compareBy(NaturalOrderComparator) { it.name })
@@ -388,12 +397,16 @@ class LocalFolderComicSource(
         }
 
         val archiveFile = resolveLocalFile(entryKey) ?: return@withContext emptyList()
-        when (archiveFile.extension.lowercase()) {
-            "cbz", "zip" -> CbzArchiveReader.listPages(archiveFile)
-            "cbr", "rar" -> CbrArchiveReader.listPages(archiveFile)
-            "cb7", "7z" -> Cb7ArchiveReader.listPages(archiveFile)
-            "pdf" -> PdfPageStreamProvider.listPages(archiveFile)
-            else -> emptyList()
+        runCatching {
+            when (archiveFile.extension.lowercase()) {
+                "cbz", "zip" -> CbzArchiveReader.listPages(archiveFile)
+                "cbr", "rar" -> CbrArchiveReader.listPages(archiveFile)
+                "cb7", "7z" -> Cb7ArchiveReader.listPages(archiveFile)
+                "pdf" -> PdfPageStreamProvider.listPages(archiveFile)
+                else -> emptyList()
+            }
+        }.getOrElse { err ->
+            throw IllegalStateException("Could not open archive '${archiveFile.name}' (corrupt, password-protected, or unsupported RAR5): ${err.message}", err)
         }
     }
 
@@ -401,7 +414,8 @@ class LocalFolderComicSource(
         val spec = page.archiveEntryPath
             ?: throw IllegalArgumentException("Local page missing archiveEntryPath")
         if (spec.startsWith("file::")) {
-            val imgFile = File(spec.removePrefix("file::"))
+            val imgFile = resolveAuthorizedFsFile(spec.removePrefix("file::"))
+                ?: throw SecurityException("Access denied outside configured local folder")
             return@withContext ImageStream(
                 stream = FileInputStream(imgFile),
                 mimeType = LocalFileRules.mimeTypeForFileName(imgFile.name),
@@ -412,7 +426,8 @@ class LocalFolderComicSource(
         require(sep > 0) { "Malformed archive page locator: $spec" }
         val filePath = spec.substring(0, sep)
         val inner = spec.substring(sep + 2)
-        val file = File(filePath)
+        val file = resolveAuthorizedFsFile(filePath)
+            ?: throw SecurityException("Access denied outside configured local folder or archive cache")
         when {
             inner.startsWith("pdf:") -> PdfPageStreamProvider.renderPage(file, inner.removePrefix("pdf:").toInt())
             inner.startsWith("cbr:") -> CbrArchiveReader.openPageStream(file, inner.removePrefix("cbr:"))
@@ -421,25 +436,47 @@ class LocalFolderComicSource(
         }
     }
 
+    private fun resolveAuthorizedFsFile(rawPath: String): File? = runCatching {
+        val candidate = File(rawPath).canonicalFile
+        val safCacheRoot = File(context.cacheDir, "saf_archives").canonicalFile
+        if (candidate.path.startsWith(safCacheRoot.path + File.separator)) return candidate
+        if (!config.isSafUri) {
+            val folderRoot = File(config.treeUriOrPath).canonicalFile
+            if (candidate == folderRoot || candidate.path.startsWith(folderRoot.path + File.separator)) {
+                return candidate
+            }
+        }
+        null
+    }.getOrNull()
+
     /**
-     * Resolves filesystem paths directly or stages SAF document URIs into an app-local cache file
+     * Resolves filesystem paths directly or stages SAF document URIs atomically into an app-local cache file
      * so random-access ZipFile and PdfRenderer run at full native speed.
      */
     private fun resolveLocalFile(entryKey: String): File? {
-        if (entryKey.startsWith("fs:")) return File(entryKey.removePrefix("fs:"))
+        if (entryKey.startsWith("fs:")) return resolveAuthorizedFsFile(entryKey.removePrefix("fs:"))
         if (!entryKey.startsWith("saf:")) return null
 
-        val uri = Uri.parse(entryKey.removePrefix("saf:"))
-        val doc = DocumentFile.fromSingleUri(context, uri)
-        val ext = doc?.name?.substringAfterLast('.', "cbz")?.lowercase() ?: "cbz"
-        val cacheDir = File(context.cacheDir, "saf_archives").apply { mkdirs() }
-        val cached = File(cacheDir, "${uri.toString().sha1Short()}.$ext")
-        if (!cached.exists() || cached.length() == 0L) {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                cached.outputStream().use { output -> input.copyTo(output) }
-            } ?: return null
-        }
-        return cached
+        return runCatching {
+            val uri = Uri.parse(entryKey.removePrefix("saf:"))
+            val doc = DocumentFile.fromSingleUri(context, uri)
+            val rawExt = doc?.name?.substringAfterLast('.', "cbz")?.lowercase() ?: "cbz"
+            val ext = if (rawExt in setOf("cbz", "zip", "cbr", "rar", "cb7", "7z", "pdf")) rawExt else "cbz"
+            val lastMod = doc?.lastModified() ?: 0L
+            val cacheDir = File(context.cacheDir, "saf_archives").apply { mkdirs() }
+            val cached = File(cacheDir, "${uri.toString().sha1Short()}_$lastMod.$ext")
+            if (!cached.exists() || cached.length() == 0L) {
+                val tmp = File(cacheDir, "${cached.name}.tmp")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                } ?: return null
+                if (!tmp.renameTo(cached)) {
+                    tmp.copyTo(cached, overwrite = true)
+                    tmp.delete()
+                }
+            }
+            cached
+        }.getOrNull()
     }
 }
 

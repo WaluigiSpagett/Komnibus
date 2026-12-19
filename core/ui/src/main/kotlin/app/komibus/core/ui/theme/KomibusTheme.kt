@@ -101,6 +101,7 @@ private val CleanMaterialDarkColors = darkColorScheme(
     surfaceVariant = Color(0xFF202530),
     onSurfaceVariant = Color(0xFFADB3C0),
     outline = Color(0xFF3A404D),
+    outlineVariant = Color(0xFF282D38),
 )
 
 private val CleanMaterialLightColors = lightColorScheme(
@@ -117,6 +118,7 @@ private val CleanMaterialLightColors = lightColorScheme(
     surfaceVariant = Color(0xFFF0F2F6),
     onSurfaceVariant = Color(0xFF525866),
     outline = Color(0xFFD0D5DD),
+    outlineVariant = Color(0xFFE4E7EC),
 )
 
 private val ComicHeroTypography = Typography(

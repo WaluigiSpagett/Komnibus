@@ -9,11 +9,11 @@ import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.util.asJsoup
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import rx.Observable
@@ -37,7 +37,9 @@ abstract class HttpSource : CatalogueSource {
     open val client: OkHttpClient get() = network.client
 
     protected open fun headersBuilder(): Headers.Builder = Headers.Builder()
-        .add("User-Agent", network.defaultUserAgent)
+        .add("User-Agent", network.defaultUserAgentProvider())
+
+    override fun toString(): String = "$name (${lang.uppercase()})"
 
     override fun fetchPopularManga(page: Int): Observable<MangasPage> =
         client.newCall(popularMangaRequest(page)).asObservableSuccess().map { popularMangaParse(it) }
@@ -62,14 +64,18 @@ abstract class HttpSource : CatalogueSource {
             mangaDetailsParse(response).also { it.initialized = true }
         }
 
+    open fun getMangaUrl(manga: SManga): String = mangaDetailsRequest(manga).url.toString()
     protected open fun mangaDetailsRequest(manga: SManga): Request = GET(baseUrl + manga.url, headers)
     protected abstract fun mangaDetailsParse(response: Response): SManga
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> =
         client.newCall(chapterListRequest(manga)).asObservableSuccess().map { chapterListParse(it) }
 
+    open fun getChapterUrl(chapter: SChapter): String = pageListRequest(chapter).url.toString()
     protected open fun chapterListRequest(manga: SManga): Request = GET(baseUrl + manga.url, headers)
     protected abstract fun chapterListParse(response: Response): List<SChapter>
+
+    open fun prepareNewChapter(chapter: SChapter, manga: SManga) {}
 
     override fun fetchPageList(chapter: SChapter): Observable<List<Page>> =
         client.newCall(pageListRequest(chapter)).asObservableSuccess().map { pageListParse(it) }
@@ -80,8 +86,15 @@ abstract class HttpSource : CatalogueSource {
     open fun fetchImageUrl(page: Page): Observable<String> =
         client.newCall(imageUrlRequest(page)).asObservableSuccess().map { imageUrlParse(it) }
 
+    open suspend fun getImageUrl(page: Page): String = fetchImageUrl(page).toBlocking().first()
+
     protected open fun imageUrlRequest(page: Page): Request = GET(page.url, headers)
     protected abstract fun imageUrlParse(response: Response): String
+
+    open fun fetchImage(page: Page): Observable<Response> =
+        client.newCall(imageRequest(page)).asObservableSuccess()
+
+    open suspend fun getImage(page: Page): Response = fetchImage(page).toBlocking().first()
 
     open fun imageRequest(page: Page): Request = GET(page.imageUrl!!, headers)
 }
@@ -138,6 +151,3 @@ abstract class ParsedHttpSource : HttpSource() {
     override fun imageUrlParse(response: Response): String = imageUrlParse(response.asJsoup())
     protected abstract fun imageUrlParse(document: Document): String
 }
-
-fun Response.asJsoup(html: String? = null): Document =
-    Jsoup.parse(html ?: body?.string().orEmpty(), request.url.toString())

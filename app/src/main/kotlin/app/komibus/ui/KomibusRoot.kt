@@ -13,7 +13,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -52,7 +55,7 @@ data class SourceBrowseRoute(
 @Serializable
 data class WebViewSessionRoute(
     val url: String,
-    val title: String,
+    val title: String = "",
 )
 
 @Serializable
@@ -72,7 +75,7 @@ data class ReaderRoute(
     val workId: String,
     val entryId: String,
     val entryKey: String,
-    val title: String,
+    val title: String = "",
     val guideId: String? = null,
     val guideItemId: String? = null,
 )
@@ -262,29 +265,32 @@ fun KomibusRoot() {
         }
     }
 
-    if (isFullScreenRoute) {
-        content()
+    val adaptiveLayoutType = if (isFullScreenRoute) {
+        NavigationSuiteType.None
     } else {
-        NavigationSuiteScaffold(
-            navigationSuiteItems = {
-                TopLevelDestination.entries.forEach { dest ->
-                    val selected = currentDestination?.hasRoute(dest.route::class) == true
-                    item(
-                        selected = selected,
-                        onClick = { navigateTopLevel(dest.route) },
-                        icon = { Icon(dest.icon, contentDescription = dest.label) },
-                        label = {
-                            Text(
-                                text = dest.label,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        },
-                    )
-                }
-            },
-        ) {
-            content()
-        }
+        NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfo())
+    }
+
+    NavigationSuiteScaffold(
+        layoutType = adaptiveLayoutType,
+        navigationSuiteItems = {
+            TopLevelDestination.entries.forEach { dest ->
+                val selected = currentDestination?.hasRoute(dest.route::class) == true
+                item(
+                    selected = selected,
+                    onClick = { navigateTopLevel(dest.route) },
+                    icon = { Icon(dest.icon, contentDescription = dest.label) },
+                    label = {
+                        Text(
+                            text = dest.label,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                )
+            }
+        },
+    ) {
+        content()
     }
 }

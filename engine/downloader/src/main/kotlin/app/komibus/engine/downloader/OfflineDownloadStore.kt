@@ -22,7 +22,11 @@ class OfflineDownloadStore @Inject constructor(
         val safeWork = workId.sanitize()
         val safeEntry = entryId.sanitize()
         val dir = File(rootDir, safeWork).apply { mkdirs() }
-        return File(dir, "$safeEntry.cbz")
+        val target = File(dir, "$safeEntry.cbz")
+        require(target.canonicalPath.startsWith(rootDir.canonicalPath + File.separator)) {
+            "Invalid download archive path"
+        }
+        return target
     }
 
     fun getDownloadedArchiveOrNull(workId: String, entryId: String): File? {
@@ -36,5 +40,5 @@ class OfflineDownloadStore @Inject constructor(
     fun totalDownloadedBytes(): Long =
         rootDir.walkTopDown().filter { it.isFile && it.extension == "cbz" }.sumOf { it.length() }
 
-    private fun String.sanitize(): String = replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    private fun String.sanitize(): String = replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "item" }
 }

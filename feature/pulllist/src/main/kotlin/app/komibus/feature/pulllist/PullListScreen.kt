@@ -8,8 +8,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Job
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -119,6 +126,13 @@ class PullListViewModel @Inject constructor(
 
     private val _resolveState = MutableStateFlow(ResolveSheetState())
     val resolveState: StateFlow<ResolveSheetState> = _resolveState.asStateFlow()
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+    private var resolveJob: Job? = null
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
 
     fun selectTab(tab: PullListTab) {
         selectedTab.value = tab
@@ -132,6 +146,12 @@ class PullListViewModel @Inject constructor(
         viewModelScope.launch {
             isSyncing.value = true
             runCatching { syncEngine.syncMetadataRepos() }
+                .onSuccess { count ->
+                    _statusMessage.value = if (count > 0) "Synced $count weekly release(s)." else "No new releases found in subscribed metadata repos."
+                }
+                .onFailure { err ->
+                    _statusMessage.value = "Calendar sync failed: ${err.message}"
+                }
             isSyncing.value = false
         }
     }
@@ -150,18 +170,23 @@ class PullListViewModel @Inject constructor(
                     createdAtEpochMs = System.currentTimeMillis(),
                 ).toEntity(),
             )
-            syncEngine.syncMetadataRepos()
+            runCatching { syncEngine.rematchCachedReleases() }
+            runCatching { syncEngine.syncMetadataRepos() }
         }
     }
 
     fun deleteRule(ruleId: String) {
-        viewModelScope.launch { pullListDao.deleteRule(ruleId) }
+        viewModelScope.launch {
+            pullListDao.deleteRule(ruleId)
+            runCatching { syncEngine.rematchCachedReleases() }
+        }
     }
 
     fun resolveRelease(release: PullReleaseItem) {
+        resolveJob?.cancel()
         _resolveState.value = ResolveSheetState(release = release, isResolving = true)
-        viewModelScope.launch {
-            val matches = resolver.resolve(release.canonical)
+        resolveJob = viewModelScope.launch {
+            val matches = runCatching { resolver.resolve(release.canonical) }.getOrDefault(emptyList())
             _resolveState.value = ResolveSheetState(
                 release = release,
                 isResolving = false,
@@ -184,9 +209,18 @@ fun PullListScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val resolveState by viewModel.resolveState.collectAsStateWithLifecycle()
+    val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
     var showAddRuleDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(statusMessage) {
+        val msg = statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearStatusMessage()
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Pull List", fontWeight = FontWeight.Bold) },
@@ -208,28 +242,33 @@ fun PullListScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
-                    selected = state.selectedTab == PullListTab.RELEASES,
-                    onClick = { viewModel.selectTab(PullListTab.RELEASES) },
-                    label = { Text("Calendar (${state.releases.size})") },
-                )
-                FilterChip(
-                    selected = state.selectedTab == PullListTab.RULES,
-                    onClick = { viewModel.selectTab(PullListTab.RULES) },
-                    label = { Text("Following (${state.rules.size})") },
-                )
-                if (state.selectedTab == PullListTab.RELEASES && state.releases.isNotEmpty()) {
+                item {
                     FilterChip(
-                        selected = state.onlyMatchedReleases,
-                        onClick = viewModel::toggleOnlyMatched,
-                        label = { Text("My Pulls Only") },
+                        selected = state.selectedTab == PullListTab.RELEASES,
+                        onClick = { viewModel.selectTab(PullListTab.RELEASES) },
+                        label = { Text("Calendar (${state.releases.size})") },
                     )
+                }
+                item {
+                    FilterChip(
+                        selected = state.selectedTab == PullListTab.RULES,
+                        onClick = { viewModel.selectTab(PullListTab.RULES) },
+                        label = { Text("Following (${state.rules.size})") },
+                    )
+                }
+                if (state.selectedTab == PullListTab.RELEASES && state.releases.isNotEmpty()) {
+                    item {
+                        FilterChip(
+                            selected = state.onlyMatchedReleases,
+                            onClick = viewModel::toggleOnlyMatched,
+                            label = { Text("My Pulls Only") },
+                        )
+                    }
                 }
             }
 
@@ -319,6 +358,7 @@ fun PullListScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {

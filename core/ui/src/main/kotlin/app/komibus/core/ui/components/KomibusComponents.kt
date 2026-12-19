@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -278,7 +280,8 @@ fun HeroContinueCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isHero) 196.dp else 152.dp),
+                .heightIn(min = if (isHero) 204.dp else 168.dp)
+                .height(IntrinsicSize.Min),
         ) {
             if (isHero && coverUrl != null) {
                 AsyncImage(
@@ -362,8 +365,9 @@ fun HeroContinueCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    val primaryTextColor = if (isHero) Color.White else MaterialTheme.colorScheme.onSurface
-                    val secondaryTextColor = if (isHero) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    val hasDarkBackdrop = isHero && (coverUrl != null || isDark)
+                    val primaryTextColor = if (hasDarkBackdrop) Color.White else MaterialTheme.colorScheme.onSurface
+                    val secondaryTextColor = if (hasDarkBackdrop) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
 
                     Surface(
                         color = if (isHero && isDark) {
@@ -414,7 +418,7 @@ fun HeroContinueCard(
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = if (isHero) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
+                        trackColor = if (hasDarkBackdrop) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))

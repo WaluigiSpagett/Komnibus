@@ -42,10 +42,12 @@ object MihonBackupImporter {
         val categoryOrders: List<Long>,
     )
 
+    private const val MAX_BACKUP_BYTES = 50 * 1024 * 1024
+
     fun parseTachibk(inputStream: InputStream): ImportedMihonBackup {
-        val rawBytes = inputStream.readBytes()
+        val rawBytes = readBounded(inputStream, MAX_BACKUP_BYTES)
         val protoBytes = if (rawBytes.size >= 2 && rawBytes[0] == 0x1f.toByte() && rawBytes[1] == 0x8b.toByte()) {
-            GZIPInputStream(ByteArrayInputStream(rawBytes)).use { it.readBytes() }
+            GZIPInputStream(ByteArrayInputStream(rawBytes)).use { readBounded(it, MAX_BACKUP_BYTES) }
         } else {
             rawBytes
         }
@@ -317,6 +319,22 @@ object MihonBackupImporter {
         else -> null
     }
 
+    private fun readBounded(input: InputStream, maxBytes: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) {
+                throw java.io.IOException("Backup file exceeds 50 MB safety limit")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private class ProtoWireReader(private val data: ByteArray) {
         private var pos = 0
 
@@ -325,20 +343,27 @@ object MihonBackupImporter {
         fun readVarint(): Long {
             var result = 0L
             var shift = 0
-            while (pos < data.size) {
+            while (pos < data.size && shift < 64) {
                 val b = data[pos++].toInt() and 0xFF
                 result = result or ((b and 0x7F).toLong() shl shift)
                 if ((b and 0x80) == 0) return result
                 shift += 7
             }
+            if (shift >= 64) {
+                throw IllegalArgumentException("Malformed protobuf varint exceeding 64 bits")
+            }
             return result
         }
 
         fun readBytes(): ByteArray {
-            val len = readVarint().toInt().coerceAtLeast(0)
-            val end = (pos + len).coerceAtMost(data.size)
-            val slice = data.copyOfRange(pos, end)
-            pos = end
+            val rawLen = readVarint()
+            val remaining = (data.size - pos).toLong()
+            if (rawLen < 0L || rawLen > remaining) {
+                throw IllegalArgumentException("Malformed protobuf length $rawLen (remaining $remaining)")
+            }
+            val len = rawLen.toInt()
+            val slice = data.copyOfRange(pos, pos + len)
+            pos += len
             return slice
         }
 
@@ -355,7 +380,15 @@ object MihonBackupImporter {
             when (wireType) {
                 0 -> readVarint()
                 1 -> pos = (pos + 8).coerceAtMost(data.size)
-                2 -> readBytes()
+                2 -> {
+                    val rawLen = readVarint()
+                    val remaining = (data.size - pos).toLong()
+                    if (rawLen < 0L || rawLen > remaining) {
+                        pos = data.size
+                    } else {
+                        pos += rawLen.toInt()
+                    }
+                }
                 5 -> pos = (pos + 4).coerceAtMost(data.size)
                 else -> pos = data.size
             }

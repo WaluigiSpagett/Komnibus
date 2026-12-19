@@ -31,6 +31,29 @@ class CommunityRepoSyncEngine @Inject constructor(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
+    suspend fun rematchCachedReleases(): Int = withContext(Dispatchers.IO) {
+        val rules = pullListDao.observeRules().first().map { it.toDomain() }
+        val existing = pullListDao.observeReleases().first()
+        if (existing.isEmpty()) return@withContext 0
+        val rematched = existing.map { entity ->
+            val syntheticDto = WeeklyReleaseDto(
+                id = entity.id,
+                title = entity.title,
+                seriesTitle = entity.canonical.seriesTitle,
+                startYear = entity.canonical.startYear,
+                publisher = entity.canonical.publisher,
+                issueNumber = entity.canonical.issueNumber,
+                releaseDateIso = entity.releaseDateIso,
+                coverUrl = entity.coverUrl,
+                aliases = entity.canonical.aliases,
+            )
+            val updated = PullRuleMatcher.toPullReleaseItem(syntheticDto, rules)
+            entity.copy(matchedRuleId = updated.matchedRuleId)
+        }
+        pullListDao.upsertReleases(rematched)
+        rematched.count { it.matchedRuleId != null }
+    }
+
     suspend fun syncMetadataRepos(): Int = withContext(Dispatchers.IO) {
         val repos = repoDao.observeByKind(RepoKind.COMMUNITY_METADATA).first().filter { it.enabled }
         val rules = pullListDao.observeRules().first().map { it.toDomain() }

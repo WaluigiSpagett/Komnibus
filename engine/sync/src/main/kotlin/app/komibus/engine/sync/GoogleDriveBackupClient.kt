@@ -5,6 +5,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -244,7 +247,7 @@ class GoogleDriveBackupClient @Inject constructor(
         accessToken: String,
         folderName: String = "Komibus Backups",
     ): String = withContext(Dispatchers.IO) {
-        val escapedName = folderName.replace("'", "\\'")
+        val escapedName = folderName.replace("\\", "\\\\").replace("'", "\\'")
         val query = "name='$escapedName' and mimeType='application/vnd.google-apps.folder' and trashed=false"
         val searchUrl = "https://www.googleapis.com/drive/v3/files".toHttpUrl().newBuilder()
             .addQueryParameter("q", query)
@@ -265,7 +268,12 @@ class GoogleDriveBackupClient @Inject constructor(
             }
         }
 
-        val createMeta = """{"name":"${folderName.replace("\"", "\\\"")}","mimeType":"application/vnd.google-apps.folder"}"""
+        val createMeta = JsonObject(
+            mapOf(
+                "name" to JsonPrimitive(folderName),
+                "mimeType" to JsonPrimitive("application/vnd.google-apps.folder"),
+            ),
+        ).toString()
         val createReq = Request.Builder()
             .url("https://www.googleapis.com/drive/v3/files?fields=id,name")
             .header("Authorization", "Bearer $accessToken")
@@ -287,8 +295,12 @@ class GoogleDriveBackupClient @Inject constructor(
         bytes: ByteArray,
     ): GoogleDriveBackupFile = withContext(Dispatchers.IO) {
         val boundary = "komibus_drive_${UUID.randomUUID().toString().replace("-", "")}"
-        val escapedName = fileName.replace("\"", "\\\"")
-        val metadataJson = """{"name":"$escapedName","parents":["$folderId"]}"""
+        val metadataJson = JsonObject(
+            mapOf(
+                "name" to JsonPrimitive(fileName),
+                "parents" to JsonArray(listOf(JsonPrimitive(folderId))),
+            ),
+        ).toString()
         val multipartBytes = GoogleDriveOAuth.buildMultipartRelatedBody(
             boundary = boundary,
             metadataJson = metadataJson,

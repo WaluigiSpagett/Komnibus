@@ -73,6 +73,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -108,7 +109,7 @@ class HomeViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            sourceRegistry.sources.collect { sources ->
+            sourceRegistry.sources.collectLatest { sources ->
                 val aggregated = coroutineScope {
                     sources.take(5).map { src ->
                         async { runCatching { src.getPopular(1).items.take(8) }.getOrDefault(emptyList()) }
@@ -121,7 +122,7 @@ class HomeViewModel @Inject constructor(
 
     val uiState: StateFlow<HomeUiState> = combine(
         entryDao.observeContinueReading(),
-        workDao.observeLibrary(),
+        workDao.observeAll(),
         pullListDao.observeReleases(),
         readingGuideDao.observePinnedGuides(),
         combine(

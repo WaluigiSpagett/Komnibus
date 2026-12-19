@@ -54,6 +54,7 @@ import app.komibus.source.api.SourceCapability
 import app.komibus.source.api.SourceRegistry
 import app.komibus.source.api.WorkStub
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -70,6 +71,7 @@ enum class SourceBrowseFeed {
 data class SourceBrowseUiState(
     val sourceName: String = "",
     val supportsLatest: Boolean = false,
+    val supportsWebView: Boolean = false,
     val feed: SourceBrowseFeed = SourceBrowseFeed.POPULAR,
     val query: String = "",
     val items: List<WorkStub> = emptyList(),
@@ -88,6 +90,7 @@ class SourceBrowseViewModel @Inject constructor(
     val uiState: StateFlow<SourceBrowseUiState> = _uiState.asStateFlow()
 
     private var activeSource: ComicSource? = null
+    private var loadJob: Job? = null
 
     fun bind(sourceId: String) {
         if (activeSource?.id == sourceId) return
@@ -100,6 +103,7 @@ class SourceBrowseViewModel @Inject constructor(
         _uiState.value = SourceBrowseUiState(
             sourceName = source.name,
             supportsLatest = SourceCapability.LATEST in source.capabilities,
+            supportsWebView = SourceCapability.OFFLINE_LOCAL !in source.capabilities,
             feed = SourceBrowseFeed.POPULAR,
         )
         loadPage(page = 1, reset = true)
@@ -135,6 +139,7 @@ class SourceBrowseViewModel @Inject constructor(
 
     private fun loadPage(page: Int, reset: Boolean) {
         val source = activeSource ?: return
+        loadJob?.cancel()
         val st = _uiState.value
         _uiState.update {
             it.copy(
@@ -143,7 +148,7 @@ class SourceBrowseViewModel @Inject constructor(
                 items = if (reset) emptyList() else it.items,
             )
         }
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             runCatching {
                 when (st.feed) {
                     SourceBrowseFeed.POPULAR -> source.getPopular(page)
@@ -202,8 +207,8 @@ fun SourceBrowseScreen(
         }
     }
 
-    LaunchedEffect(shouldLoadMore, state.hasNextPage, state.isLoading) {
-        if (shouldLoadMore && state.hasNextPage && !state.isLoading) {
+    LaunchedEffect(shouldLoadMore, state.hasNextPage, state.isLoading, state.error) {
+        if (shouldLoadMore && state.hasNextPage && !state.isLoading && state.error == null) {
             viewModel.loadNextPage()
         }
     }
@@ -246,8 +251,10 @@ fun SourceBrowseScreen(
                         IconButton(onClick = { searchExpanded = true }) {
                             Icon(Icons.Rounded.Search, contentDescription = "Search source")
                         }
-                        IconButton(onClick = { showWebUrlDialog = true }) {
-                            Icon(Icons.Rounded.Language, contentDescription = "Open WebView session")
+                        if (state.supportsWebView) {
+                            IconButton(onClick = { showWebUrlDialog = true }) {
+                                Icon(Icons.Rounded.Language, contentDescription = "Open WebView session")
+                            }
                         }
                     }
                 },
@@ -280,8 +287,12 @@ fun SourceBrowseScreen(
                 if (state.feed == SourceBrowseFeed.SEARCH) {
                     FilterChip(
                         selected = true,
-                        onClick = {},
-                        label = { Text("Query: ${state.query}") },
+                        onClick = {
+                            searchInput = ""
+                            searchExpanded = false
+                            viewModel.submitSearch("")
+                        },
+                        label = { Text("Query: ${state.query} ×") },
                     )
                 }
             }
@@ -355,6 +366,25 @@ fun SourceBrowseScreen(
                                     CircularProgressIndicator()
                                 }
                             }
+                        } else if (state.error != null) {
+                            item(span = { GridItemSpan(maxLineSpan) }) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = state.error.orEmpty(),
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Button(onClick = viewModel::retry) {
+                                        Text("Retry Page")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -377,11 +407,14 @@ fun SourceBrowseScreen(
                 )
             },
             confirmButton = {
+                val trimmed = targetUrl.trim()
+                val validUrl = (trimmed.startsWith("http://") || trimmed.startsWith("https://")) &&
+                    android.net.Uri.parse(trimmed).host?.isNotBlank() == true
                 androidx.compose.material3.TextButton(
-                    enabled = targetUrl.startsWith("http://") || targetUrl.startsWith("https://"),
+                    enabled = validUrl,
                     onClick = {
                         showWebUrlDialog = false
-                        onOpenWebView(targetUrl.trim(), state.sourceName)
+                        onOpenWebView(trimmed, state.sourceName.ifBlank { "WebView Session" })
                     },
                 ) {
                     Text("Open")

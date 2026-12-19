@@ -5,6 +5,8 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.withTransaction
+import javax.inject.Inject
 import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.PanelCacheDao
 import app.komibus.core.database.dao.PullListDao
@@ -48,6 +50,13 @@ abstract class KomibusDatabase : RoomDatabase() {
     abstract fun pullListDao(): PullListDao
     abstract fun subscribedRepoDao(): SubscribedRepoDao
     abstract fun panelCacheDao(): PanelCacheDao
+}
+
+@Singleton
+class KomibusTransactionRunner @Inject constructor(
+    private val database: KomibusDatabase,
+) {
+    suspend fun <R> runInTransaction(block: suspend () -> R): R = database.withTransaction(block)
 }
 
 @Module

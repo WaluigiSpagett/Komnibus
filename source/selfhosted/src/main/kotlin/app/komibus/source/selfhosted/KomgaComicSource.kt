@@ -18,6 +18,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
@@ -139,13 +140,22 @@ class KomgaComicSource(
     }
 
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
-        val body = executeString("$base/api/v1/series/$workKey")
+        val url = "$base/api/v1/series".toHttpUrl().newBuilder()
+            .addPathSegment(workKey)
+            .build()
+            .toString()
+        val body = executeString(url)
         val series = json.decodeFromString<KomgaSeriesDto>(body)
+        val thumbUrl = "$base/api/v1/series".toHttpUrl().newBuilder()
+            .addPathSegment(series.id)
+            .addPathSegment("thumbnail")
+            .build()
+            .toString()
         WorkDetails(
             sourceId = id,
             sourceKey = series.id,
             title = series.metadata.title.ifBlank { series.name },
-            coverUrl = "$base/api/v1/series/${series.id}/thumbnail",
+            coverUrl = thumbUrl,
             summary = series.metadata.summary.ifBlank { null },
             publisher = series.metadata.publisher.ifBlank { null },
             genres = series.metadata.genres,
@@ -161,7 +171,13 @@ class KomgaComicSource(
     }
 
     override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
-        val url = "$base/api/v1/series/$workKey/books?size=500&sort=metadata.numberSort,asc"
+        val url = "$base/api/v1/series".toHttpUrl().newBuilder()
+            .addPathSegment(workKey)
+            .addPathSegment("books")
+            .addQueryParameter("size", "500")
+            .addQueryParameter("sort", "metadata.numberSort,asc")
+            .build()
+            .toString()
         val body = executeString(url)
         val dto = json.decodeFromString<KomgaPageResponse<KomgaBookDto>>(body)
         dto.content.map { book ->
@@ -175,12 +191,20 @@ class KomgaComicSource(
     }
 
     override suspend fun getPageList(entryKey: String): List<PageSource> = withContext(Dispatchers.IO) {
-        val body = executeString("$base/api/v1/books/$entryKey/pages")
+        val pagesUrl = "$base/api/v1/books".toHttpUrl().newBuilder()
+            .addPathSegment(entryKey)
+            .addPathSegment("pages")
+            .build()
+        val body = executeString(pagesUrl.toString())
         val pages = json.decodeFromString<List<KomgaPageDto>>(body)
         pages.mapIndexed { idx, p ->
+            val pageImgUrl = pagesUrl.newBuilder()
+                .addPathSegment(p.number.toString())
+                .build()
+                .toString()
             PageSource(
                 index = idx,
-                imageUrl = "$base/api/v1/books/$entryKey/pages/${p.number}",
+                imageUrl = pageImgUrl,
                 headers = authHeaders(),
             )
         }
@@ -188,7 +212,7 @@ class KomgaComicSource(
 
     override suspend fun fetchPageStream(page: PageSource): ImageStream = withContext(Dispatchers.IO) {
         val url = page.imageUrl ?: throw IllegalArgumentException("Komga page missing imageUrl")
-        val req = buildRequest(url)
+        val req = buildRequest(url, acceptJson = false)
         okHttpClient.newCall(req).execute().use { resp ->
             check(resp.isSuccessful) { "Komga HTTP ${resp.code} for $url" }
             val bytes = resp.body?.bytes() ?: ByteArray(0)
@@ -201,10 +225,18 @@ class KomgaComicSource(
     }
 
     private fun executeString(url: String): String {
-        okHttpClient.newCall(buildRequest(url)).execute().use { resp ->
+        okHttpClient.newCall(buildRequest(url, acceptJson = true)).execute().use { resp ->
             check(resp.isSuccessful) { "Komga HTTP ${resp.code} for $url" }
             return resp.body?.string().orEmpty()
         }
+    }
+
+    private fun isSameOrigin(targetUrl: String): Boolean {
+        val baseUrl = base.toHttpUrlOrNull() ?: return false
+        val target = targetUrl.toHttpUrlOrNull() ?: return false
+        return baseUrl.scheme.equals(target.scheme, ignoreCase = true) &&
+            baseUrl.host.equals(target.host, ignoreCase = true) &&
+            baseUrl.port == target.port
     }
 
     private fun authHeaders(): Map<String, String> = buildMap {
@@ -217,9 +249,12 @@ class KomgaComicSource(
         }
     }
 
-    private fun buildRequest(url: String): Request {
-        val builder = Request.Builder().url(url).header("Accept", "application/json")
-        authHeaders().forEach { (k, v) -> builder.header(k, v) }
+    private fun buildRequest(url: String, acceptJson: Boolean = true): Request {
+        val builder = Request.Builder().url(url)
+        if (acceptJson) builder.header("Accept", "application/json")
+        if (isSameOrigin(url)) {
+            authHeaders().forEach { (k, v) -> builder.header(k, v) }
+        }
         return builder.build()
     }
 }

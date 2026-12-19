@@ -15,11 +15,15 @@ import app.komibus.core.database.entity.SubscribedRepoEntity
 import app.komibus.core.database.entity.WorkEntity
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.DownloadState
+import app.komibus.core.model.ReadingMode
 import app.komibus.core.model.RepoKind
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WorkDao {
+    @Query("SELECT * FROM works ORDER BY updatedAtEpochMs DESC")
+    fun observeAll(): Flow<List<WorkEntity>>
+
     @Query("SELECT * FROM works WHERE inLibrary = 1 ORDER BY updatedAtEpochMs DESC")
     fun observeLibrary(): Flow<List<WorkEntity>>
 
@@ -37,6 +41,12 @@ interface WorkDao {
 
     @Upsert
     suspend fun upsertAll(works: List<WorkEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfMissing(work: WorkEntity)
+
+    @Query("UPDATE works SET readingModeOverride = :mode WHERE id = :workId")
+    suspend fun updateReadingModeOverride(workId: String, mode: ReadingMode?)
 }
 
 @Dao
@@ -56,6 +66,9 @@ interface EntryDao {
 
     @Upsert
     suspend fun upsertAll(entries: List<EntryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfMissing(entry: EntryEntity)
 
     @Query(
         """

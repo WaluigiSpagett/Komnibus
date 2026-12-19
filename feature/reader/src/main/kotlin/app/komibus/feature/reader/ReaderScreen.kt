@@ -49,12 +49,16 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -93,7 +97,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -112,13 +118,20 @@ import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.ReadingGuideDao
 import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
+import app.komibus.core.database.entity.toEntity
 import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
+import app.komibus.core.model.EntryType
 import app.komibus.core.model.PanelBox
+import app.komibus.core.model.PublicationStatus
 import app.komibus.core.model.ReaderColorFilter
 import app.komibus.core.model.ReadingGuideItem
 import app.komibus.core.model.ReadingMode
+import app.komibus.core.model.Work
+import app.komibus.core.model.stableEntryId
+import app.komibus.core.model.stableWorkId
 import app.komibus.engine.downloader.KomibusDownloadManager
 import app.komibus.engine.reader.DecodedPage
 import app.komibus.engine.reader.PageBitmapPipeline
@@ -143,14 +156,17 @@ import app.komibus.source.api.WorkStub
 import app.komibus.source.local.CbzArchiveReader
 import java.io.File
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 data class GuideEventContext(
@@ -170,9 +186,11 @@ data class ReaderUiState(
     val error: String? = null,
     val sourceId: String = "",
     val workId: String = "",
+    val activeEntryId: String = "",
     val title: String = "",
     val pages: List<PageSource> = emptyList(),
     val currentPageIndex: Int = 0,
+    val scrollSyncToken: Int = 0,
     val currentPanelIndex: Int = 0,
     val activePagePanelCount: Int = 0,
     val readingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
@@ -204,6 +222,8 @@ data class ReaderUiState(
         )
 }
 
+private val ReaderHudAccent = Color(0xFF38BDF8)
+
 @HiltViewModel
 class ReaderViewModel @Inject constructor(
     private val sourceRegistry: SourceRegistry,
@@ -225,6 +245,7 @@ class ReaderViewModel @Inject constructor(
         private set
 
     private var activeEntryId: String? = null
+    private var openJob: Job? = null
     private var completedGuideItemIds = mutableSetOf<String>()
 
     fun open(
@@ -237,18 +258,24 @@ class ReaderViewModel @Inject constructor(
         guideItemId: String? = null,
     ) {
         if (activeEntryId == entryId && pipeline != null && _uiState.value.guideContext?.currentItem?.id == guideItemId) return
+        openJob?.cancel()
         activeEntryId = entryId
         pipeline?.clear()
         pipeline = null
 
-        viewModelScope.launch {
+        openJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoading = true,
                     error = null,
                     sourceId = sourceId,
                     workId = workId,
+                    activeEntryId = entryId,
                     title = title,
+                    pages = emptyList(),
+                    currentPageIndex = 0,
+                    currentPanelIndex = 0,
+                    activePagePanelCount = 0,
                     showEndOfIssueBanner = false,
                     dimensionsByPage = emptyMap(),
                 )
@@ -266,7 +293,37 @@ class ReaderViewModel @Inject constructor(
 
             runCatching {
                 val prefs = preferencesRepository.preferences.first()
-                val work = workDao.observeWork(workId).firstOrNull()
+                var work = workDao.observeWork(workId).firstOrNull()
+                if (work == null) {
+                    val now = System.currentTimeMillis()
+                    val defaultFormat = source.formatHints.firstOrNull() ?: ComicFormat.WESTERN_COMIC
+                    val stubWork = Work(
+                        id = workId,
+                        sourceId = sourceId,
+                        sourceKey = entryKey,
+                        title = title.ifBlank { "Untitled Issue" },
+                        format = defaultFormat,
+                        status = PublicationStatus.UNKNOWN,
+                        inLibrary = false,
+                        addedAtEpochMs = now,
+                        updatedAtEpochMs = now,
+                    ).toEntity()
+                    workDao.insertIfMissing(stubWork)
+                    work = workDao.observeWork(workId).firstOrNull() ?: stubWork
+                }
+                if (entryDao.getById(entryId) == null) {
+                    entryDao.insertIfMissing(
+                        Entry(
+                            id = entryId,
+                            workId = workId,
+                            sourceKey = entryKey,
+                            title = title.ifBlank { "Issue" },
+                            type = EntryType.ISSUE,
+                            downloadState = DownloadState.NOT_DOWNLOADED,
+                        ).toEntity(),
+                    )
+                }
+
                 val siblings = entryDao.observeEntriesForWork(workId).first().map { it.toDomain() }
                 val siblingIdx = siblings.indexOfFirst { it.id == entryId }
                 val prevEntry = if (siblingIdx > 0) siblings[siblingIdx - 1] else null
@@ -279,7 +336,11 @@ class ReaderViewModel @Inject constructor(
                 }
 
                 val savedEntry = entryDao.getById(entryId)
-                val mode = work?.readingModeOverride ?: prefs.defaultWesternReadingMode
+                val mode = work.readingModeOverride ?: when (work.format) {
+                    ComicFormat.MANGA -> prefs.defaultMangaReadingMode
+                    ComicFormat.WEBTOON -> ReadingMode.WEBTOON_VERTICAL
+                    else -> prefs.defaultWesternReadingMode
+                }
                 val pageList = source.getPageList(entryKey)
                 val resumePage = (savedEntry?.lastPageRead ?: 0).coerceIn(0, (pageList.size - 1).coerceAtLeast(0))
                 val newPipeline = PageBitmapPipeline(
@@ -291,12 +352,21 @@ class ReaderViewModel @Inject constructor(
                 pipeline = newPipeline
                 newPipeline.prefetchAround(resumePage, radius = 2, sliceForWebtoon = mode.isVertical)
 
-                val onFinalPage = pageList.isNotEmpty() && resumePage >= pageList.lastIndex
+                val plannedSpreads = PageSpreadPlanner.plan(
+                    pageCount = pageList.size,
+                    mode = mode,
+                    dimensionsByPage = emptyMap(),
+                    autoDetectSpreads = prefs.autoDetectSpreads,
+                    soloCoverPage = true,
+                )
+                val onFinalPage = isSpreadAtEnd(pageList.size, resumePage, mode, plannedSpreads)
+                val showBannerNow = onFinalPage && !mode.isSmartPanel && (guideCtx != null || nextEntry != null)
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         pages = pageList,
                         currentPageIndex = resumePage,
+                        scrollSyncToken = it.scrollSyncToken + 1,
                         readingMode = mode,
                         pageCurlEnabled = prefs.pageCurlEnabled,
                         autoDetectSpreads = prefs.autoDetectSpreads,
@@ -309,7 +379,7 @@ class ReaderViewModel @Inject constructor(
                         previousEntry = prevEntry,
                         nextEntry = nextEntry,
                         guideContext = guideCtx,
-                        showEndOfIssueBanner = onFinalPage && (guideCtx != null || nextEntry != null),
+                        showEndOfIssueBanner = showBannerNow,
                     )
                 }
                 if (pageList.isNotEmpty()) {
@@ -318,10 +388,10 @@ class ReaderViewModel @Inject constructor(
                         page = resumePage,
                         totalPages = pageList.size,
                         panelIndex = 0,
-                        isRead = onFinalPage,
+                        isRead = onFinalPage && !mode.isSmartPanel,
                         timestampMs = System.currentTimeMillis(),
                     )
-                    if (onFinalPage) {
+                    if (onFinalPage && !mode.isSmartPanel) {
                         markActiveGuideStepCompleted()
                     }
                     if (guideCtx?.nextItem != null && resumePage >= (pageList.lastIndex - 1).coerceAtLeast(0)) {
@@ -332,6 +402,20 @@ class ReaderViewModel @Inject constructor(
                 _uiState.update { it.copy(isLoading = false, error = err.message ?: "Unable to open issue.") }
             }
         }
+    }
+
+    private fun isSpreadAtEnd(
+        totalPages: Int,
+        pageIndex: Int,
+        mode: ReadingMode,
+        spreads: List<ReaderSpread>,
+    ): Boolean {
+        if (totalPages <= 0) return false
+        if (pageIndex >= totalPages - 1) return true
+        if (mode.isVertical || mode.isSmartPanel || spreads.isEmpty()) return false
+        val spreadIdx = PageSpreadPlanner.spreadIndexForPage(spreads, pageIndex)
+        val active = spreads.getOrNull(spreadIdx) ?: return false
+        return (active.visualPageIndices.maxOrNull() ?: pageIndex) >= totalPages - 1
     }
 
     private suspend fun loadGuideEventContext(
@@ -399,8 +483,8 @@ class ReaderViewModel @Inject constructor(
         val nextItem = ctx.nextItem ?: return
         val candidate = ctx.nextCandidate ?: return
         markActiveGuideStepCompleted()
-        val resolvedWorkId = candidate.existingWorkId ?: "${candidate.sourceId}::${candidate.workKey}"
-        val resolvedEntryId = candidate.existingEntryId ?: "${resolvedWorkId}::${candidate.entryKey}"
+        val resolvedWorkId = candidate.existingWorkId ?: stableWorkId(candidate.sourceId, candidate.workKey)
+        val resolvedEntryId = candidate.existingEntryId ?: stableEntryId(resolvedWorkId, candidate.entryKey)
         open(
             sourceId = candidate.sourceId,
             workId = resolvedWorkId,
@@ -439,10 +523,27 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun onPanelStateUpdated(panelIndex: Int, totalPanels: Int) {
-        _uiState.update { it.copy(currentPanelIndex = panelIndex, activePagePanelCount = totalPanels) }
+        val state = _uiState.value
+        val page = state.currentPageIndex
+        val totalPages = state.pages.size
+        val finishedFinalPanel = totalPages > 0 &&
+            page >= totalPages - 1 &&
+            panelIndex >= (totalPanels - 1).coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                currentPanelIndex = panelIndex,
+                activePagePanelCount = totalPanels,
+                showEndOfIssueBanner = if (finishedFinalPanel && (it.guideContext != null || it.nextEntry != null)) {
+                    true
+                } else {
+                    it.showEndOfIssueBanner
+                },
+            )
+        }
+        if (finishedFinalPanel) {
+            markActiveGuideStepCompleted()
+        }
         val entryId = activeEntryId ?: return
-        val page = _uiState.value.currentPageIndex
-        val totalPages = _uiState.value.pages.size
         if (totalPages <= 0) return
         viewModelScope.launch {
             entryDao.updateProgress(
@@ -450,27 +551,32 @@ class ReaderViewModel @Inject constructor(
                 page = page,
                 totalPages = totalPages,
                 panelIndex = panelIndex,
-                isRead = page >= totalPages - 1 && panelIndex >= (totalPanels - 1).coerceAtLeast(0),
+                isRead = finishedFinalPanel,
                 timestampMs = System.currentTimeMillis(),
             )
         }
     }
 
-    fun onPageSelected(pageIndex: Int) {
-        val total = _uiState.value.pages.size
+    fun onPageSelected(pageIndex: Int, fromExternalControl: Boolean = false) {
+        val current = _uiState.value
+        val total = current.pages.size
         if (total <= 0) return
         val clamped = pageIndex.coerceIn(0, total - 1)
-        val reachedLast = clamped >= total - 1
+        val reachedLast = isSpreadAtEnd(total, clamped, current.readingMode, current.spreads)
+        val showBannerNow = reachedLast &&
+            !current.readingMode.isSmartPanel &&
+            (current.guideContext != null || current.nextEntry != null)
         _uiState.update { state ->
             state.copy(
                 currentPageIndex = clamped,
+                scrollSyncToken = if (fromExternalControl) state.scrollSyncToken + 1 else state.scrollSyncToken,
                 currentPanelIndex = 0,
-                showEndOfIssueBanner = reachedLast && (state.guideContext != null || state.nextEntry != null),
+                showEndOfIssueBanner = showBannerNow,
             )
         }
         pipeline?.prefetchAround(clamped, radius = 2, sliceForWebtoon = _uiState.value.readingMode.isVertical)
 
-        if (reachedLast) {
+        if (reachedLast && !current.readingMode.isSmartPanel) {
             markActiveGuideStepCompleted()
         }
         if (clamped >= (total - 2).coerceAtLeast(0) && _uiState.value.guideContext?.nextItem != null) {
@@ -484,14 +590,56 @@ class ReaderViewModel @Inject constructor(
                 page = clamped,
                 totalPages = total,
                 panelIndex = 0,
-                isRead = reachedLast,
+                isRead = reachedLast && !current.readingMode.isSmartPanel,
                 timestampMs = System.currentTimeMillis(),
             )
         }
     }
 
+    fun stepPageByVolume(forward: Boolean) {
+        val state = _uiState.value
+        if (state.pages.isEmpty()) return
+        if (!state.readingMode.isVertical && !state.readingMode.isSmartPanel && state.spreads.isNotEmpty()) {
+            val idx = PageSpreadPlanner.spreadIndexForPage(state.spreads, state.currentPageIndex)
+            val targetSpread = state.spreads.getOrNull(if (forward) idx + 1 else idx - 1) ?: return
+            onPageSelected(targetSpread.primaryPageIndex, fromExternalControl = true)
+        } else {
+            val target = if (forward) state.currentPageIndex + 1 else state.currentPageIndex - 1
+            onPageSelected(target, fromExternalControl = true)
+        }
+    }
+
     fun setReadingMode(mode: ReadingMode) {
-        _uiState.update { it.copy(readingMode = mode) }
+        val previous = _uiState.value.readingMode
+        val verticalChanged = previous.isVertical != mode.isVertical
+        if (verticalChanged) {
+            pipeline?.invalidatePages()
+        }
+        _uiState.update { state ->
+            val nextSpreads = PageSpreadPlanner.plan(
+                pageCount = state.pages.size,
+                mode = mode,
+                dimensionsByPage = state.dimensionsByPage,
+                autoDetectSpreads = state.autoDetectSpreads,
+                soloCoverPage = true,
+            )
+            val atEnd = isSpreadAtEnd(state.pages.size, state.currentPageIndex, mode, nextSpreads)
+            state.copy(
+                readingMode = mode,
+                cropGeneration = if (verticalChanged) state.cropGeneration + 1 else state.cropGeneration,
+                scrollSyncToken = state.scrollSyncToken + 1,
+                showEndOfIssueBanner = atEnd && !mode.isSmartPanel && (state.guideContext != null || state.nextEntry != null),
+            )
+        }
+        if (verticalChanged) {
+            pipeline?.prefetchAround(_uiState.value.currentPageIndex, radius = 2, sliceForWebtoon = mode.isVertical)
+        }
+        val wid = _uiState.value.workId
+        if (wid.isNotBlank()) {
+            viewModelScope.launch {
+                runCatching { workDao.updateReadingModeOverride(wid, mode) }
+            }
+        }
     }
 
     fun setPageCurlEnabled(enabled: Boolean) {
@@ -501,6 +649,7 @@ class ReaderViewModel @Inject constructor(
 
     fun setAutoDetectSpreads(enabled: Boolean) {
         _uiState.update { it.copy(autoDetectSpreads = enabled) }
+        viewModelScope.launch { preferencesRepository.setAutoDetectSpreads(enabled) }
     }
 
     fun setKeepScreenOn(enabled: Boolean) {
@@ -584,7 +733,7 @@ class ReaderViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReaderScreen(
     sourceId: String,
@@ -636,11 +785,11 @@ fun ReaderScreen(
                 if (state.volumeKeyNavigation && keyEvent.type == KeyEventType.KeyDown) {
                     when (keyEvent.key) {
                         Key.VolumeDown -> {
-                            viewModel.onPageSelected(state.currentPageIndex + 1)
+                            viewModel.stepPageByVolume(forward = true)
                             true
                         }
                         Key.VolumeUp -> {
-                            viewModel.onPageSelected(state.currentPageIndex - 1)
+                            viewModel.stepPageByVolume(forward = false)
                             true
                         }
                         else -> false
@@ -672,11 +821,14 @@ fun ReaderScreen(
             }
             state.readingMode.isVertical -> {
                 WebtoonVerticalReader(
+                    entryId = state.activeEntryId,
                     pageCount = state.pages.size,
+                    currentPageIndex = state.currentPageIndex,
+                    scrollSyncToken = state.scrollSyncToken,
                     cropGeneration = state.cropGeneration,
                     colorFilter = state.colorFilter.toComposeColorFilter(),
                     loadPage = viewModel::loadDecodedPage,
-                    onCurrentPageChanged = viewModel::onPageSelected,
+                    onCurrentPageChanged = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onToggleHud = { showHud = !showHud },
                 )
             }
@@ -689,7 +841,7 @@ fun ReaderScreen(
                     colorFilter = state.colorFilter.toComposeColorFilter(),
                     loadPage = viewModel::loadDecodedPage,
                     loadPanels = viewModel::loadPanelsForPage,
-                    onPageSelected = viewModel::onPageSelected,
+                    onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onPanelChanged = viewModel::onPanelStateUpdated,
                     onToggleHud = { showHud = !showHud },
                 )
@@ -703,7 +855,7 @@ fun ReaderScreen(
                     cropGeneration = state.cropGeneration,
                     colorFilter = state.colorFilter.toComposeColorFilter(),
                     loadPage = viewModel::loadDecodedPage,
-                    onPageSelected = viewModel::onPageSelected,
+                    onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onToggleHud = { showHud = !showHud },
                 )
             }
@@ -748,9 +900,9 @@ fun ReaderScreen(
                             maxLines = 1,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (state.guideContext != null) {
-                                MaterialTheme.colorScheme.primary
+                                ReaderHudAccent
                             } else {
-                                Color.White.copy(alpha = 0.75f)
+                                Color.White.copy(alpha = 0.78f)
                             },
                         )
                     }
@@ -826,27 +978,31 @@ fun ReaderScreen(
                             Text(
                                 text = "Smart Panel",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = ReaderHudAccent,
                             )
                         } else if (state.pageCurlEnabled && !state.readingMode.isVertical) {
                             Text(
                                 text = "AGSL Curl Active",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = ReaderHudAccent,
                             )
                         }
                     }
                     PageThumbnailScrubberStrip(
+                        entryId = state.activeEntryId,
+                        cropGeneration = state.cropGeneration,
                         pageCount = state.pages.size,
                         currentPageIndex = state.currentPageIndex,
                         loadThumbnail = viewModel::loadThumbnail,
-                        onSelectPage = viewModel::onPageSelected,
+                        onSelectPage = { page -> viewModel.onPageSelected(page, fromExternalControl = true) },
                     )
-                    Slider(
-                        value = state.currentPageIndex.toFloat(),
-                        onValueChange = { viewModel.onPageSelected(it.roundToInt()) },
-                        valueRange = 0f..(state.pages.lastIndex.coerceAtLeast(1)).toFloat(),
-                    )
+                    if (state.pages.size > 1) {
+                        Slider(
+                            value = state.currentPageIndex.toFloat(),
+                            onValueChange = { viewModel.onPageSelected(it.roundToInt(), fromExternalControl = true) },
+                            valueRange = 0f..state.pages.lastIndex.toFloat(),
+                        )
+                    }
                     if (state.previousEntry != null || state.nextEntry != null) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -894,15 +1050,17 @@ fun ReaderScreen(
                     ReadingMode.SMART_PANEL_RTL,
                     ReadingMode.WEBTOON_VERTICAL,
                 )
-                modes.chunked(2).forEach { rowModes ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowModes.forEach { mode ->
-                            FilterChip(
-                                selected = state.readingMode == mode,
-                                onClick = { viewModel.setReadingMode(mode) },
-                                label = { Text(mode.displayLabel()) },
-                            )
-                        }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    modes.forEach { mode ->
+                        FilterChip(
+                            selected = state.readingMode == mode,
+                            onClick = { viewModel.setReadingMode(mode) },
+                            label = { Text(mode.displayLabel()) },
+                        )
                     }
                 }
 
@@ -1112,6 +1270,7 @@ private fun PagedSpreadReader(
 
     val scope = rememberCoroutineScope()
     val curlProgress = remember { Animatable(0f) }
+    var isAnimatingCurl by remember { mutableStateOf(false) }
     var targetZoom by remember(currentSpreadIdx) { mutableFloatStateOf(1f) }
     var panOffset by remember(currentSpreadIdx) { mutableStateOf(Offset.Zero) }
     val animatedZoom by animateFloatAsState(
@@ -1120,28 +1279,43 @@ private fun PagedSpreadReader(
         label = "pageZoom",
     )
 
+    val latestSpreads by rememberUpdatedState(spreads)
+    val latestSpreadIdx by rememberUpdatedState(currentSpreadIdx)
+    val latestIsRtl by rememberUpdatedState(isRtl)
+    val latestCurlEnabled by rememberUpdatedState(pageCurlEnabled)
+    val latestOnPageSelected by rememberUpdatedState(onPageSelected)
+    val latestOnToggleHud by rememberUpdatedState(onToggleHud)
+
     fun goNext() {
-        val next = spreads.getOrNull(currentSpreadIdx + 1) ?: return
-        if (pageCurlEnabled) {
+        if (isAnimatingCurl) return
+        val next = latestSpreads.getOrNull(latestSpreadIdx + 1) ?: return
+        if (latestCurlEnabled) {
+            isAnimatingCurl = true
             scope.launch {
-                curlProgress.animateTo(1f, animationSpec = tween(145))
-                onPageSelected(next.primaryPageIndex)
-                curlProgress.snapTo(0f)
+                try {
+                    curlProgress.animateTo(1f, animationSpec = tween(145))
+                    latestOnPageSelected(next.primaryPageIndex)
+                    curlProgress.snapTo(0f)
+                } finally {
+                    isAnimatingCurl = false
+                }
             }
         } else {
-            onPageSelected(next.primaryPageIndex)
+            latestOnPageSelected(next.primaryPageIndex)
         }
     }
 
     fun goPrev() {
-        val prev = spreads.getOrNull(currentSpreadIdx - 1) ?: return
-        onPageSelected(prev.primaryPageIndex)
+        if (isAnimatingCurl) return
+        val prev = latestSpreads.getOrNull(latestSpreadIdx - 1) ?: return
+        scope.launch { curlProgress.snapTo(0f) }
+        latestOnPageSelected(prev.primaryPageIndex)
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(currentSpreadIdx, isRtl, targetZoom) {
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
                         if (targetZoom > 1.05f) {
@@ -1161,60 +1335,76 @@ private fun PagedSpreadReader(
                         val width = size.width.toFloat().coerceAtLeast(1f)
                         val fraction = tapOffset.x / width
                         when {
-                            fraction < 0.26f -> if (isRtl) goNext() else goPrev()
-                            fraction > 0.74f -> if (isRtl) goPrev() else goNext()
-                            else -> onToggleHud()
+                            fraction < 0.26f -> if (latestIsRtl) goNext() else goPrev()
+                            fraction > 0.74f -> if (latestIsRtl) goPrev() else goNext()
+                            else -> latestOnToggleHud()
                         }
                     },
                 )
             }
-            .pointerInput(currentSpreadIdx) {
-                detectTransformGestures { _, pan, zoom, _ ->
-                    val nextZoom = (targetZoom * zoom).coerceIn(1f, 4.5f)
-                    targetZoom = nextZoom
-                    panOffset = if (nextZoom > 1.02f) {
-                        val maxX = (size.width * (nextZoom - 1f)) * 0.5f
-                        val maxY = (size.height * (nextZoom - 1f)) * 0.5f
-                        Offset(
-                            x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
-                            y = (panOffset.y + pan.y).coerceIn(-maxY, maxY),
-                        )
-                    } else {
-                        Offset.Zero
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var dragAccumX = 0f
+                    var didHorizontalSwipe = false
+                    var didTransform = false
+                    val touchSlop = viewConfiguration.touchSlop
+
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressedCount = event.changes.count { it.pressed }
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+
+                        if (pressedCount >= 2 || targetZoom > 1.02f) {
+                            // Multi-touch pinch or zoomed pan
+                            if (abs(zoomChange - 1f) > 0.005f || panChange != Offset.Zero) {
+                                didTransform = true
+                                val nextZoom = (targetZoom * zoomChange).coerceIn(1f, 4.5f)
+                                targetZoom = nextZoom
+                                panOffset = if (nextZoom > 1.02f) {
+                                    val maxX = (size.width * (nextZoom - 1f)) * 0.5f
+                                    val maxY = (size.height * (nextZoom - 1f)) * 0.5f
+                                    Offset(
+                                        x = (panOffset.x + panChange.x).coerceIn(-maxX, maxX),
+                                        y = (panOffset.y + panChange.y).coerceIn(-maxY, maxY),
+                                    )
+                                } else {
+                                    Offset.Zero
+                                }
+                                event.changes.forEach { if (it.pressed) it.consume() }
+                            }
+                        } else if (pressedCount == 1 && !didTransform && !isAnimatingCurl) {
+                            // Unzoomed 1-finger horizontal drag drives AGSL page curl & page turn
+                            dragAccumX += panChange.x
+                            if (!didHorizontalSwipe && abs(dragAccumX) > touchSlop) {
+                                didHorizontalSwipe = true
+                            }
+                            if (didHorizontalSwipe) {
+                                event.changes.forEach { it.consume() }
+                                if (latestCurlEnabled) {
+                                    val directional = if (latestIsRtl) dragAccumX else -dragAccumX
+                                    val hasNext = latestSpreads.getOrNull(latestSpreadIdx + 1) != null
+                                    if (directional > 0f && hasNext) {
+                                        val p = (directional / (size.width * 0.72f).coerceAtLeast(1f)).coerceIn(0f, 1f)
+                                        scope.launch { curlProgress.snapTo(p) }
+                                    } else {
+                                        scope.launch { curlProgress.snapTo(0f) }
+                                    }
+                                }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (didHorizontalSwipe && !didTransform) {
+                        val directional = if (latestIsRtl) dragAccumX else -dragAccumX
+                        val threshold = size.width * 0.18f
+                        when {
+                            directional > threshold -> goNext()
+                            directional < -threshold -> goPrev()
+                            else -> scope.launch { curlProgress.animateTo(0f, tween(95)) }
+                        }
                     }
-                }
-            }
-            .pointerInput(currentSpreadIdx, isRtl, pageCurlEnabled, targetZoom) {
-                if (targetZoom <= 1.02f) {
-                    var dragAccum = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { dragAccum = 0f },
-                        onHorizontalDrag = { _, dragAmount ->
-                            dragAccum += dragAmount
-                            if (pageCurlEnabled) {
-                                val directional = if (isRtl) dragAccum else -dragAccum
-                                if (directional > 0f && nextSpread != null) {
-                                    val p = (directional / (size.width * 0.75f)).coerceIn(0f, 1f)
-                                    scope.launch { curlProgress.snapTo(p) }
-                                }
-                            }
-                        },
-                        onDragEnd = {
-                            val directional = if (isRtl) dragAccum else -dragAccum
-                            val threshold = size.width * 0.2f
-                            when {
-                                directional > threshold -> goNext()
-                                directional < -threshold -> {
-                                    scope.launch { curlProgress.snapTo(0f) }
-                                    goPrev()
-                                }
-                                else -> scope.launch { curlProgress.animateTo(0f, tween(95)) }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { curlProgress.animateTo(0f, tween(95)) }
-                        },
-                    )
                 }
             },
     ) {
@@ -1257,6 +1447,12 @@ private fun PagedSpreadReader(
     }
 }
 
+private sealed interface PageDecodeState {
+    data object Loading : PageDecodeState
+    data class Loaded(val page: DecodedPage) : PageDecodeState
+    data object Failed : PageDecodeState
+}
+
 @Composable
 private fun SpreadContentView(
     spread: ReaderSpread,
@@ -1271,9 +1467,18 @@ private fun SpreadContentView(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         spread.visualPageIndices.forEach { pageIdx ->
-            var decoded by remember(pageIdx, cropGeneration) { mutableStateOf<DecodedPage?>(null) }
-            LaunchedEffect(pageIdx, cropGeneration) {
-                decoded = loadPage(pageIdx)
+            var retryToken by remember(pageIdx, cropGeneration) { mutableIntStateOf(0) }
+            var loadState by remember(pageIdx, cropGeneration, retryToken) {
+                mutableStateOf<PageDecodeState>(PageDecodeState.Loading)
+            }
+            LaunchedEffect(pageIdx, cropGeneration, retryToken) {
+                loadState = PageDecodeState.Loading
+                val result = loadPage(pageIdx)
+                loadState = if (result != null && result.slices.isNotEmpty()) {
+                    PageDecodeState.Loaded(result)
+                } else {
+                    PageDecodeState.Failed
+                }
             }
             Box(
                 modifier = Modifier
@@ -1281,17 +1486,30 @@ private fun SpreadContentView(
                     .fillMaxHeight(),
                 contentAlignment = Alignment.Center,
             ) {
-                val bmp = decoded?.slices?.firstOrNull()
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Page ${pageIdx + 1}",
-                        contentScale = ContentScale.Fit,
-                        colorFilter = colorFilter,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    CircularProgressIndicator()
+                when (val s = loadState) {
+                    is PageDecodeState.Loading -> CircularProgressIndicator()
+                    is PageDecodeState.Loaded -> {
+                        Image(
+                            bitmap = s.page.slices.first().asImageBitmap(),
+                            contentDescription = "Page ${pageIdx + 1}",
+                            contentScale = ContentScale.Fit,
+                            colorFilter = colorFilter,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    is PageDecodeState.Failed -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Page ${pageIdx + 1} failed to load", color = Color.White.copy(alpha = 0.8f))
+                            OutlinedButton(onClick = { retryToken += 1 }) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Retry", color = Color.White)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1300,24 +1518,56 @@ private fun SpreadContentView(
 
 @Composable
 private fun WebtoonVerticalReader(
+    entryId: String,
     pageCount: Int,
+    currentPageIndex: Int,
+    scrollSyncToken: Int,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
     loadPage: suspend (Int) -> DecodedPage?,
     onCurrentPageChanged: (Int) -> Unit,
     onToggleHud: () -> Unit,
 ) {
-    val listState = rememberLazyListState()
-    val firstVisible by remember { derivedStateOf { listState.firstVisibleItemIndex } }
-    var targetZoom by remember { mutableFloatStateOf(1f) }
+    val listState = remember(entryId) {
+        androidx.compose.foundation.lazy.LazyListState(
+            firstVisibleItemIndex = currentPageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0)),
+        )
+    }
+    var targetZoom by remember(entryId) { mutableFloatStateOf(1f) }
+    var panX by remember(entryId) { mutableFloatStateOf(0f) }
     val zoomScale by animateFloatAsState(
         targetValue = targetZoom,
         animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
         label = "webtoonZoom",
     )
 
-    LaunchedEffect(firstVisible) {
-        onCurrentPageChanged(firstVisible)
+    // Jump when the user scrubs the slider, taps a thumbnail, or presses volume keys
+    LaunchedEffect(scrollSyncToken) {
+        if (pageCount > 0) {
+            val target = currentPageIndex.coerceIn(0, pageCount - 1)
+            if (listState.firstVisibleItemIndex != target) {
+                listState.scrollToItem(target)
+            }
+        }
+    }
+
+    // Track scroll progress without clobbering the resumed page on initial mount,
+    // and report the final page when scrolled to the bottom even if the last strip is short.
+    LaunchedEffect(listState, entryId, pageCount) {
+        var initialized = false
+        snapshotFlow {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            val atBottom = !listState.canScrollForward && pageCount > 0 && lastVisible >= pageCount - 1
+            if (atBottom) pageCount - 1 else listState.firstVisibleItemIndex
+        }
+            .distinctUntilChanged()
+            .collect { reportedPage ->
+                if (!initialized) {
+                    initialized = true
+                    if (reportedPage == currentPageIndex) return@collect
+                }
+                onCurrentPageChanged(reportedPage)
+            }
     }
 
     LazyColumn(
@@ -1327,40 +1577,95 @@ private fun WebtoonVerticalReader(
             .graphicsLayer {
                 scaleX = zoomScale
                 scaleY = zoomScale
+                translationX = panX
             }
-            .pointerInput(Unit) {
+            .pointerInput(entryId) {
                 detectTapGestures(
-                    onDoubleTap = { targetZoom = if (targetZoom > 1.05f) 1f else 2.0f },
+                    onDoubleTap = { tap ->
+                        if (targetZoom > 1.05f) {
+                            targetZoom = 1f
+                            panX = 0f
+                        } else {
+                            val newZoom = 2.0f
+                            val maxX = (size.width * (newZoom - 1f)) * 0.5f
+                            targetZoom = newZoom
+                            panX = ((size.width * 0.5f - tap.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
+                        }
+                    },
                     onTap = { onToggleHud() },
                 )
+            }
+            .pointerInput(entryId) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        if (targetZoom > 1.02f && event.changes.count { it.pressed } == 1) {
+                            val dx = event.calculatePan().x
+                            if (abs(dx) > 0.5f) {
+                                val maxX = (size.width * (targetZoom - 1f)) * 0.5f
+                                panX = (panX + dx).coerceIn(-maxX, maxX)
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
             },
     ) {
         items((0 until pageCount).toList(), key = { it }) { pageIdx ->
-            var decoded by remember(pageIdx, cropGeneration) { mutableStateOf<DecodedPage?>(null) }
-            LaunchedEffect(pageIdx, cropGeneration) {
-                decoded = loadPage(pageIdx)
+            var retryToken by remember(pageIdx, cropGeneration) { mutableIntStateOf(0) }
+            var loadState by remember(pageIdx, cropGeneration, retryToken) {
+                mutableStateOf<PageDecodeState>(PageDecodeState.Loading)
             }
-            val current = decoded
-            if (current != null) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    current.slices.forEach { slice ->
-                        Image(
-                            bitmap = slice.asImageBitmap(),
-                            contentDescription = "Strip page ${pageIdx + 1}",
-                            contentScale = ContentScale.FillWidth,
-                            colorFilter = colorFilter,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+            LaunchedEffect(pageIdx, cropGeneration, retryToken) {
+                loadState = PageDecodeState.Loading
+                val result = loadPage(pageIdx)
+                loadState = if (result != null && result.slices.isNotEmpty()) {
+                    PageDecodeState.Loaded(result)
+                } else {
+                    PageDecodeState.Failed
+                }
+            }
+            when (val s = loadState) {
+                is PageDecodeState.Loaded -> {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        s.page.slices.forEach { slice ->
+                            Image(
+                                bitmap = slice.asImageBitmap(),
+                                contentDescription = "Strip page ${pageIdx + 1}",
+                                contentScale = ContentScale.FillWidth,
+                                colorFilter = colorFilter,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(360.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator()
+                is PageDecodeState.Loading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator()
+                    }
+                }
+                is PageDecodeState.Failed -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("Page ${pageIdx + 1} failed to load", color = Color.White.copy(alpha = 0.8f))
+                            OutlinedButton(onClick = { retryToken += 1 }) {
+                                Text("Retry", color = Color.White)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1380,18 +1685,24 @@ private fun SmartPanelGuidedReader(
     onPanelChanged: (panelIndex: Int, totalPanels: Int) -> Unit,
     onToggleHud: () -> Unit,
 ) {
-    var decoded by remember(currentPageIndex, cropGeneration) { mutableStateOf<DecodedPage?>(null) }
-    var panels by remember(currentPageIndex, isRtl, cropGeneration) { mutableStateOf<List<PanelBox>>(emptyList()) }
-    var panelIndex by remember(currentPageIndex, isRtl, cropGeneration) { mutableIntStateOf(0) }
+    var retryToken by remember(currentPageIndex, cropGeneration) { mutableIntStateOf(0) }
+    var loadState by remember(currentPageIndex, cropGeneration, retryToken) {
+        mutableStateOf<PageDecodeState>(PageDecodeState.Loading)
+    }
+    var panels by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableStateOf<List<PanelBox>>(emptyList()) }
+    var panelIndex by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(0) }
 
-    LaunchedEffect(currentPageIndex, isRtl, cropGeneration) {
+    LaunchedEffect(currentPageIndex, isRtl, cropGeneration, retryToken) {
+        loadState = PageDecodeState.Loading
         val loaded = loadPage(currentPageIndex)
-        decoded = loaded
-        if (loaded != null) {
+        if (loaded != null && loaded.slices.isNotEmpty()) {
+            loadState = PageDecodeState.Loaded(loaded)
             val detected = loadPanels(currentPageIndex, loaded, isRtl)
             panels = detected
             panelIndex = 0
             onPanelChanged(0, detected.size)
+        } else {
+            loadState = PageDecodeState.Failed
         }
     }
 
@@ -1431,11 +1742,24 @@ private fun SmartPanelGuidedReader(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val bmp = decoded?.slices?.firstOrNull()
-        if (bmp == null) {
+        val loadedState = loadState
+        if (loadedState is PageDecodeState.Loading) {
             CircularProgressIndicator()
             return@BoxWithConstraints
         }
+        if (loadedState is PageDecodeState.Failed) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Page ${currentPageIndex + 1} failed to load", color = Color.White.copy(alpha = 0.8f))
+                OutlinedButton(onClick = { retryToken += 1 }) {
+                    Text("Retry", color = Color.White)
+                }
+            }
+            return@BoxWithConstraints
+        }
+        val bmp = (loadedState as PageDecodeState.Loaded).page.slices.first()
 
         val viewW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val viewH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -1521,7 +1845,7 @@ private fun EndOfIssueTransitionCard(
         shape = RoundedCornerShape(14.dp),
         color = Color(0xFF0E1322).copy(alpha = 0.96f),
         contentColor = Color.White,
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        border = BorderStroke(1.5.dp, ReaderHudAccent),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -1537,7 +1861,7 @@ private fun EndOfIssueTransitionCard(
                     Icon(
                         imageVector = if (nextItem != null) Icons.Rounded.AutoAwesome else Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = ReaderHudAccent,
                         modifier = Modifier.size(20.dp),
                     )
                     Text(
@@ -1548,7 +1872,7 @@ private fun EndOfIssueTransitionCard(
                         },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Black,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = ReaderHudAccent,
                         maxLines = 1,
                     )
                 }
@@ -1654,7 +1978,7 @@ private fun EndOfIssueTransitionCard(
                     text = "END OF ISSUE",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Black,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = ReaderHudAccent,
                 )
                 Text(
                     text = "Up Next: ${nextEntry.title}",
@@ -1685,6 +2009,8 @@ private fun EndOfIssueTransitionCard(
 
 @Composable
 private fun PageThumbnailScrubberStrip(
+    entryId: String,
+    cropGeneration: Int,
     pageCount: Int,
     currentPageIndex: Int,
     loadThumbnail: suspend (Int) -> android.graphics.Bitmap?,
@@ -1701,10 +2027,10 @@ private fun PageThumbnailScrubberStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        items((0 until pageCount).toList(), key = { it }) { pageIdx ->
+        items((0 until pageCount).toList(), key = { "$entryId:$it" }) { pageIdx ->
             val isSelected = pageIdx == currentPageIndex
-            var thumb by remember(pageIdx) { mutableStateOf<android.graphics.Bitmap?>(null) }
-            LaunchedEffect(pageIdx) {
+            var thumb by remember(entryId, pageIdx, cropGeneration) { mutableStateOf<android.graphics.Bitmap?>(null) }
+            LaunchedEffect(entryId, pageIdx, cropGeneration) {
                 thumb = loadThumbnail(pageIdx)
             }
             Box(
@@ -1714,7 +2040,7 @@ private fun PageThumbnailScrubberStrip(
                     .background(Color(0xFF1A2033))
                     .border(
                         width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.22f),
+                        color = if (isSelected) ReaderHudAccent else Color.White.copy(alpha = 0.22f),
                         shape = RoundedCornerShape(6.dp),
                     )
                     .clickable { onSelectPage(pageIdx) },
@@ -1734,7 +2060,7 @@ private fun PageThumbnailScrubberStrip(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .background(
-                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                            if (isSelected) ReaderHudAccent.copy(alpha = 0.92f)
                             else Color.Black.copy(alpha = 0.68f),
                         ),
                     contentAlignment = Alignment.Center,
@@ -1743,7 +2069,7 @@ private fun PageThumbnailScrubberStrip(
                         text = "${pageIdx + 1}",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                        color = if (isSelected) Color(0xFF05070C) else Color.White,
                     )
                 }
             }

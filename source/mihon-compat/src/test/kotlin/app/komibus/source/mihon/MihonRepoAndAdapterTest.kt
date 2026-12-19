@@ -1,5 +1,8 @@
 package app.komibus.source.mihon
 
+import eu.kanade.tachiyomi.network.GET
+import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.network.interceptor.rateLimit
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -9,9 +12,12 @@ import eu.kanade.tachiyomi.source.model.SManga
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import rx.Observable
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.get
 
 class MihonRepoAndAdapterTest {
 
@@ -169,5 +175,35 @@ class MihonRepoAndAdapterTest {
 
         val pages = adapter.getPageList("/series/saga/1")
         assertEquals("https://cdn.example.org/saga/1/p1.jpg", pages.first().imageUrl)
+    }
+
+    @Test
+    fun `clean-room Mihon ABI provides Injekt, RequestsKt, rateLimit, setUrlWithoutDomain, and 4-arg Page`() {
+        val helper = NetworkHelper(OkHttpClient())
+        Injekt.register(NetworkHelper::class.java, helper)
+        val resolved: NetworkHelper = Injekt.get()
+        assertNotNull(resolved.client)
+
+        val limitedClient = OkHttpClient.Builder().rateLimit(5).build()
+        assertTrue(limitedClient.interceptors.isNotEmpty())
+
+        val req = GET("https://example.org/comics/1")
+        assertEquals("GET", req.method)
+        assertEquals("https://example.org/comics/1", req.url.toString())
+
+        val manga = SManga.create().apply {
+            setUrlWithoutDomain("https://example.org/series/watchmen?ref=1#top")
+            genre = "Superhero, Mystery"
+        }
+        assertEquals("/series/watchmen?ref=1#top", manga.url)
+        assertEquals(listOf("Superhero", "Mystery"), manga.getGenres())
+
+        val chapter = SChapter.create().apply {
+            setUrlWithoutDomain("https://example.org/series/watchmen/ch-1")
+        }
+        assertEquals("/series/watchmen/ch-1", chapter.url)
+
+        val page = Page(0, "https://example.org/p/0", "https://cdn.example.org/0.jpg", null)
+        assertEquals("https://cdn.example.org/0.jpg", page.imageUrl)
     }
 }

@@ -21,6 +21,7 @@ android {
 
     kotlinOptions {
         jvmTarget = "21"
+        freeCompilerArgs += listOf("-Xjvm-default=all")
     }
 }
 
@@ -34,6 +35,7 @@ dependencies {
     api(libs.okhttp)
     api(libs.jsoup)
     api(libs.rxjava1)
+    api(libs.androidx.preference.ktx)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.datastore.preferences)

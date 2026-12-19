@@ -104,6 +104,10 @@ class UserPreferencesRepository @Inject constructor(
         dataStore.edit { it[Keys.PAGE_CURL_ENABLED] = enabled }
     }
 
+    suspend fun setAutoDetectSpreads(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_DETECT_SPREADS] = enabled }
+    }
+
     suspend fun setKeepScreenOn(enabled: Boolean) {
         dataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
     }

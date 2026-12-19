@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import uy.kohesive.injekt.Injekt
@@ -78,6 +79,14 @@ class MihonSourceDriver @Inject constructor(
 
     init {
         Injekt.register(NetworkHelper::class.java, NetworkHelper(okHttpClient))
+        Injekt.register(
+            Json::class.java,
+            Json {
+                ignoreUnknownKeys = true
+                explicitNulls = false
+                isLenient = true
+            },
+        )
         (context.applicationContext as? Application)?.let {
             Injekt.register(Application::class.java, it)
         }
@@ -218,14 +227,25 @@ class MihonSourceDriver @Inject constructor(
                         .map { MihonComicSourceAdapter(it, okHttpClient) }
                     else -> emptyList()
                 }
+            }.onFailure { err ->
+                _lastRepoError.value = "Extension ${pkgInfo.packageName} failed to load: ${err.javaClass.simpleName}: ${err.message}"
             }.getOrDefault(emptyList())
         }
     }
 
     private fun PackageInfo.primarySignatureSha256(): String? {
-        val signers = signingInfo?.apkContentsSigners ?: return null
-        val certBytes = signers.firstOrNull()?.toByteArray() ?: return null
-        return MessageDigest.getInstance("SHA-256").digest(certBytes).joinToString("") { "%02x".format(it) }
+        val info = signingInfo ?: return null
+        val signers = if (info.hasMultipleSigners()) info.apkContentsSigners else info.signingCertificateHistory
+        val certs = signers?.map { it.toByteArray() }?.takeIf { it.isNotEmpty() } ?: return null
+        val digest = MessageDigest.getInstance("SHA-256")
+        certs.map { bytes ->
+            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        }.sorted().forEach { hex -> digest.update(hex.toByteArray(Charsets.UTF_8)) }
+        return if (certs.size == 1) {
+            MessageDigest.getInstance("SHA-256").digest(certs.first()).joinToString("") { "%02x".format(it) }
+        } else {
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }
     }
 
     companion object {

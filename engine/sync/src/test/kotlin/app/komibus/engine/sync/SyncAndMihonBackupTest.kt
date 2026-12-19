@@ -189,6 +189,31 @@ class SyncAndMihonBackupTest {
         assertEquals(listOf("t3", "j3"), pruned.map { it.id })
     }
 
+    @Test
+    fun `tachibk importer safely rejects malformed protobuf length overflow without OOM`() {
+        // Field 1 (wire type 2 = length-delimited) with huge declared length 0x7FFFFFFF
+        val malicious = byteArrayOf(
+            0x0A,
+            0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x07,
+            0x01, 0x02, 0x03,
+        )
+        val result = runCatching { MihonBackupImporter.parseTachibk(ByteArrayInputStream(malicious)) }
+        // Must either fail cleanly with IllegalArgumentException/IOException or return empty without OOM/NegativeArraySizeException
+        if (result.isFailure) {
+            val err = result.exceptionOrNull()!!
+            assertFalse("Unexpected OOM/NegativeArraySize: $err", err is OutOfMemoryError || err is NegativeArraySizeException)
+        } else {
+            assertTrue(result.getOrThrow().works.isEmpty())
+        }
+    }
+
+    @Test
+    fun `tachibk importer safely rejects overlong varint exceeding 10 bytes`() {
+        val badVarint = ByteArray(15) { 0x80.toByte() }
+        val result = runCatching { MihonBackupImporter.parseTachibk(ByteArrayInputStream(badVarint)) }
+        assertTrue("Expected malformed >10-byte varint to fail cleanly", result.isFailure)
+    }
+
     private class ProtoBuilder {
         private val out = ByteArrayOutputStream()
         fun writeVarint(field: Int, value: Long) {

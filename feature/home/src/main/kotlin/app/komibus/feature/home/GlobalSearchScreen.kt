@@ -69,6 +69,7 @@ data class SourceSearchGroup(
 
 data class GlobalSearchUiState(
     val query: String = "",
+    val hasSearched: Boolean = false,
     val isSearching: Boolean = false,
     val libraryMatches: List<Work> = emptyList(),
     val guideMatches: List<ReadingGuide> = emptyList(),
@@ -88,7 +89,7 @@ class GlobalSearchViewModel @Inject constructor(
     private var searchJob: Job? = null
 
     fun onQueryChanged(query: String) {
-        _uiState.update { it.copy(query = query) }
+        _uiState.update { it.copy(query = query, hasSearched = false) }
         if (query.isBlank()) {
             searchJob?.cancel()
             _uiState.value = GlobalSearchUiState()
@@ -100,7 +101,7 @@ class GlobalSearchViewModel @Inject constructor(
         if (needle.isEmpty()) return
         searchJob?.cancel()
         searchJob = viewModelScope.launch {
-            _uiState.update { it.copy(isSearching = true) }
+            _uiState.update { it.copy(isSearching = true, hasSearched = true) }
             val lower = needle.lowercase()
 
             val localWorks = workDao.observeLibrary().first()
@@ -200,8 +201,8 @@ fun GlobalSearchScreen(
             if (!hasResults && !state.isSearching) {
                 KomibusEmptyStateCard(
                     icon = Icons.Rounded.Search,
-                    title = if (state.query.isBlank()) "Search across your entire archive" else "No matches found",
-                    description = if (state.query.isBlank()) {
+                    title = if (!state.hasSearched) "Search across your entire archive" else "No matches found",
+                    description = if (!state.hasSearched) {
                         "Find comics, manga, webtoons, creators, characters, or Reading Guides across your Library and all enabled sources at once."
                     } else {
                         "Try another series title, creator, or enable more sources."

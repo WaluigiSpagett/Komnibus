@@ -2,6 +2,8 @@ package app.komibus.engine.reader
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Rect
 import android.util.LruCache
 import app.komibus.source.api.ComicSource
 import app.komibus.source.api.PageSource
@@ -138,6 +140,20 @@ class PageBitmapPipeline(
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
+
+        // Stream tall webtoon strips through BitmapRegionDecoder so giant vertical PNG/JPEGs never OOM
+        val estimatedHeight = rawH / sampleSize
+        if (sliceForWebtoon && estimatedHeight > webtoonSliceHeightPx) {
+            val regionSlices = runCatching {
+                decodeTallRegions(bytes, rawW, rawH, sampleSize, webtoonSliceHeightPx)
+            }.getOrNull()
+            if (!regionSlices.isNullOrEmpty()) {
+                val totalH = regionSlices.sumOf { it.height }
+                val dims = PageDimensions(width = regionSlices.first().width, height = totalH)
+                return DecodedPage(pageIndex = pageIndex, slices = regionSlices, dimensions = dims)
+            }
+        }
+
         val rawDecoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
         val full = if (cropBorders && !sliceForWebtoon) {
             PageMarginCropper.cropBitmap(rawDecoded).also { cropped ->
@@ -158,6 +174,34 @@ class PageBitmapPipeline(
         return DecodedPage(pageIndex = pageIndex, slices = slices, dimensions = dims)
     }
 
+    private fun decodeTallRegions(
+        bytes: ByteArray,
+        rawW: Int,
+        rawH: Int,
+        sampleSize: Int,
+        sliceHeightPx: Int,
+    ): List<Bitmap> {
+        val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        return try {
+            val stepRaw = (sliceHeightPx * sampleSize).coerceAtLeast(512)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val slices = mutableListOf<Bitmap>()
+            var y = 0
+            while (y < rawH) {
+                val bottom = minOf(y + stepRaw, rawH)
+                val slice = decoder.decodeRegion(Rect(0, y, rawW, bottom), opts)
+                if (slice != null) slices += slice
+                y = bottom
+            }
+            slices
+        } finally {
+            decoder.recycle()
+        }
+    }
+
     private fun computeSampleSize(
         width: Int,
         height: Int,
@@ -167,7 +211,7 @@ class PageBitmapPipeline(
         var sample = 1
         // For tall Webtoon strips, only downsample width; height gets sliced cleanly.
         val constrainDimension = if (sliceForWebtoon && height > width * 2) width else maxOf(width, height)
-        while (constrainDimension / (sample * 2) >= maxEdge) {
+        while (constrainDimension / sample > maxEdge) {
             sample *= 2
         }
         return sample

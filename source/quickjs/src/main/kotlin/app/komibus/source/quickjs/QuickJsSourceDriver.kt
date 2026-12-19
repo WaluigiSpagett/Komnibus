@@ -48,7 +48,10 @@ class QuickJsSourceDriver @Inject constructor(
     override val availableExtensions: StateFlow<List<ExtensionPackage>> = _availableExtensions.asStateFlow()
 
     init {
-        appScope.launch { reloadInstalledPlugins() }
+        appScope.launch {
+            reloadInstalledPlugins()
+            refreshRepos()
+        }
     }
 
     suspend fun reloadInstalledPlugins() = withContext(Dispatchers.IO) {
@@ -108,37 +111,51 @@ class QuickJsSourceDriver @Inject constructor(
     override suspend fun installExtension(pkg: ExtensionPackage): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val req = Request.Builder().url(pkg.downloadUrl).build()
-            val script = okHttpClient.newCall(req).execute().use { resp ->
+            val rawBytes = okHttpClient.newCall(req).execute().use { resp ->
                 check(resp.isSuccessful) { "Download failed: HTTP ${resp.code}" }
-                resp.body?.string().orEmpty()
+                resp.body?.bytes() ?: ByteArray(0)
             }
-            require(script.isNotBlank()) { "Empty plugin script." }
+            require(rawBytes.isNotEmpty() && rawBytes.size <= 2 * 1024 * 1024) { "Invalid or oversized plugin script." }
 
-            // Optional SHA-256 integrity verification when provided by repo manifest
+            // Optional SHA-256 integrity verification on raw downloaded bytes
             pkg.signatureHash?.takeIf { it.isNotBlank() }?.let { expected ->
                 val actual = MessageDigest.getInstance("SHA-256")
-                    .digest(script.toByteArray())
+                    .digest(rawBytes)
                     .joinToString("") { "%02x".format(it) }
                 require(actual.equals(expected, ignoreCase = true)) {
                     "SHA-256 checksum mismatch for plugin '${pkg.id}'"
                 }
             }
 
+            val script = rawBytes.toString(Charsets.UTF_8)
             // Validate manifest inside sandbox before saving to disk
             val manifest = QuickJsComicSource.inspectManifest(script)
-            val safeFileName = manifest.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".js"
-            File(pluginsDir, safeFileName).writeText(script)
+            require(manifest.id == pkg.id) {
+                "Plugin manifest id '${manifest.id}' does not match package id '${pkg.id}'"
+            }
+            val safeFileName = manifest.id.sanitizeFileId() + ".js"
+            val tmp = File(pluginsDir, "$safeFileName.tmp")
+            val target = File(pluginsDir, safeFileName)
+            tmp.writeBytes(rawBytes)
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
             reloadInstalledPlugins()
         }
     }
 
     override suspend fun uninstallExtension(extensionId: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val safeFileName = extensionId.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".js"
+            val bareId = extensionId.removePrefix("$DRIVER_ID:")
+            val safeFileName = bareId.sanitizeFileId() + ".js"
             File(pluginsDir, safeFileName).delete()
             reloadInstalledPlugins()
         }
     }
+
+    private fun String.sanitizeFileId(): String = replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "plugin" }
 
     companion object {
         const val DRIVER_ID = "quickjs"

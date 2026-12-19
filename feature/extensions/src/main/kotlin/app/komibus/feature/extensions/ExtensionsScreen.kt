@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -50,6 +51,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.core.content.FileProvider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -58,6 +61,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,14 +81,12 @@ import app.komibus.core.model.RepoKind
 import app.komibus.core.model.SubscribedRepo
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
-import app.komibus.engine.sync.GoogleDriveBackupFile
 import app.komibus.engine.sync.GoogleDriveConfig
 import app.komibus.engine.sync.KomibusSyncManager
 import app.komibus.engine.sync.WebDavConfig
 import app.komibus.source.api.ComicSource
 import app.komibus.source.api.ExtensionPackage
 import app.komibus.source.api.SourceRegistry
-import app.komibus.source.api.WorkStub
 import app.komibus.source.local.LocalSourceDriver
 import app.komibus.source.mihon.MihonSourceDriver
 import app.komibus.source.mihon.UntrustedMihonApk
@@ -111,13 +113,6 @@ data class ExtensionsUiState(
     val isRefreshing: Boolean = false,
 )
 
-data class BrowseCatalogState(
-    val source: ComicSource? = null,
-    val isLoading: Boolean = false,
-    val items: List<WorkStub> = emptyList(),
-    val error: String? = null,
-)
-
 @HiltViewModel
 class ExtensionsViewModel @Inject constructor(
     private val repoDao: SubscribedRepoDao,
@@ -132,10 +127,10 @@ class ExtensionsViewModel @Inject constructor(
     private val isRefreshing = MutableStateFlow(false)
     private val _syncMessage = MutableStateFlow<String?>(null)
     val syncMessage: StateFlow<String?> = _syncMessage.asStateFlow()
+    private val _snackbarMessage = MutableStateFlow<String?>(null)
+    val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
     private val _isSyncBusy = MutableStateFlow(false)
     val isSyncBusy: StateFlow<Boolean> = _isSyncBusy.asStateFlow()
-    private val _driveBackups = MutableStateFlow<List<GoogleDriveBackupFile>>(emptyList())
-    val driveBackups: StateFlow<List<GoogleDriveBackupFile>> = _driveBackups.asStateFlow()
     val webDavConfig: StateFlow<WebDavConfig> = syncManager.webDavConfig
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), WebDavConfig())
     val googleDriveConfig: StateFlow<GoogleDriveConfig> = syncManager.googleDriveConfig
@@ -159,8 +154,9 @@ class ExtensionsViewModel @Inject constructor(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ExtensionsUiState())
 
-    private val _browseState = MutableStateFlow(BrowseCatalogState())
-    val browseState: StateFlow<BrowseCatalogState> = _browseState.asStateFlow()
+    fun clearSnackbar() {
+        _snackbarMessage.value = null
+    }
 
     fun refreshAll() {
         viewModelScope.launch {
@@ -168,6 +164,8 @@ class ExtensionsViewModel @Inject constructor(
             runCatching {
                 mihonSourceDriver.scanInstalledApks()
                 sourceRegistry.refreshAllRepos()
+            }.onFailure { err ->
+                _snackbarMessage.value = "Refresh failed: ${err.message}"
             }
             isRefreshing.value = false
         }
@@ -182,6 +180,7 @@ class ExtensionsViewModel @Inject constructor(
     fun trustMihonApk(apk: UntrustedMihonApk) {
         viewModelScope.launch {
             mihonSourceDriver.trustApk(apk.packageName, apk.signatureSha256)
+            _snackbarMessage.value = "Trusted ${apk.label}"
         }
     }
 
@@ -191,25 +190,55 @@ class ExtensionsViewModel @Inject constructor(
             for (apk in pending) {
                 mihonSourceDriver.trustApk(apk.packageName, apk.signatureSha256)
             }
+            if (pending.isNotEmpty()) {
+                _snackbarMessage.value = "Trusted ${pending.size} Mihon extension(s)"
+            }
         }
     }
 
     fun installQuickJsPlugin(pkg: ExtensionPackage) {
         viewModelScope.launch {
             quickJsSourceDriver.installExtension(pkg)
+                .onSuccess { _snackbarMessage.value = "Installed ${pkg.name}" }
+                .onFailure { _snackbarMessage.value = "Install failed: ${it.message}" }
         }
     }
 
     fun installMihonApk(pkg: ExtensionPackage) {
         viewModelScope.launch {
+            _snackbarMessage.value = "Downloading ${pkg.name}..."
             mihonSourceDriver.installExtension(pkg)
-                .onFailure { _syncMessage.value = "Mihon APK install failed: ${it.message}" }
+                .onFailure { _snackbarMessage.value = "Mihon APK install failed: ${it.message}" }
+        }
+    }
+
+    fun canRemoveSource(source: ComicSource): Boolean = when (source.driverId) {
+        LocalSourceDriver.DRIVER_ID -> source.id != "local:default"
+        SelfHostedSourceDriver.DRIVER_ID, QuickJsSourceDriver.DRIVER_ID -> true
+        else -> false
+    }
+
+    fun removeSource(source: ComicSource) {
+        viewModelScope.launch {
+            runCatching {
+                when (source.driverId) {
+                    LocalSourceDriver.DRIVER_ID -> localSourceDriver.removeFolder(source.id.removePrefix("local:"))
+                    SelfHostedSourceDriver.DRIVER_ID -> selfHostedSourceDriver.removeServer(source.id.substringAfterLast(":"))
+                    QuickJsSourceDriver.DRIVER_ID -> quickJsSourceDriver.uninstallExtension(source.id).getOrThrow()
+                }
+            }.onSuccess {
+                _snackbarMessage.value = "Removed ${source.name}"
+            }.onFailure { err ->
+                _snackbarMessage.value = "Unable to remove ${source.name}: ${err.message}"
+            }
         }
     }
 
     fun addLocalFolder(uri: Uri) {
         viewModelScope.launch {
-            localSourceDriver.addSafFolder(uri, label = null)
+            runCatching { localSourceDriver.addSafFolder(uri, label = null) }
+                .onSuccess { _snackbarMessage.value = "Added local comic folder" }
+                .onFailure { _snackbarMessage.value = "Failed to add folder: ${it.message}" }
         }
     }
 
@@ -220,35 +249,23 @@ class ExtensionsViewModel @Inject constructor(
         username: String,
         passwordOrApiKey: String,
     ) {
-        viewModelScope.launch {
-            selfHostedSourceDriver.addServer(name, kind, baseUrl, username, passwordOrApiKey)
+        val cleanUrl = baseUrl.trim()
+        if (!cleanUrl.startsWith("http://", ignoreCase = true) && !cleanUrl.startsWith("https://", ignoreCase = true)) {
+            _snackbarMessage.value = "Server URL must start with http:// or https://"
+            return
         }
-    }
-
-    fun browseSource(source: ComicSource) {
-        _browseState.value = BrowseCatalogState(source = source, isLoading = true)
         viewModelScope.launch {
-            runCatching { source.getPopular(page = 1).items }
-                .onSuccess { works ->
-                    _browseState.value = BrowseCatalogState(source = source, isLoading = false, items = works)
-                }
-                .onFailure { err ->
-                    _browseState.value = BrowseCatalogState(
-                        source = source,
-                        isLoading = false,
-                        error = err.message ?: "Failed to load catalog",
-                    )
-                }
+            selfHostedSourceDriver.addServer(name, kind, cleanUrl, username, passwordOrApiKey)
+            _snackbarMessage.value = "Connected ${name.trim().ifEmpty { cleanUrl }}"
         }
-    }
-
-    fun dismissBrowse() {
-        _browseState.value = BrowseCatalogState()
     }
 
     fun addRepo(kind: RepoKind, name: String, url: String) {
         val trimmedUrl = url.trim()
-        if (trimmedUrl.isEmpty()) return
+        if (!trimmedUrl.startsWith("http://", ignoreCase = true) && !trimmedUrl.startsWith("https://", ignoreCase = true)) {
+            _snackbarMessage.value = "Repository URL must start with http:// or https://"
+            return
+        }
         val displayName = name.trim().ifEmpty { trimmedUrl }
         viewModelScope.launch {
             repoDao.upsert(
@@ -260,6 +277,7 @@ class ExtensionsViewModel @Inject constructor(
                     enabled = true,
                 ).toEntity(),
             )
+            _snackbarMessage.value = "Added $displayName — syncing..."
             refreshAll()
         }
     }
@@ -267,22 +285,28 @@ class ExtensionsViewModel @Inject constructor(
     fun removeRepo(repoId: String) {
         viewModelScope.launch {
             repoDao.delete(repoId)
+            _snackbarMessage.value = "Removed repository"
+            refreshAll()
         }
     }
 
     fun exportSnapshot(uri: Uri) {
         viewModelScope.launch {
+            _isSyncBusy.value = true
             syncManager.exportSnapshotToUri(uri)
                 .onSuccess { _syncMessage.value = "Exported ${it.worksCount} works, ${it.entriesCount} entries, ${it.guidesCount} guides." }
                 .onFailure { _syncMessage.value = "Export failed: ${it.message}" }
+            _isSyncBusy.value = false
         }
     }
 
     fun importSnapshot(uri: Uri) {
         viewModelScope.launch {
+            _isSyncBusy.value = true
             syncManager.importSnapshotFromUri(uri)
                 .onSuccess { _syncMessage.value = "Merged snapshot (${it.worksCount} works, ${it.entriesCount} entries)." }
                 .onFailure { _syncMessage.value = "Import failed: ${it.message}" }
+            _isSyncBusy.value = false
         }
     }
 
@@ -307,25 +331,6 @@ class ExtensionsViewModel @Inject constructor(
                 .onSuccess { _syncMessage.value = "Exported .tachibk backup (${it.worksCount} series, ${it.entriesCount} chapters)." }
                 .onFailure { _syncMessage.value = ".tachibk export failed: ${it.message}" }
             _isSyncBusy.value = false
-        }
-    }
-
-    fun startGoogleDriveAuth(clientId: String, onOpenBrowser: (String) -> Unit) {
-        viewModelScope.launch {
-            runCatching { syncManager.beginGoogleDriveAuth(clientId) }
-                .onSuccess { req ->
-                    _syncMessage.value = "Complete sign-in in your browser to connect Google Drive..."
-                    onOpenBrowser(req.authorizeUrl)
-                }
-                .onFailure { _syncMessage.value = it.message ?: "Unable to start Google Drive OAuth" }
-        }
-    }
-
-    fun disconnectGoogleDrive() {
-        viewModelScope.launch {
-            syncManager.disconnectGoogleDrive()
-            _driveBackups.value = emptyList()
-            _syncMessage.value = "Disconnected Google Drive."
         }
     }
 
@@ -365,57 +370,23 @@ class ExtensionsViewModel @Inject constructor(
     fun runDailyBackupNow() {
         viewModelScope.launch {
             _isSyncBusy.value = true
-            _syncMessage.value = "Uploading backup..."
+            _syncMessage.value = "Running backup..."
             syncManager.runDailyBackupNow()
-                .onSuccess { res ->
-                    _syncMessage.value = res.summaryMessage()
-                    if (res.uploadedDriveFiles.isNotEmpty()) {
-                        refreshDriveBackupsInternal()
-                    }
-                }
+                .onSuccess { res -> _syncMessage.value = res.summaryMessage() }
                 .onFailure { _syncMessage.value = "Backup failed: ${it.message}" }
-            _isSyncBusy.value = false
-        }
-    }
-
-    fun refreshDriveBackups() {
-        viewModelScope.launch {
-            _isSyncBusy.value = true
-            refreshDriveBackupsInternal()
-            _isSyncBusy.value = false
-        }
-    }
-
-    private suspend fun refreshDriveBackupsInternal() {
-        syncManager.listGoogleDriveBackups()
-            .onSuccess { files ->
-                _driveBackups.value = files
-                if (files.isEmpty()) _syncMessage.value = "No backups found in Google Drive yet."
-            }
-            .onFailure { _syncMessage.value = "Unable to load Google Drive backups: ${it.message}" }
-    }
-
-    fun restoreDriveBackup(file: GoogleDriveBackupFile) {
-        viewModelScope.launch {
-            _isSyncBusy.value = true
-            _syncMessage.value = "Restoring ${file.name} from Google Drive..."
-            syncManager.restoreFromGoogleDrive(file)
-                .onSuccess {
-                    _syncMessage.value = "Restored ${file.name}: ${it.worksCount} series, ${it.entriesCount} chapters."
-                    refreshAll()
-                }
-                .onFailure { _syncMessage.value = "Restore failed: ${it.message}" }
             _isSyncBusy.value = false
         }
     }
 
     fun saveAndSyncWebDav(endpoint: String, username: String, password: String) {
         viewModelScope.launch {
+            _isSyncBusy.value = true
             syncManager.saveWebDavConfig(WebDavConfig(endpoint.trim(), username.trim(), password))
             _syncMessage.value = "Syncing with WebDAV..."
             syncManager.syncWithWebDav()
                 .onSuccess { _syncMessage.value = "WebDAV sync complete (${it.worksCount} works, ${it.entriesCount} entries)." }
                 .onFailure { _syncMessage.value = "WebDAV sync failed: ${it.message}" }
+            _isSyncBusy.value = false
         }
     }
 }
@@ -429,19 +400,26 @@ fun ExtensionsScreen(
 ) {
     val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    val browseState by viewModel.browseState.collectAsStateWithLifecycle()
     val syncMessage by viewModel.syncMessage.collectAsStateWithLifecycle()
+    val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val isSyncBusy by viewModel.isSyncBusy.collectAsStateWithLifecycle()
-    val driveBackups by viewModel.driveBackups.collectAsStateWithLifecycle()
     val webDavConfig by viewModel.webDavConfig.collectAsStateWithLifecycle()
     val driveConfig by viewModel.googleDriveConfig.collectAsStateWithLifecycle()
     val mihonRepoError by viewModel.mihonRepoError.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(snackbarMessage) {
+        val msg = snackbarMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.clearSnackbar()
+    }
 
     var showAddRepoDialog by remember { mutableStateOf(false) }
     var showAddServerDialog by remember { mutableStateOf(false) }
     var showSyncSheet by remember { mutableStateOf(false) }
     var extensionSearchQuery by remember { mutableStateOf("") }
     var englishOnlyExtensions by remember { mutableStateOf(true) }
+    var hideNsfwExtensions by remember { mutableStateOf(true) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.rescanInstalledApks()
@@ -492,6 +470,7 @@ fun ExtensionsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text("Sources & Repos", fontWeight = FontWeight.Bold) },
@@ -564,7 +543,14 @@ fun ExtensionsScreen(
                     headlineContent = { Text(source.name, fontWeight = FontWeight.SemiBold) },
                     supportingContent = { Text("${source.driverId.uppercase()} • Tap to browse catalog") },
                     trailingContent = {
-                        Icon(Icons.Rounded.ChevronRight, contentDescription = "Browse")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (viewModel.canRemoveSource(source)) {
+                                IconButton(onClick = { viewModel.removeSource(source) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${source.name}")
+                                }
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Browse")
+                        }
                     },
                 )
             }
@@ -621,13 +607,14 @@ fun ExtensionsScreen(
 
             if (state.availableMihonApks.isNotEmpty()) {
                 val filteredMihon = state.availableMihonApks.filter { pkg ->
+                    val nsfwOk = !hideNsfwExtensions || !pkg.isNsfw
                     val langOk = !englishOnlyExtensions || pkg.languages.any {
                         it.equals("en", ignoreCase = true) || it.equals("all", ignoreCase = true)
                     }
                     val queryOk = extensionSearchQuery.isBlank() ||
                         pkg.name.contains(extensionSearchQuery, ignoreCase = true) ||
                         pkg.id.contains(extensionSearchQuery, ignoreCase = true)
-                    langOk && queryOk
+                    nsfwOk && langOk && queryOk
                 }
                 item {
                     SectionHeader(title = "Available Mihon Extensions (${filteredMihon.size})")
@@ -645,17 +632,28 @@ fun ExtensionsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = englishOnlyExtensions,
-                                onClick = { englishOnlyExtensions = true },
-                                label = { Text("English & All") },
-                            )
-                            FilterChip(
-                                selected = !englishOnlyExtensions,
-                                onClick = { englishOnlyExtensions = false },
-                                label = { Text("All Languages (${state.availableMihonApks.size})") },
-                            )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = englishOnlyExtensions,
+                                    onClick = { englishOnlyExtensions = true },
+                                    label = { Text("English & All") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = !englishOnlyExtensions,
+                                    onClick = { englishOnlyExtensions = false },
+                                    label = { Text("All Languages") },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = hideNsfwExtensions,
+                                    onClick = { hideNsfwExtensions = !hideNsfwExtensions },
+                                    label = { Text(if (hideNsfwExtensions) "Hide 18+" else "Showing 18+") },
+                                )
+                            }
                         }
                     }
                 }
@@ -669,6 +667,16 @@ fun ExtensionsScreen(
                             }
                         },
                     )
+                }
+                if (filteredMihon.size > 80) {
+                    item {
+                        Text(
+                            text = "Showing first 80 of ${filteredMihon.size} extensions — type in the search box above to find more.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+                    }
                 }
             }
 
@@ -695,57 +703,6 @@ fun ExtensionsScreen(
                         }
                     },
                 )
-            }
-        }
-    }
-
-    if (browseState.source != null) {
-        ModalBottomSheet(onDismissRequest = viewModel::dismissBrowse) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = browseState.source?.name.orEmpty(),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
-                when {
-                    browseState.isLoading -> {
-                        CircularProgressIndicator(modifier = Modifier.padding(24.dp))
-                    }
-                    browseState.error != null -> {
-                        Text(
-                            text = browseState.error.orEmpty(),
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(bottom = 24.dp),
-                        )
-                    }
-                    browseState.items.isEmpty() -> {
-                        Text(
-                            text = "No comics found in this source yet. Drop .cbz or .pdf files into the folder or verify server credentials.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 24.dp),
-                        )
-                    }
-                    else -> {
-                        LazyColumn(contentPadding = PaddingValues(bottom = 32.dp)) {
-                            items(browseState.items, key = { it.sourceKey }) { stub ->
-                                ListItem(
-                                    modifier = Modifier.clickable {
-                                        viewModel.dismissBrowse()
-                                        onOpenWorkDetail(stub.sourceId, stub.sourceKey)
-                                    },
-                                    headlineContent = { Text(stub.title) },
-                                    trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -931,8 +888,8 @@ fun ExtensionsScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    listOf(3, 7, 14, 30).forEach { days ->
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    items(listOf(3, 7, 14, 30)) { days ->
                         FilterChip(
                             selected = driveConfig.retentionCount == days,
                             onClick = { viewModel.updateDailyBackup(retentionCount = days) },

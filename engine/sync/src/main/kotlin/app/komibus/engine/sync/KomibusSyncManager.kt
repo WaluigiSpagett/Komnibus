@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.documentfile.provider.DocumentFile
+import app.komibus.core.database.KomibusTransactionRunner
 import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.PullListDao
 import app.komibus.core.database.dao.ReadingGuideDao
@@ -80,6 +81,7 @@ data class DailyBackupResult(
 @Singleton
 class KomibusSyncManager @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val transactionRunner: KomibusTransactionRunner,
     private val workDao: WorkDao,
     private val entryDao: EntryDao,
     private val readingGuideDao: ReadingGuideDao,
@@ -272,9 +274,20 @@ class KomibusSyncManager @Inject constructor(
 
     suspend fun importSnapshotFromUri(uri: Uri): Result<SyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
-                ?: error("Unable to read snapshot file")
-            val remote = json.decodeFromString<KomibusSyncSnapshot>(raw)
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val r = input.read(buf)
+                    if (r < 0) break
+                    total += r
+                    check(total <= 50 * 1024 * 1024) { "Snapshot file exceeds 50 MB safety limit" }
+                    out.write(buf, 0, r)
+                }
+                out.toByteArray()
+            } ?: error("Unable to read snapshot file")
+            val remote = json.decodeFromString<KomibusSyncSnapshot>(rawBytes.toString(Charsets.UTF_8))
             val merged = SyncMergeEngine.merge(exportLocalSnapshot(), remote)
             persistSnapshot(merged)
             SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
@@ -514,30 +527,32 @@ class KomibusSyncManager @Inject constructor(
     }
 
     private suspend fun persistSnapshot(snapshot: KomibusSyncSnapshot) {
-        if (snapshot.works.isNotEmpty()) {
-            workDao.upsertAll(snapshot.works.map { it.toEntity() })
+        transactionRunner.runInTransaction {
+            if (snapshot.works.isNotEmpty()) {
+                workDao.upsertAll(snapshot.works.map { it.toEntity() })
+            }
+            if (snapshot.entries.isNotEmpty()) {
+                entryDao.upsertAll(snapshot.entries.map { it.toEntity() })
+            }
+            snapshot.guides.forEach { readingGuideDao.upsertGuide(it.toEntity()) }
+            if (snapshot.guideItems.isNotEmpty()) {
+                readingGuideDao.upsertItems(
+                    snapshot.guideItems.map { item ->
+                        ReadingGuideItemEntity(
+                            id = item.id,
+                            guideId = item.guideId,
+                            orderIndex = item.orderIndex,
+                            tier = item.tier,
+                            canonical = item.canonical,
+                            note = item.note,
+                            boundEntryId = item.boundEntryId,
+                            isCompleted = item.isCompleted,
+                        )
+                    },
+                )
+            }
+            snapshot.pullRules.forEach { pullListDao.upsertRule(it.toEntity()) }
+            snapshot.repos.forEach { repoDao.upsert(it.toEntity()) }
         }
-        if (snapshot.entries.isNotEmpty()) {
-            entryDao.upsertAll(snapshot.entries.map { it.toEntity() })
-        }
-        snapshot.guides.forEach { readingGuideDao.upsertGuide(it.toEntity()) }
-        if (snapshot.guideItems.isNotEmpty()) {
-            readingGuideDao.upsertItems(
-                snapshot.guideItems.map { item ->
-                    ReadingGuideItemEntity(
-                        id = item.id,
-                        guideId = item.guideId,
-                        orderIndex = item.orderIndex,
-                        tier = item.tier,
-                        canonical = item.canonical,
-                        note = item.note,
-                        boundEntryId = item.boundEntryId,
-                        isCompleted = item.isCompleted,
-                    )
-                },
-            )
-        }
-        snapshot.pullRules.forEach { pullListDao.upsertRule(it.toEntity()) }
-        snapshot.repos.forEach { repoDao.upsert(it.toEntity()) }
     }
 }

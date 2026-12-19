@@ -34,7 +34,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        handleOAuthIntent(intent)
+        if (savedInstanceState == null) {
+            handleOAuthIntent(intent)
+        }
         enableEdgeToEdge()
         setContent {
             val prefs by preferencesRepository.preferences.collectAsStateWithLifecycle(
@@ -72,6 +74,7 @@ class MainActivity : ComponentActivity() {
     private fun handleOAuthIntent(intent: Intent?) {
         val data = intent?.data ?: return
         if (data.scheme == "app.komibus" && data.path == "/oauth2redirect") {
+            intent.data = null
             lifecycleScope.launch {
                 syncManager.completeGoogleDriveAuth(data)
                     .onSuccess { cfg ->

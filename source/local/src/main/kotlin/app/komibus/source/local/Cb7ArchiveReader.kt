@@ -38,7 +38,7 @@ object Cb7ArchiveReader {
             var entry = sevenZ.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && entry.name.replace('\\', '/').substringAfterLast('/').equals("ComicInfo.xml", ignoreCase = true)) {
-                    val bytes = readCurrentEntryBytes(sevenZ, entry.size.toInt().coerceAtLeast(0))
+                    val bytes = readCurrentEntryBytes(sevenZ, entry.size, MAX_XML_BYTES)
                     return ComicInfoParser.parse(ByteArrayInputStream(bytes))
                 }
                 entry = sevenZ.nextEntry
@@ -52,7 +52,7 @@ object Cb7ArchiveReader {
             var entry = sevenZ.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && entry.name.replace('\\', '/') == entryName) {
-                    val bytes = readCurrentEntryBytes(sevenZ, entry.size.toInt().coerceAtLeast(0))
+                    val bytes = readCurrentEntryBytes(sevenZ, entry.size, MAX_PAGE_BYTES)
                     return ImageStream(
                         stream = ByteArrayInputStream(bytes),
                         mimeType = LocalFileRules.mimeTypeForFileName(entryName),
@@ -65,12 +65,24 @@ object Cb7ArchiveReader {
         }
     }
 
-    private fun readCurrentEntryBytes(sevenZ: SevenZFile, expectedSize: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream(expectedSize.coerceAtLeast(4096))
-        val buffer = ByteArray(8192)
+    private const val MAX_PAGE_BYTES = 50 * 1024 * 1024
+    private const val MAX_XML_BYTES = 2 * 1024 * 1024
+
+    private fun readCurrentEntryBytes(sevenZ: SevenZFile, expectedSize: Long, maxBytes: Int): ByteArray {
+        if (expectedSize > maxBytes.toLong()) {
+            throw java.io.IOException("CB7 entry exceeds safety limit of ${maxBytes / (1024 * 1024)} MB")
+        }
+        val initialCap = expectedSize.coerceIn(4096L, 1024L * 1024L).toInt()
+        val out = java.io.ByteArrayOutputStream(initialCap)
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
         while (true) {
             val read = sevenZ.read(buffer)
             if (read <= 0) break
+            total += read
+            if (total > maxBytes) {
+                throw java.io.IOException("CB7 entry exceeds safety limit of ${maxBytes / (1024 * 1024)} MB")
+            }
             out.write(buffer, 0, read)
         }
         return out.toByteArray()

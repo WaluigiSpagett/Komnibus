@@ -94,6 +94,7 @@ data class ExtensionPackage(
     val iconUrl: String? = null,
     val signatureHash: String? = null,
     val isTrusted: Boolean = false,
+    val isNsfw: Boolean = false,
 )
 
 /**
