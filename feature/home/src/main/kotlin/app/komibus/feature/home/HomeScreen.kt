@@ -18,6 +18,7 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -172,6 +173,7 @@ fun HomeScreen(
     onOpenExtensions: () -> Unit,
     onOpenGuides: () -> Unit,
     onOpenPullList: () -> Unit = {},
+    onOpenGlobalSearch: () -> Unit = {},
     onOpenGuideDetail: (guideId: String) -> Unit = {},
     onOpenWorkDetail: (sourceId: String, workKey: String) -> Unit = { _, _ -> },
     onResumeEntry: (sourceId: String, workId: String, entryId: String, entryKey: String, title: String) -> Unit = { _, _, _, _, _ -> },
@@ -186,6 +188,9 @@ fun HomeScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { KomibusBrandWordmark() },
                 actions = {
+                    IconButton(onClick = onOpenGlobalSearch) {
+                        Icon(Icons.Rounded.Search, contentDescription = "Global Search")
+                    }
                     IconButton(onClick = { showAppearanceSheet = true }) {
                         Icon(Icons.Rounded.Palette, contentDescription = "Appearance and Style")
                     }

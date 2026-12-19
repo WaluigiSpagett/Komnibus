@@ -41,6 +41,7 @@ object NetworkModule {
 
         return OkHttpClient.Builder()
             .cache(Cache(cacheDir, 64L * 1024L * 1024L))
+            .cookieJar(WebViewCookieJar())
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)

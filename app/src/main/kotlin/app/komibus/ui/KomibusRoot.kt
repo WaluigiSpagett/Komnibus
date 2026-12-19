@@ -20,8 +20,11 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import app.komibus.feature.extensions.ExtensionsScreen
+import app.komibus.feature.extensions.SourceBrowseScreen
+import app.komibus.feature.extensions.WebViewSessionScreen
 import app.komibus.feature.guides.GuideDetailScreen
 import app.komibus.feature.guides.GuidesScreen
+import app.komibus.feature.home.GlobalSearchScreen
 import app.komibus.feature.home.HomeScreen
 import app.komibus.feature.library.LibraryScreen
 import app.komibus.feature.pulllist.PullListScreen
@@ -34,6 +37,18 @@ import kotlinx.serialization.Serializable
 @Serializable data object PullListRoute
 @Serializable data object GuidesRoute
 @Serializable data object ExtensionsRoute
+@Serializable data object GlobalSearchRoute
+
+@Serializable
+data class SourceBrowseRoute(
+    val sourceId: String,
+)
+
+@Serializable
+data class WebViewSessionRoute(
+    val url: String,
+    val title: String,
+)
 
 @Serializable
 data class GuideDetailRoute(
@@ -75,7 +90,10 @@ fun KomibusRoot() {
 
     val isFullScreenRoute = currentDestination?.hasRoute<ReaderRoute>() == true ||
         currentDestination?.hasRoute<WorkDetailRoute>() == true ||
-        currentDestination?.hasRoute<GuideDetailRoute>() == true
+        currentDestination?.hasRoute<GuideDetailRoute>() == true ||
+        currentDestination?.hasRoute<SourceBrowseRoute>() == true ||
+        currentDestination?.hasRoute<WebViewSessionRoute>() == true ||
+        currentDestination?.hasRoute<GlobalSearchRoute>() == true
 
     fun navigateTopLevel(route: Any) {
         navController.navigate(route) {
@@ -97,6 +115,7 @@ fun KomibusRoot() {
                     onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
                     onOpenGuides = { navigateTopLevel(GuidesRoute) },
                     onOpenPullList = { navigateTopLevel(PullListRoute) },
+                    onOpenGlobalSearch = { navController.navigate(GlobalSearchRoute) },
                     onOpenGuideDetail = { guideId ->
                         navController.navigate(GuideDetailRoute(guideId))
                     },
@@ -105,6 +124,17 @@ fun KomibusRoot() {
                     },
                     onResumeEntry = { sourceId, workId, entryId, entryKey, title ->
                         navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                    },
+                )
+            }
+            composable<GlobalSearchRoute> {
+                GlobalSearchScreen(
+                    onBack = { navController.popBackStack() },
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                    onOpenGuideDetail = { guideId ->
+                        navController.navigate(GuideDetailRoute(guideId))
                     },
                 )
             }
@@ -150,6 +180,30 @@ fun KomibusRoot() {
                     onOpenWorkDetail = { sourceId, workKey ->
                         navController.navigate(WorkDetailRoute(sourceId, workKey))
                     },
+                    onOpenSourceBrowse = { sourceId ->
+                        navController.navigate(SourceBrowseRoute(sourceId))
+                    },
+                )
+            }
+            composable<SourceBrowseRoute> { entry ->
+                val args = entry.toRoute<SourceBrowseRoute>()
+                SourceBrowseScreen(
+                    sourceId = args.sourceId,
+                    onBack = { navController.popBackStack() },
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                    onOpenWebView = { url, title ->
+                        navController.navigate(WebViewSessionRoute(url, title))
+                    },
+                )
+            }
+            composable<WebViewSessionRoute> { entry ->
+                val args = entry.toRoute<WebViewSessionRoute>()
+                WebViewSessionScreen(
+                    url = args.url,
+                    title = args.title,
+                    onDone = { navController.popBackStack() },
                 )
             }
             composable<WorkDetailRoute> { entry ->

@@ -2,8 +2,11 @@ package app.komibus.source.mihon
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.core.content.FileProvider
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -29,6 +32,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import uy.kohesive.injekt.Injekt
+import java.io.File
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -136,11 +140,41 @@ class MihonSourceDriver @Inject constructor(
         _availableExtensions.value = allPackages.sortedBy { it.name.lowercase() }
     }
 
-    override suspend fun installExtension(pkg: ExtensionPackage): Result<Unit> =
-        Result.failure(UnsupportedOperationException("APK installation requires Android PackageInstaller user confirmation for ${pkg.downloadUrl}"))
+    override suspend fun installExtension(pkg: ExtensionPackage): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val apkDir = File(context.cacheDir, "mihon_apks").apply { mkdirs() }
+            val safeName = pkg.id.replace(Regex("[^a-zA-Z0-9._-]"), "_") + ".apk"
+            val apkFile = File(apkDir, safeName)
 
-    override suspend fun uninstallExtension(extensionId: String): Result<Unit> =
-        Result.failure(UnsupportedOperationException("APK uninstallation requires Android system intent for $extensionId"))
+            val req = Request.Builder().url(pkg.downloadUrl).build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                check(resp.isSuccessful) { "APK download failed: HTTP ${resp.code}" }
+                val bodyStream = resp.body?.byteStream() ?: error("Empty APK response body")
+                apkFile.outputStream().use { out -> bodyStream.copyTo(out) }
+            }
+
+            val contentUri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile,
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+        }
+    }
+
+    override suspend fun uninstallExtension(extensionId: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val uninstallIntent = Intent(Intent.ACTION_DELETE).apply {
+                data = Uri.parse("package:$extensionId")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(uninstallIntent)
+        }
+    }
 
     private fun loadTrustedApkSources(pkgInfo: PackageInfo, rawClasses: String): List<ComicSource> {
         val appInfo = pkgInfo.applicationInfo ?: return emptyList()

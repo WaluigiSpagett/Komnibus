@@ -94,6 +94,7 @@ data class ExtensionsUiState(
     val repos: List<SubscribedRepo> = emptyList(),
     val sources: List<ComicSource> = emptyList(),
     val untrustedMihonApks: List<UntrustedMihonApk> = emptyList(),
+    val availableMihonApks: List<ExtensionPackage> = emptyList(),
     val availableQuickJsPlugins: List<ExtensionPackage> = emptyList(),
     val isRefreshing: Boolean = false,
 )
@@ -125,14 +126,15 @@ class ExtensionsViewModel @Inject constructor(
     val uiState: StateFlow<ExtensionsUiState> = combine(
         repoDao.observeAll(),
         sourceRegistry.sources,
-        mihonSourceDriver.untrustedApks,
+        combine(mihonSourceDriver.untrustedApks, mihonSourceDriver.availableExtensions) { u, a -> u to a },
         quickJsSourceDriver.availableExtensions,
         isRefreshing,
-    ) { repos, sources, untrusted, availableJs, refreshing ->
+    ) { repos, sources, (untrusted, availableMihon), availableJs, refreshing ->
         ExtensionsUiState(
             repos = repos.map { it.toDomain() },
             sources = sources,
             untrustedMihonApks = untrusted,
+            availableMihonApks = availableMihon,
             availableQuickJsPlugins = availableJs,
             isRefreshing = refreshing,
         )
@@ -161,6 +163,13 @@ class ExtensionsViewModel @Inject constructor(
     fun installQuickJsPlugin(pkg: ExtensionPackage) {
         viewModelScope.launch {
             quickJsSourceDriver.installExtension(pkg)
+        }
+    }
+
+    fun installMihonApk(pkg: ExtensionPackage) {
+        viewModelScope.launch {
+            mihonSourceDriver.installExtension(pkg)
+                .onFailure { _syncMessage.value = "Mihon APK install failed: ${it.message}" }
         }
     }
 
@@ -266,6 +275,7 @@ class ExtensionsViewModel @Inject constructor(
 @Composable
 fun ExtensionsScreen(
     onOpenWorkDetail: (sourceId: String, workKey: String) -> Unit = { _, _ -> },
+    onOpenSourceBrowse: (sourceId: String) -> Unit = {},
     viewModel: ExtensionsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -363,7 +373,7 @@ fun ExtensionsScreen(
 
             items(state.sources, key = { it.id }) { source ->
                 ListItem(
-                    modifier = Modifier.clickable { viewModel.browseSource(source) },
+                    modifier = Modifier.clickable { onOpenSourceBrowse(source.id) },
                     leadingContent = {
                         Icon(
                             imageVector = when (source.driverId) {
@@ -411,6 +421,23 @@ fun ExtensionsScreen(
                         trailingContent = {
                             IconButton(onClick = { viewModel.installQuickJsPlugin(pkg) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = "Install QuickJS plugin")
+                            }
+                        },
+                    )
+                }
+            }
+
+            if (state.availableMihonApks.isNotEmpty()) {
+                item {
+                    SectionHeader(title = "Available Mihon APK Extensions (${state.availableMihonApks.size})")
+                }
+                items(state.availableMihonApks.take(40), key = { it.id }) { pkg ->
+                    ListItem(
+                        headlineContent = { Text(pkg.name, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text("v${pkg.versionName} • ${pkg.languages.joinToString(", ")}") },
+                        trailingContent = {
+                            IconButton(onClick = { viewModel.installMihonApk(pkg) }) {
+                                Icon(Icons.Rounded.Download, contentDescription = "Download and install Mihon APK")
                             }
                         },
                     )

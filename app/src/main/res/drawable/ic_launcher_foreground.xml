@@ -1,0 +1,18 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Heroic Crimson Comic Badge Frame -->
+    <path
+        android:fillColor="#E62429"
+        android:pathData="M28,24 L80,24 Q84,24 84,28 L84,80 Q84,84 80,84 L28,84 Q24,84 24,80 L24,28 Q24,24 28,24 Z" />
+    <!-- Bold Crisp White Geometric "K" Monogram -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M37,34 L48,34 L48,50 L62,34 L74,34 L58,53 L75,74 L62,74 L50,58 L48,60 L48,74 L37,74 Z" />
+    <!-- Gold Panel Accent Slash -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M24,77 L84,77 L84,82 Q84,84 80,84 L28,84 Q24,84 24,82 Z" />
+</vector>
