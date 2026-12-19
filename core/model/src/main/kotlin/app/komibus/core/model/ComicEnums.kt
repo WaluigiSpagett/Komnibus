@@ -90,12 +90,25 @@ enum class ThemeColorMode {
 }
 
 @Serializable
+enum class LightThemePalette {
+    MARVEL_NEWSSTAND,
+    METROPOLIS_DAYLIGHT,
+    THEMYSCIRA_GOLD,
+    CENTRAL_CITY_FLASH,
+    XMEN_97,
+    FANTASTIC_FOUR,
+}
+
+@Serializable
 enum class DarkThemePalette {
     GOTHAM_NOIR,
     SPIDER_SYMBIOTE,
     EMERALD_LANTERN,
     WAKANDA_VIBRANIUM,
     HELLS_KITCHEN,
+    MOONLIT_KNIGHT,
+    GAMMA_SMASH,
+    STARK_ARC_REACTOR,
 }
 
 @Serializable

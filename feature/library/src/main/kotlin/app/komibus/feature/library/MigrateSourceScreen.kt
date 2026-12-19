@@ -77,6 +77,8 @@ import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.Work
+import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
 import app.komibus.engine.resolver.BatchMigrationProgress
@@ -326,24 +328,30 @@ fun LibraryMigrationHubScreen(
             }
         },
     ) { innerPadding ->
-        if (state.groups.isEmpty()) {
-            KomibusEmptyStateCard(
-                icon = Icons.Rounded.SwapHoriz,
-                title = "No library comics to migrate",
-                description = "Add comics to your Library (or import a Tachiyomi/Mihon .tachibk backup) to transfer them between sources while keeping all read progress.",
-                ctaLabel = "Configure Sources",
-                onCtaClick = onOpenExtensions,
+        Box(modifier = Modifier.fillMaxSize()) {
+            HalftoneDotBackdrop(
                 modifier = Modifier
-                    .padding(innerPadding)
-                    .padding(top = 16.dp),
+                    .fillMaxWidth()
+                    .height(180.dp),
             )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-                contentPadding = PaddingValues(bottom = 96.dp),
-            ) {
+            if (state.groups.isEmpty()) {
+                KomibusEmptyStateCard(
+                    icon = Icons.Rounded.SwapHoriz,
+                    title = "No library comics to migrate",
+                    description = "Add comics to your Library (or import a Tachiyomi/Mihon .tachibk backup) to transfer them between sources while keeping all read progress.",
+                    ctaLabel = "Configure Sources",
+                    onCtaClick = onOpenExtensions,
+                    modifier = Modifier
+                        .padding(innerPadding)
+                        .padding(top = 16.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(bottom = 96.dp),
+                ) {
                 if (state.isBatchRunning && state.batchProgress != null) {
                     val prog = state.batchProgress!!
                     item {
@@ -592,6 +600,7 @@ fun LibraryMigrationHubScreen(
                     }
                 }
             }
+        }
         }
     }
 
@@ -862,47 +871,62 @@ fun MigrateSingleWorkScreen(
             )
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
-            state.sourceWork?.let { work ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Box(modifier = Modifier.fillMaxSize()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                state.sourceWork?.let { work ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
-                        WorkThumb(coverUrl = work.coverUrl, title = work.title)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "MIGRATING FROM",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            HalftoneDotBackdrop(
+                                modifier = Modifier.matchParentSize(),
+                                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                spacingDp = 10f,
+                                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                                maxDotRadiusDp = 1.6f,
                             )
-                            Text(
-                                text = work.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${state.currentSourceName} • ${state.readEntriesCount}/${state.totalEntriesCount} read",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                WorkThumb(coverUrl = work.coverUrl, title = work.title)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "MIGRATING FROM",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = work.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${state.currentSourceName} • ${state.readEntriesCount}/${state.totalEntriesCount} read",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
 
             Row(
                 modifier = Modifier
@@ -1055,6 +1079,7 @@ fun MigrateSingleWorkScreen(
                     }
                 }
             }
+        }
         }
     }
 

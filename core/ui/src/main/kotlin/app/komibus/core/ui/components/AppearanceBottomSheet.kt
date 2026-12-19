@@ -37,22 +37,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.DarkThemePalette
+import app.komibus.core.model.LightThemePalette
 import app.komibus.core.model.ThemeColorMode
-import app.komibus.core.ui.theme.DarkPaletteSpec
 import app.komibus.core.ui.theme.DarkPaletteSpecs
+import app.komibus.core.ui.theme.LightPaletteSpecs
 
 /**
- * Live UI Style, Color Mode & Character Dark Theme switcher.
+ * Live UI Style, Color Mode & 14 Hero-Themed Light/Dark Palette switcher.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppearanceBottomSheet(
     visualStyle: AppVisualStyle,
     themeColorMode: ThemeColorMode,
+    lightThemePalette: LightThemePalette,
     darkThemePalette: DarkThemePalette,
     useDynamicColor: Boolean,
     onSelectVisualStyle: (AppVisualStyle) -> Unit,
     onSelectColorMode: (ThemeColorMode) -> Unit,
+    onSelectLightPalette: (LightThemePalette) -> Unit,
     onSelectDarkPalette: (DarkThemePalette) -> Unit,
     onToggleDynamicColor: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -66,13 +69,13 @@ fun AppearanceBottomSheet(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Text(
-                text = "Appearance & Visual Style",
+                text = "Appearance & Hero Themes",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
 
             Text(
-                text = "Choose how Komibus looks — switches live across every screen.",
+                text = "Choose Comic Hero or Clean Material 3, plus 6 Hero Light and 8 Hero Dark palettes.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -83,7 +86,7 @@ fun AppearanceBottomSheet(
             ) {
                 StyleOptionCard(
                     title = "Comic Hero",
-                    description = "Marvel Red/Yellow/White Light & Character Dark palettes with halftone accents & ink frames",
+                    description = "Halftone dot textures, comic ink borders, masthead badges & hero palettes",
                     selected = visualStyle == AppVisualStyle.COMIC_HERO,
                     onClick = { onSelectVisualStyle(AppVisualStyle.COMIC_HERO) },
                     modifier = Modifier.weight(1f),
@@ -124,18 +127,42 @@ fun AppearanceBottomSheet(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Character Dark Themes",
+                    text = "Hero Light Themes (${LightPaletteSpecs.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                 )
+                LightPaletteSpecs.forEach { spec ->
+                    PaletteRow(
+                        displayName = spec.displayName,
+                        subtitle = spec.subtitle,
+                        previewBg = spec.previewBg,
+                        previewPrimary = spec.previewPrimary,
+                        previewSecondary = spec.previewSecondary,
+                        isDarkCard = false,
+                        selected = lightThemePalette == spec.palette && !useDynamicColor,
+                        onClick = {
+                            if (useDynamicColor) onToggleDynamicColor(false)
+                            if (themeColorMode == ThemeColorMode.DARK) onSelectColorMode(ThemeColorMode.LIGHT)
+                            onSelectLightPalette(spec.palette)
+                        },
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Pick a character-inspired dark palette (turns off Material You override automatically).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = "Hero Dark Themes (${DarkPaletteSpecs.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
                 )
                 DarkPaletteSpecs.forEach { spec ->
-                    DarkPaletteRow(
-                        spec = spec,
+                    PaletteRow(
+                        displayName = spec.displayName,
+                        subtitle = spec.subtitle,
+                        previewBg = spec.previewBg,
+                        previewPrimary = spec.previewPrimary,
+                        previewSecondary = spec.previewSecondary,
+                        isDarkCard = true,
                         selected = darkThemePalette == spec.palette && !useDynamicColor,
                         onClick = {
                             if (useDynamicColor) onToggleDynamicColor(false)
@@ -175,11 +202,17 @@ fun AppearanceBottomSheet(
 }
 
 @Composable
-private fun DarkPaletteRow(
-    spec: DarkPaletteSpec,
+private fun PaletteRow(
+    displayName: String,
+    subtitle: String,
+    previewBg: Color,
+    previewPrimary: Color,
+    previewSecondary: Color,
+    isDarkCard: Boolean,
     selected: Boolean,
     onClick: () -> Unit,
 ) {
+    val selectedTextColor = if (isDarkCard) Color.White else Color(0xFF101218)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -187,56 +220,67 @@ private fun DarkPaletteRow(
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(
             width = if (selected) 2.dp else 1.dp,
-            color = if (selected) spec.previewPrimary else MaterialTheme.colorScheme.outlineVariant,
+            color = if (selected) previewPrimary else MaterialTheme.colorScheme.outlineVariant,
         ),
         colors = CardDefaults.cardColors(
             containerColor = if (selected) {
-                spec.previewBg.copy(alpha = 0.85f)
+                previewBg
             } else {
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
             },
         ),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // 3-dot character swatch preview
-            Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
-                SwatchCircle(color = spec.previewBg, border = Color.White.copy(alpha = 0.4f))
-                SwatchCircle(color = spec.previewPrimary, border = Color.White.copy(alpha = 0.7f))
-                SwatchCircle(color = spec.previewSecondary, border = Color.Black.copy(alpha = 0.5f))
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = spec.displayName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = spec.subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (selected) {
-                Box(
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clip(CircleShape)
-                        .background(spec.previewPrimary),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = "Selected",
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp),
+        Box(modifier = Modifier.fillMaxWidth()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier.matchParentSize(),
+                dotColor = previewPrimary.copy(alpha = if (selected) 0.16f else 0.08f),
+                spacingDp = 11f,
+                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                    SwatchCircle(color = previewBg, border = if (isDarkCard) Color.White.copy(alpha = 0.45f) else Color.Black.copy(alpha = 0.35f))
+                    SwatchCircle(color = previewPrimary, border = Color.White.copy(alpha = 0.75f))
+                    SwatchCircle(color = previewSecondary, border = Color.Black.copy(alpha = 0.45f))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) selectedTextColor else MaterialTheme.colorScheme.onSurface,
                     )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (selected) selectedTextColor.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (selected) {
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .background(previewPrimary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Selected",
+                            tint = if (previewPrimary.red * 0.3f + previewPrimary.green * 0.59f + previewPrimary.blue * 0.11f > 0.7f) {
+                                Color.Black
+                            } else {
+                                Color.White
+                            },
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
                 }
             }
         }

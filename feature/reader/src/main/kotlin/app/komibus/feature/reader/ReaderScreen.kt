@@ -29,6 +29,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -659,6 +663,17 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    fun toggleSmartPanelMode() {
+        val current = _uiState.value.readingMode
+        val next = when (current) {
+            ReadingMode.SMART_PANEL_LTR -> ReadingMode.SINGLE_PAGE_LTR
+            ReadingMode.SMART_PANEL_RTL -> ReadingMode.SINGLE_PAGE_RTL
+            ReadingMode.SINGLE_PAGE_RTL, ReadingMode.TWO_PAGE_SPREAD_RTL -> ReadingMode.SMART_PANEL_RTL
+            else -> ReadingMode.SMART_PANEL_LTR
+        }
+        setReadingMode(next)
+    }
+
     fun toggleHorizontalDirection() {
         val current = _uiState.value.readingMode
         val flipped = when (current) {
@@ -944,6 +959,34 @@ fun ReaderScreen(
                     }
                 },
                 actions = {
+                    val isPanelMode = state.readingMode.isSmartPanel
+                    Surface(
+                        color = if (isPanelMode) ReaderHudAccent else Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, ReaderHudAccent.copy(alpha = 0.8f)),
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .clickable(onClick = viewModel::toggleSmartPanelMode),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Toggle Auto-Zoom Panels",
+                                tint = if (isPanelMode) Color(0xFF04121F) else ReaderHudAccent,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "PANELS",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                                color = if (isPanelMode) Color(0xFF04121F) else ReaderHudAccent,
+                            )
+                        }
+                    }
                     val dirLabel = when {
                         state.readingMode.isVertical -> "↓ STRIP"
                         state.readingMode.isRtl -> "← RTL"
@@ -1743,6 +1786,9 @@ private fun SmartPanelGuidedReader(
     }
     var panels by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableStateOf<List<PanelBox>>(emptyList()) }
     var panelIndex by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(0) }
+    var startAtLastPanel by remember { mutableStateOf(false) }
+    var showFullPageOverview by remember(currentPageIndex) { mutableStateOf(false) }
+    var showPanelMapOverlay by remember { mutableStateOf(false) }
 
     LaunchedEffect(currentPageIndex, isRtl, cropGeneration, retryToken) {
         loadState = PageDecodeState.Loading
@@ -1751,27 +1797,41 @@ private fun SmartPanelGuidedReader(
             loadState = PageDecodeState.Loaded(loaded)
             val detected = loadPanels(currentPageIndex, loaded, isRtl)
             panels = detected
-            panelIndex = 0
-            onPanelChanged(0, detected.size)
+            val initialIdx = if (startAtLastPanel && detected.isNotEmpty()) detected.lastIndex else 0
+            startAtLastPanel = false
+            panelIndex = initialIdx
+            onPanelChanged(initialIdx, detected.size)
         } else {
             loadState = PageDecodeState.Failed
         }
     }
 
     fun stepForward() {
+        if (showFullPageOverview || showPanelMapOverlay) {
+            showFullPageOverview = false
+            showPanelMapOverlay = false
+            return
+        }
         if (panelIndex + 1 < panels.size) {
             panelIndex += 1
             onPanelChanged(panelIndex, panels.size)
         } else if (currentPageIndex + 1 < pageCount) {
+            startAtLastPanel = false
             onPageSelected(currentPageIndex + 1)
         }
     }
 
     fun stepBackward() {
+        if (showFullPageOverview || showPanelMapOverlay) {
+            showFullPageOverview = false
+            showPanelMapOverlay = false
+            return
+        }
         if (panelIndex > 0) {
             panelIndex -= 1
             onPanelChanged(panelIndex, panels.size)
         } else if (currentPageIndex > 0) {
+            startAtLastPanel = true
             onPageSelected(currentPageIndex - 1)
         }
     }
@@ -1779,48 +1839,7 @@ private fun SmartPanelGuidedReader(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
-            .pointerInput(currentPageIndex, panelIndex, panels.size, isRtl) {
-                detectTapGestures(
-                    onTap = { tap ->
-                        val frac = tap.x / size.width.toFloat().coerceAtLeast(1f)
-                        when {
-                            frac < 0.28f -> if (isRtl) stepForward() else stepBackward()
-                            frac > 0.72f -> if (isRtl) stepBackward() else stepForward()
-                            else -> onToggleHud()
-                        }
-                    },
-                )
-            }
-            .pointerInput(currentPageIndex, panelIndex, panels.size, isRtl) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    var dragX = 0f
-                    val slop = viewConfiguration.touchSlop
-                    var swiped = false
-                    do {
-                        val event = awaitPointerEvent()
-                        if (event.changes.count { it.pressed } == 1) {
-                            dragX += event.calculatePan().x
-                            if (!swiped && abs(dragX) > slop) {
-                                swiped = true
-                            }
-                            if (swiped) {
-                                event.changes.forEach { if (it.pressed) it.consume() }
-                            }
-                        }
-                    } while (event.changes.any { it.pressed })
-
-                    if (swiped) {
-                        val directional = if (isRtl) dragX else -dragX
-                        val threshold = size.width * 0.14f
-                        when {
-                            directional > threshold -> stepForward()
-                            directional < -threshold -> stepBackward()
-                        }
-                    }
-                }
-            },
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         val loadedState = loadState
@@ -1849,12 +1868,15 @@ private fun SmartPanelGuidedReader(
 
         val fittedW = if (imgAspect > viewAspect) viewW else viewH * imgAspect
         val fittedH = if (imgAspect > viewAspect) viewW / imgAspect else viewH
+        val leftOff = (viewW - fittedW) * 0.5f
+        val topOff = (viewH - fittedH) * 0.5f
 
-        val activePanel = panels.getOrNull(panelIndex)
+        val isOverview = showFullPageOverview || showPanelMapOverlay
+        val activePanel = if (isOverview) null else panels.getOrNull(panelIndex)
         val targetScale = if (activePanel != null) {
             val panelPxW = (activePanel.width * fittedW).coerceAtLeast(1f)
             val panelPxH = (activePanel.height * fittedH).coerceAtLeast(1f)
-            minOf((viewW * 0.92f) / panelPxW, (viewH * 0.86f) / panelPxH).coerceIn(1f, 3.6f)
+            minOf((viewW * 0.94f) / panelPxW, (viewH * 0.86f) / panelPxH).coerceIn(1f, 3.8f)
         } else {
             1f
         }
@@ -1869,7 +1891,8 @@ private fun SmartPanelGuidedReader(
             0f
         }
 
-        val animSpec = spring<Float>(dampingRatio = 0.90f, stiffness = Spring.StiffnessHigh)
+        // Silky Marvel-Unlimited-style cinematic camera glide between panels
+        val animSpec = spring<Float>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
         val scale by animateFloatAsState(targetScale, animSpec, label = "panelScale")
         val tx by animateFloatAsState(targetTx, animSpec, label = "panelTx")
         val ty by animateFloatAsState(targetTy, animSpec, label = "panelTy")
@@ -1877,35 +1900,194 @@ private fun SmartPanelGuidedReader(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                    translationX = tx
-                    translationY = ty
+                .pointerInput(currentPageIndex, panelIndex, panels, isRtl, showPanelMapOverlay, showFullPageOverview) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            if (showPanelMapOverlay) {
+                                showPanelMapOverlay = false
+                            } else {
+                                showFullPageOverview = !showFullPageOverview
+                            }
+                        },
+                        onTap = { tap ->
+                            // When Panel Map is active, tapping any numbered panel box zooms straight into it!
+                            if (showPanelMapOverlay && panels.isNotEmpty()) {
+                                val nx = ((tap.x - leftOff) / fittedW).coerceIn(0f, 1f)
+                                val ny = ((tap.y - topOff) / fittedH).coerceIn(0f, 1f)
+                                val hitIdx = panels.indexOfFirst { box ->
+                                    nx in box.left..box.right && ny in box.top..box.bottom
+                                }
+                                if (hitIdx >= 0) {
+                                    panelIndex = hitIdx
+                                    showPanelMapOverlay = false
+                                    showFullPageOverview = false
+                                    onPanelChanged(hitIdx, panels.size)
+                                    return@detectTapGestures
+                                }
+                            }
+                            val frac = tap.x / size.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                frac < 0.28f -> if (isRtl) stepForward() else stepBackward()
+                                frac > 0.72f -> if (isRtl) stepBackward() else stepForward()
+                                else -> onToggleHud()
+                            }
+                        },
+                    )
+                }
+                .pointerInput(currentPageIndex, panelIndex, panels.size, isRtl, showPanelMapOverlay, showFullPageOverview) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        var dragX = 0f
+                        val slop = viewConfiguration.touchSlop
+                        var swiped = false
+                        do {
+                            val event = awaitPointerEvent()
+                            if (event.changes.count { it.pressed } == 1) {
+                                dragX += event.calculatePan().x
+                                if (!swiped && abs(dragX) > slop) {
+                                    swiped = true
+                                }
+                                if (swiped) {
+                                    event.changes.forEach { if (it.pressed) it.consume() }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (swiped) {
+                            val directional = if (isRtl) dragX else -dragX
+                            val threshold = size.width * 0.14f
+                            when {
+                                directional > threshold -> stepForward()
+                                directional < -threshold -> stepBackward()
+                            }
+                        }
+                    }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            Image(
-                bitmap = bmp.asImageBitmap(),
-                contentDescription = "Smart Panel Page ${currentPageIndex + 1}",
-                contentScale = ContentScale.Fit,
-                colorFilter = colorFilter,
-                modifier = Modifier.fillMaxSize(),
-            )
-            // Subtle dim mask outside the active panel so the focused panel pops cleanly
-            if (activePanel != null) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val leftOff = (size.width - fittedW) * 0.5f
-                    val topOff = (size.height - fittedH) * 0.5f
-                    val pL = leftOff + activePanel.left * fittedW
-                    val pT = topOff + activePanel.top * fittedH
-                    val pR = leftOff + activePanel.right * fittedW
-                    val pB = topOff + activePanel.bottom * fittedH
-                    val scrim = Color.Black.copy(alpha = 0.62f)
-                    drawRect(scrim, topLeft = Offset(0f, 0f), size = androidx.compose.ui.geometry.Size(size.width, pT.coerceAtLeast(0f)))
-                    drawRect(scrim, topLeft = Offset(0f, pB), size = androidx.compose.ui.geometry.Size(size.width, (size.height - pB).coerceAtLeast(0f)))
-                    drawRect(scrim, topLeft = Offset(0f, pT), size = androidx.compose.ui.geometry.Size(pL.coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
-                    drawRect(scrim, topLeft = Offset(pR, pT), size = androidx.compose.ui.geometry.Size((size.width - pR).coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = tx
+                        translationY = ty
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = "Smart Panel Page ${currentPageIndex + 1}",
+                    contentScale = ContentScale.Fit,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                // Focus scrim outside the active zoomed panel
+                if (activePanel != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val pL = leftOff + activePanel.left * fittedW
+                        val pT = topOff + activePanel.top * fittedH
+                        val pR = leftOff + activePanel.right * fittedW
+                        val pB = topOff + activePanel.bottom * fittedH
+                        val scrim = Color.Black.copy(alpha = 0.64f)
+                        drawRect(scrim, topLeft = Offset(0f, 0f), size = androidx.compose.ui.geometry.Size(size.width, pT.coerceAtLeast(0f)))
+                        drawRect(scrim, topLeft = Offset(0f, pB), size = androidx.compose.ui.geometry.Size(size.width, (size.height - pB).coerceAtLeast(0f)))
+                        drawRect(scrim, topLeft = Offset(0f, pT), size = androidx.compose.ui.geometry.Size(pL.coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
+                        drawRect(scrim, topLeft = Offset(pR, pT), size = androidx.compose.ui.geometry.Size((size.width - pR).coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
+                    }
+                }
+                // Interactive Panel Map Overlay: draws numbered detected bounding boxes over full page!
+                if (showPanelMapOverlay && panels.isNotEmpty()) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val badgePaint = android.graphics.Paint().apply {
+                            color = android.graphics.Color.BLACK
+                            textSize = 36f
+                            isAntiAlias = true
+                            typeface = android.graphics.Typeface.DEFAULT_BOLD
+                            textAlign = android.graphics.Paint.Align.CENTER
+                        }
+                        panels.forEachIndexed { idx, box ->
+                            val isSelected = idx == panelIndex
+                            val pL = leftOff + box.left * fittedW
+                            val pT = topOff + box.top * fittedH
+                            val pW = (box.right - box.left) * fittedW
+                            val pH = (box.bottom - box.top) * fittedH
+                            val boxColor = if (isSelected) Color(0xFFFFCC00) else ReaderHudAccent
+                            drawRect(
+                                color = boxColor.copy(alpha = if (isSelected) 0.24f else 0.12f),
+                                topLeft = Offset(pL, pT),
+                                size = androidx.compose.ui.geometry.Size(pW, pH),
+                            )
+                            drawRect(
+                                color = boxColor,
+                                topLeft = Offset(pL, pT),
+                                size = androidx.compose.ui.geometry.Size(pW, pH),
+                                style = Stroke(width = if (isSelected) 6f else 4f),
+                            )
+                            val cx = pL + 28f
+                            val cy = pT + 28f
+                            drawCircle(color = boxColor, radius = 22f, center = Offset(cx, cy))
+                            drawContext.canvas.nativeCanvas.drawText(
+                                "${idx + 1}",
+                                cx,
+                                cy + 12f,
+                                badgePaint,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating Smart Panel Prototype Control Pill (Overview / Panel Counter / Panel Map)
+            if (panels.isNotEmpty()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.74f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, ReaderHudAccent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(bottom = 14.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            text = if (showPanelMapOverlay) {
+                                "TAP ANY PANEL (1–${panels.size})"
+                            } else if (showFullPageOverview) {
+                                "FULL PAGE • TAP TO ZOOM"
+                            } else {
+                                "PANEL ${panelIndex + 1} / ${panels.size}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            modifier = Modifier.clickable {
+                                showPanelMapOverlay = false
+                                showFullPageOverview = !showFullPageOverview
+                            },
+                        )
+                        Surface(
+                            color = if (showPanelMapOverlay) ReaderHudAccent else Color.White.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.clickable {
+                                showPanelMapOverlay = !showPanelMapOverlay
+                                if (showPanelMapOverlay) showFullPageOverview = false
+                            },
+                        ) {
+                            Text(
+                                text = if (showPanelMapOverlay) "DONE" else "MAP",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                                color = if (showPanelMapOverlay) Color(0xFF04121F) else ReaderHudAccent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1929,10 +2111,16 @@ private fun EndOfIssueTransitionCard(
         border = BorderStroke(1.5.dp, ReaderHudAccent),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier.matchParentSize(),
+                dotColor = ReaderHudAccent.copy(alpha = 0.14f),
+                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+            )
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
             if (guideContext != null) {
                 val nextItem = guideContext.nextItem
                 Row(
@@ -2084,6 +2272,7 @@ private fun EndOfIssueTransitionCard(
                     }
                 }
             }
+        }
         }
     }
 }

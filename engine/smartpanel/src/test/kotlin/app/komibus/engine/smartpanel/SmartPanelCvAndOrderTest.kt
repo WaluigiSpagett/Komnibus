@@ -40,4 +40,38 @@ class SmartPanelCvAndOrderTest {
         // In RTL manga order, middle-right comes BEFORE middle-left!
         assertTrue(rtl.panels[1].centerX > rtl.panels[2].centerX)
     }
+
+    @Test
+    fun `detects panels separated by interior black gutters on full-bleed comic pages`() {
+        val w = 450
+        val h = 675
+        // Colorful noisy art background with dark black interior gutters separating 3 tiers
+        val pixels = IntArray(w * h) { idx ->
+            val x = idx % w
+            val y = idx / w
+            // Vary pixel color across panels so variance is high inside artwork
+            val r = (x * 7 + y * 3) and 0xFF
+            val g = (x * 3 + y * 11) and 0xFF
+            val b = (x * 5 + y * 7) and 0xFF
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        // Draw solid dark-black gutters (top/bottom margins are art, gutters are interior)
+        fun fillBand(x1: Int, y1: Int, x2: Int, y2: Int, color: Int) {
+            for (y in y1 until y2) {
+                for (x in x1 until x2) {
+                    pixels[y * w + x] = color
+                }
+            }
+        }
+        val blackGutter = 0xFF0A0A0D.toInt()
+        fillBand(0, 215, w, 232, blackGutter) // Horizontal gutter 1
+        fillBand(0, 445, w, 462, blackGutter) // Horizontal gutter 2
+        fillBand(218, 232, 234, 445, blackGutter) // Vertical gutter splitting middle row into 2 panels
+
+        val result = ClassicCvPanelDetector.detectFromPixels(pixels, w, h, isRtl = false)
+        assertEquals(ClassicCvPanelDetector.DETECTOR_ID, "cv-v2")
+        assertTrue("Expected at least 3 panels on interior-gutter page, got ${result.panels.size}", result.panels.size >= 3)
+        assertTrue(result.confidence >= 0.7f)
+    }
 }

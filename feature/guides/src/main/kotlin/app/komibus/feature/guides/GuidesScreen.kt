@@ -93,6 +93,7 @@ import app.komibus.core.model.ReadingGuideItem
 import app.komibus.core.model.stableEntryId
 import app.komibus.core.model.stableWorkId
 import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.core.ui.components.SectionHeader
@@ -474,6 +475,15 @@ fun GuidesScreen(
                     .fillMaxWidth()
                     .height(200.dp),
             )
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .align(Alignment.BottomCenter),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                spacingDp = 12f,
+                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -556,7 +566,15 @@ fun GuidesScreen(
                                             .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
                                             .clickable { onOpenGuideDetail(guide.id) },
                                     ) {
-                                        Column(modifier = Modifier.padding(16.dp)) {
+                                        Box(modifier = Modifier.fillMaxWidth()) {
+                                            HalftoneDotBackdrop(
+                                                modifier = Modifier.matchParentSize(),
+                                                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.10f),
+                                                spacingDp = 10f,
+                                                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                                                maxDotRadiusDp = 1.6f,
+                                            )
+                                            Column(modifier = Modifier.padding(16.dp)) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -607,6 +625,7 @@ fun GuidesScreen(
                                                     .fillMaxWidth()
                                                     .padding(top = 6.dp),
                                             )
+                                            }
                                         }
                                     }
                                 }
@@ -870,12 +889,20 @@ private fun CatalogHierarchyBrowser(
                                             if (isAdded) onOpenGuide(entry.id) else onAddGuide(entry)
                                         },
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(14.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
-                                    ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        HalftoneDotBackdrop(
+                                            modifier = Modifier.fillMaxSize(),
+                                            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.17f else 0.12f),
+                                            spacingDp = 10f,
+                                            fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                                            maxDotRadiusDp = 1.7f,
+                                        )
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(14.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween,
+                                        ) {
                                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -937,6 +964,7 @@ private fun CatalogHierarchyBrowser(
                                                     color = MaterialTheme.colorScheme.primary,
                                                 )
                                             }
+                                        }
                                         }
                                     }
                                 }
@@ -1080,33 +1108,42 @@ private fun CatalogFolderCard(
             .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
             .clickable(onClick = onClick),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+        Box(modifier = Modifier.fillMaxSize()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier.fillMaxSize(),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.15f else 0.10f),
+                spacingDp = 9f,
+                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                maxDotRadiusDp = 1.5f,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            }
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = countLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = countLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         }
     }

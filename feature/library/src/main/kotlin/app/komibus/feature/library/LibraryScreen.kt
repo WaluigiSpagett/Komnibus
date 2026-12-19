@@ -19,12 +19,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -39,6 +41,7 @@ import app.komibus.core.model.ComicFormatClassifier
 import app.komibus.core.model.Work
 import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.source.api.SourceRegistry
@@ -141,6 +144,15 @@ fun LibraryScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(200.dp),
+            )
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .align(Alignment.BottomCenter),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                spacingDp = 12f,
+                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
             )
             Column(
                 modifier = Modifier

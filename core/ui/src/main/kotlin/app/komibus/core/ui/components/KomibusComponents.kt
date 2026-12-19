@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.ui.theme.LocalKomibusDarkPalette
 import app.komibus.core.ui.theme.LocalKomibusIsDark
+import app.komibus.core.ui.theme.LocalKomibusLightPalette
 import app.komibus.core.ui.theme.LocalKomibusStyle
 import app.komibus.core.ui.theme.spec
 import coil3.compose.AsyncImage
@@ -88,6 +89,13 @@ fun Modifier.comicPanelFrameShadow(
     }
 }
 
+enum class HalftoneFadeDirection {
+    TOP_TO_BOTTOM,
+    BOTTOM_TO_TOP,
+    CORNER_RADIAL,
+    SUBTLE_UNIFORM,
+}
+
 /**
  * Subtle procedural comic halftone dot pattern drawn natively on GPU Canvas.
  * Only visible in [AppVisualStyle.COMIC_HERO].
@@ -101,23 +109,41 @@ fun HalftoneDotBackdrop(
         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     },
     spacingDp: Float = 13f,
+    fadeDirection: HalftoneFadeDirection = HalftoneFadeDirection.TOP_TO_BOTTOM,
+    maxDotRadiusDp: Float = 1.9f,
 ) {
     if (LocalKomibusStyle.current != AppVisualStyle.COMIC_HERO) return
     Canvas(modifier = modifier) {
-        val spacing = spacingDp.dp.toPx()
+        val spacing = spacingDp.dp.toPx().coerceAtLeast(4f)
+        val width = size.width.coerceAtLeast(1f)
+        val height = size.height.coerceAtLeast(1f)
+        val maxRadius = maxDotRadiusDp.dp.toPx()
         var row = 0
         var y = spacing * 0.5f
-        while (y < size.height) {
+        while (y < height) {
             val xOffset = if (row % 2 == 0) 0f else spacing * 0.5f
             var x = xOffset + spacing * 0.5f
-            val fade = (1f - (y / size.height.coerceAtLeast(1f))).coerceIn(0.15f, 1f)
-            val radius = (1.9.dp.toPx() * fade).coerceAtLeast(0.7f)
-            while (x < size.width) {
-                drawCircle(
-                    color = dotColor.copy(alpha = dotColor.alpha * fade),
-                    radius = radius,
-                    center = Offset(x, y),
-                )
+            val yNorm = (y / height).coerceIn(0f, 1f)
+            while (x < width) {
+                val fade = when (fadeDirection) {
+                    HalftoneFadeDirection.TOP_TO_BOTTOM -> (1f - yNorm).coerceIn(0.12f, 1f)
+                    HalftoneFadeDirection.BOTTOM_TO_TOP -> yNorm.coerceIn(0.12f, 1f)
+                    HalftoneFadeDirection.CORNER_RADIAL -> {
+                        val dx = 1f - (x / width).coerceIn(0f, 1f)
+                        val dy = (y / height).coerceIn(0f, 1f)
+                        val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                        (1f - dist * 0.95f).coerceIn(0f, 1f)
+                    }
+                    HalftoneFadeDirection.SUBTLE_UNIFORM -> 0.55f
+                }
+                if (fade > 0.08f) {
+                    val radius = (maxRadius * fade).coerceAtLeast(0.7f)
+                    drawCircle(
+                        color = dotColor.copy(alpha = dotColor.alpha * fade),
+                        radius = radius,
+                        center = Offset(x, y),
+                    )
+                }
                 x += spacing
             }
             y += spacing
@@ -128,18 +154,18 @@ fun HalftoneDotBackdrop(
 
 /**
  * Iconic comic masthead wordmark:
- * - Light Mode ("Marvel Newsstand"): Crimson red badge with white bold text + Action Yellow ISSUE tag
- * - Dark Mode ("DC Gotham Noir"): DC Hero Cobalt Blue badge with white bold text + Electric Ice Blue ISSUE tag
+ * Adapts its badge color and issue tag to the selected Light Hero or Dark Hero theme palette.
  */
 @Composable
 fun KomibusBrandWordmark(
     modifier: Modifier = Modifier,
 ) {
+    val lightPalette = LocalKomibusLightPalette.current
     val darkPalette = LocalKomibusDarkPalette.current
     val isDark = LocalKomibusIsDark.current
     KomibusPageTitleBadge(
         title = "Komibus",
-        tag = if (isDark) darkPalette.spec().issueTag else "ISSUE #01",
+        tag = if (isDark) darkPalette.spec().issueTag else lightPalette.spec().issueTag,
         modifier = modifier,
     )
 }

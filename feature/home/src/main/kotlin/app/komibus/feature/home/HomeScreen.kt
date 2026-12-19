@@ -1,6 +1,8 @@
 package app.komibus.feature.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +57,7 @@ import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.DarkThemePalette
 import app.komibus.core.model.Entry
+import app.komibus.core.model.LightThemePalette
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.ThemeColorMode
@@ -61,7 +65,11 @@ import app.komibus.core.model.Work
 import app.komibus.core.ui.components.AppearanceBottomSheet
 import app.komibus.core.ui.components.ComicPosterCard
 import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.HeroContinueCard
+import app.komibus.core.ui.components.comicPanelFrameShadow
+import app.komibus.core.ui.theme.LocalKomibusIsDark
+import app.komibus.core.ui.theme.LocalKomibusStyle
 import app.komibus.core.ui.components.KomibusBrandWordmark
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
@@ -164,6 +172,10 @@ class HomeViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setThemeColorMode(mode) }
     }
 
+    fun setLightThemePalette(palette: LightThemePalette) {
+        viewModelScope.launch { preferencesRepository.setLightThemePalette(palette) }
+    }
+
     fun setDarkThemePalette(palette: DarkThemePalette) {
         viewModelScope.launch { preferencesRepository.setDarkThemePalette(palette) }
     }
@@ -205,11 +217,20 @@ fun HomeScreen(
         },
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize()) {
-            // Subtle top halftone texture visible in Comic Hero style
+            // Subtle top & bottom halftone textures visible in Comic Hero style
             HalftoneDotBackdrop(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(220.dp),
+            )
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .align(Alignment.BottomCenter),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                spacingDp = 12f,
+                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
             )
 
             LazyColumn(
@@ -362,37 +383,58 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(state.pinnedGuides, key = { it.id }) { guide ->
+                                val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+                                val isDark = LocalKomibusIsDark.current
                                 Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = if (isHero) {
+                                        BorderStroke(
+                                            1.5.dp,
+                                            if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
+                                        )
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier
                                         .width(250.dp)
                                         .height(116.dp)
+                                        .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
                                         .clickable { onOpenGuideDetail(guide.id) },
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = guide.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        HalftoneDotBackdrop(
+                                            modifier = Modifier.fillMaxSize(),
+                                            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f),
+                                            spacingDp = 10f,
+                                            fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                                            maxDotRadiusDp = 1.6f,
                                         )
-                                        Column {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(16.dp),
+                                            verticalArrangement = Arrangement.SpaceBetween,
+                                        ) {
                                             Text(
-                                                text = "${guide.completedItems} / ${guide.totalItems} issues",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                text = guide.title,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
-                                            LinearProgressIndicator(
-                                                progress = { guide.progressFraction },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(top = 8.dp),
-                                            )
+                                            Column {
+                                                Text(
+                                                    text = "${guide.completedItems} / ${guide.totalItems} issues",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                                LinearProgressIndicator(
+                                                    progress = { guide.progressFraction },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 8.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -408,10 +450,12 @@ fun HomeScreen(
         AppearanceBottomSheet(
             visualStyle = state.preferences.visualStyle,
             themeColorMode = state.preferences.themeColorMode,
+            lightThemePalette = state.preferences.lightThemePalette,
             darkThemePalette = state.preferences.darkThemePalette,
             useDynamicColor = state.preferences.useDynamicColor,
             onSelectVisualStyle = viewModel::setVisualStyle,
             onSelectColorMode = viewModel::setThemeColorMode,
+            onSelectLightPalette = viewModel::setLightThemePalette,
             onSelectDarkPalette = viewModel::setDarkThemePalette,
             onToggleDynamicColor = viewModel::setUseDynamicColor,
             onDismiss = { showAppearanceSheet = false },

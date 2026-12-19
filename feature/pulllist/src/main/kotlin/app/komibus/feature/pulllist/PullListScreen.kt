@@ -81,6 +81,7 @@ import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.PullRule
 import app.komibus.core.model.PullRuleKind
 import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.core.ui.components.SectionHeader
@@ -487,6 +488,15 @@ fun PullListScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(200.dp),
+            )
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .align(Alignment.BottomCenter),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                spacingDp = 12f,
+                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
             )
             Column(
                 modifier = Modifier

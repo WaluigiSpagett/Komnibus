@@ -84,6 +84,7 @@ import app.komibus.core.database.entity.toEntity
 import app.komibus.core.model.RepoKind
 import app.komibus.core.model.SubscribedRepo
 import app.komibus.core.ui.components.HalftoneDotBackdrop
+import app.komibus.core.ui.components.HalftoneFadeDirection
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.core.ui.components.SectionHeader
@@ -530,6 +531,15 @@ fun ExtensionsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(200.dp),
+            )
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(104.dp)
+                    .align(Alignment.BottomCenter),
+                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.09f),
+                spacingDp = 12f,
+                fadeDirection = HalftoneFadeDirection.BOTTOM_TO_TOP,
             )
             LazyColumn(
                 modifier = Modifier
