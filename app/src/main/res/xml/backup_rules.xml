@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
+    <!-- Only includes Komibus Room DB and DataStore preferences; heavy downloads/comics/models are excluded automatically -->
     <include domain="database" path="." />
     <include domain="file" path="datastore/" />
-    <exclude domain="file" path="comics/" />
-    <exclude domain="file" path="downloads/" />
-    <exclude domain="file" path="models/" />
 </full-backup-content>
