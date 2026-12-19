@@ -1,0 +1,177 @@
+package app.komibus.source.mihon
+
+import android.app.Application
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import app.komibus.core.database.dao.SubscribedRepoDao
+import app.komibus.core.model.RepoKind
+import app.komibus.source.api.ComicSource
+import app.komibus.source.api.ExtensionPackage
+import app.komibus.source.api.SourceDriver
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dalvik.system.PathClassLoader
+import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.SourceFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import uy.kohesive.injekt.Injekt
+import java.security.MessageDigest
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class UntrustedMihonApk(
+    val packageName: String,
+    val label: String,
+    val versionName: String,
+    val signatureSha256: String,
+)
+
+/**
+ * Clean-room Mihon/Tachiyomi APK compatibility driver.
+ * - Discovers installed extension APKs with `tachiyomi.extension` manifest metadata
+ * - Enforces explicit SHA-256 certificate trust before loading any DEX code via PathClassLoader
+ * - Fetches available extension catalogs from user-added `MIHON_EXTENSIONS` repos
+ */
+@Singleton
+class MihonSourceDriver @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val okHttpClient: OkHttpClient,
+    private val dataStore: DataStore<Preferences>,
+    private val repoDao: SubscribedRepoDao,
+    private val appScope: CoroutineScope,
+) : SourceDriver {
+
+    override val driverId: String = DRIVER_ID
+    override val displayName: String = "Mihon / Tachiyomi APK Extensions"
+
+    private val trustedKey = stringSetPreferencesKey("mihon_trusted_signatures")
+
+    private val _installedSources = MutableStateFlow<List<ComicSource>>(emptyList())
+    override val installedSources: StateFlow<List<ComicSource>> = _installedSources.asStateFlow()
+
+    private val _availableExtensions = MutableStateFlow<List<ExtensionPackage>>(emptyList())
+    override val availableExtensions: StateFlow<List<ExtensionPackage>> = _availableExtensions.asStateFlow()
+
+    private val _untrustedApks = MutableStateFlow<List<UntrustedMihonApk>>(emptyList())
+    val untrustedApks: StateFlow<List<UntrustedMihonApk>> = _untrustedApks.asStateFlow()
+
+    init {
+        Injekt.register(NetworkHelper::class.java, NetworkHelper(okHttpClient))
+        (context.applicationContext as? Application)?.let {
+            Injekt.register(Application::class.java, it)
+        }
+        appScope.launch { scanInstalledApks() }
+    }
+
+    suspend fun scanInstalledApks() = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val flags = PackageManager.PackageInfoFlags.of(
+            (PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA or PackageManager.GET_SIGNING_CERTIFICATES).toLong(),
+        )
+        val trustedSignatures = dataStore.data.first()[trustedKey] ?: emptySet()
+        val loadedSources = mutableListOf<ComicSource>()
+        val untrusted = mutableListOf<UntrustedMihonApk>()
+
+        val packages = runCatching { pm.getInstalledPackages(flags) }.getOrDefault(emptyList())
+        for (pkgInfo in packages) {
+            val appInfo = pkgInfo.applicationInfo ?: continue
+            val meta = appInfo.metaData ?: continue
+            val extClasses = meta.getString(META_EXTENSION_CLASS)?.takeIf { it.isNotBlank() } ?: continue
+
+            val sigHash = pkgInfo.primarySignatureSha256() ?: continue
+            val trustToken = "${pkgInfo.packageName}:$sigHash"
+            if (trustToken !in trustedSignatures) {
+                untrusted += UntrustedMihonApk(
+                    packageName = pkgInfo.packageName,
+                    label = pm.getApplicationLabel(appInfo).toString(),
+                    versionName = pkgInfo.versionName ?: "1.0",
+                    signatureSha256 = sigHash,
+                )
+                continue
+            }
+
+            loadedSources += loadTrustedApkSources(pkgInfo, extClasses)
+        }
+
+        _untrustedApks.value = untrusted
+        _installedSources.value = loadedSources
+    }
+
+    suspend fun trustApk(packageName: String, signatureSha256: String) {
+        dataStore.edit { prefs ->
+            val current = prefs[trustedKey] ?: emptySet()
+            prefs[trustedKey] = current + "$packageName:$signatureSha256"
+        }
+        scanInstalledApks()
+    }
+
+    override suspend fun refreshRepos() = withContext(Dispatchers.IO) {
+        val repos = repoDao.observeByKind(RepoKind.MIHON_EXTENSIONS).first().filter { it.enabled }
+        val allPackages = mutableListOf<ExtensionPackage>()
+        for (repo in repos) {
+            runCatching {
+                val req = Request.Builder().url(repo.indexUrl).build()
+                okHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val body = resp.body?.string().orEmpty()
+                        allPackages += MihonRepoIndexParser.parse(body, repo.indexUrl)
+                    }
+                }
+            }
+        }
+        _availableExtensions.value = allPackages.sortedBy { it.name.lowercase() }
+    }
+
+    override suspend fun installExtension(pkg: ExtensionPackage): Result<Unit> =
+        Result.failure(UnsupportedOperationException("APK installation requires Android PackageInstaller user confirmation for ${pkg.downloadUrl}"))
+
+    override suspend fun uninstallExtension(extensionId: String): Result<Unit> =
+        Result.failure(UnsupportedOperationException("APK uninstallation requires Android system intent for $extensionId"))
+
+    private fun loadTrustedApkSources(pkgInfo: PackageInfo, rawClasses: String): List<ComicSource> {
+        val appInfo = pkgInfo.applicationInfo ?: return emptyList()
+        val classLoader = PathClassLoader(appInfo.sourceDir, appInfo.nativeLibraryDir, context.classLoader)
+        return rawClasses.split(';').map { it.trim() }.filter { it.isNotEmpty() }.flatMap { rawClassName ->
+            val fullClassName = if (rawClassName.startsWith(".")) {
+                pkgInfo.packageName + rawClassName
+            } else {
+                rawClassName
+            }
+            runCatching {
+                val clazz = Class.forName(fullClassName, false, classLoader)
+                when (val instance = clazz.getDeclaredConstructor().newInstance()) {
+                    is CatalogueSource -> listOf(MihonComicSourceAdapter(instance, okHttpClient))
+                    is SourceFactory -> instance.createSources()
+                        .filterIsInstance<CatalogueSource>()
+                        .map { MihonComicSourceAdapter(it, okHttpClient) }
+                    else -> emptyList()
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+
+    private fun PackageInfo.primarySignatureSha256(): String? {
+        val signers = signingInfo?.apkContentsSigners ?: return null
+        val certBytes = signers.firstOrNull()?.toByteArray() ?: return null
+        return MessageDigest.getInstance("SHA-256").digest(certBytes).joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        const val DRIVER_ID = "mihon-apk"
+        private const val META_EXTENSION_CLASS = "tachiyomi.extension.class"
+    }
+}

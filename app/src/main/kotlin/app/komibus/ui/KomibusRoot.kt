@@ -1,0 +1,199 @@
+package app.komibus.ui
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import app.komibus.feature.extensions.ExtensionsScreen
+import app.komibus.feature.guides.GuideDetailScreen
+import app.komibus.feature.guides.GuidesScreen
+import app.komibus.feature.home.HomeScreen
+import app.komibus.feature.library.LibraryScreen
+import app.komibus.feature.pulllist.PullListScreen
+import app.komibus.feature.reader.ReaderScreen
+import app.komibus.feature.workdetail.WorkDetailScreen
+import kotlinx.serialization.Serializable
+
+@Serializable data object HomeRoute
+@Serializable data object LibraryRoute
+@Serializable data object PullListRoute
+@Serializable data object GuidesRoute
+@Serializable data object ExtensionsRoute
+
+@Serializable
+data class GuideDetailRoute(
+    val guideId: String,
+)
+
+@Serializable
+data class WorkDetailRoute(
+    val sourceId: String,
+    val workKey: String,
+)
+
+@Serializable
+data class ReaderRoute(
+    val sourceId: String,
+    val workId: String,
+    val entryId: String,
+    val entryKey: String,
+    val title: String,
+)
+
+private enum class TopLevelDestination(
+    val route: Any,
+    val label: String,
+    val icon: ImageVector,
+) {
+    HOME(HomeRoute, "Home", Icons.Rounded.Home),
+    LIBRARY(LibraryRoute, "Library", Icons.Rounded.CollectionsBookmark),
+    PULL_LIST(PullListRoute, "Pull List", Icons.Rounded.CalendarMonth),
+    GUIDES(GuidesRoute, "Guides", Icons.Rounded.Map),
+    EXTENSIONS(ExtensionsRoute, "Sources", Icons.Rounded.Extension),
+}
+
+@Composable
+fun KomibusRoot() {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+
+    val isFullScreenRoute = currentDestination?.hasRoute<ReaderRoute>() == true ||
+        currentDestination?.hasRoute<WorkDetailRoute>() == true ||
+        currentDestination?.hasRoute<GuideDetailRoute>() == true
+
+    fun navigateTopLevel(route: Any) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    val content: @Composable () -> Unit = {
+        NavHost(
+            navController = navController,
+            startDestination = HomeRoute,
+        ) {
+            composable<HomeRoute> {
+                HomeScreen(
+                    onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
+                    onOpenGuides = { navigateTopLevel(GuidesRoute) },
+                    onOpenPullList = { navigateTopLevel(PullListRoute) },
+                    onOpenGuideDetail = { guideId ->
+                        navController.navigate(GuideDetailRoute(guideId))
+                    },
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                    onResumeEntry = { sourceId, workId, entryId, entryKey, title ->
+                        navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                    },
+                )
+            }
+            composable<LibraryRoute> {
+                LibraryScreen(
+                    onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                )
+            }
+            composable<PullListRoute> {
+                PullListScreen(
+                    onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                )
+            }
+            composable<GuidesRoute> {
+                GuidesScreen(
+                    onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
+                    onOpenGuideDetail = { guideId ->
+                        navController.navigate(GuideDetailRoute(guideId))
+                    },
+                )
+            }
+            composable<GuideDetailRoute> { entry ->
+                val args = entry.toRoute<GuideDetailRoute>()
+                GuideDetailScreen(
+                    guideId = args.guideId,
+                    onBack = { navController.popBackStack() },
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                    onOpenReader = { sourceId, workId, entryId, entryKey, title ->
+                        navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                    },
+                )
+            }
+            composable<ExtensionsRoute> {
+                ExtensionsScreen(
+                    onOpenWorkDetail = { sourceId, workKey ->
+                        navController.navigate(WorkDetailRoute(sourceId, workKey))
+                    },
+                )
+            }
+            composable<WorkDetailRoute> { entry ->
+                val args = entry.toRoute<WorkDetailRoute>()
+                WorkDetailScreen(
+                    sourceId = args.sourceId,
+                    workKey = args.workKey,
+                    onBack = { navController.popBackStack() },
+                    onOpenReader = { sourceId, workId, entryId, entryKey, title ->
+                        navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                    },
+                )
+            }
+            composable<ReaderRoute> { entry ->
+                val args = entry.toRoute<ReaderRoute>()
+                ReaderScreen(
+                    sourceId = args.sourceId,
+                    workId = args.workId,
+                    entryId = args.entryId,
+                    entryKey = args.entryKey,
+                    title = args.title,
+                    onBack = { navController.popBackStack() },
+                )
+            }
+        }
+    }
+
+    if (isFullScreenRoute) {
+        content()
+    } else {
+        NavigationSuiteScaffold(
+            navigationSuiteItems = {
+                TopLevelDestination.entries.forEach { dest ->
+                    val selected = currentDestination?.hasRoute(dest.route::class) == true
+                    item(
+                        selected = selected,
+                        onClick = { navigateTopLevel(dest.route) },
+                        icon = { Icon(dest.icon, contentDescription = dest.label) },
+                        label = { Text(dest.label) },
+                    )
+                }
+            },
+        ) {
+            content()
+        }
+    }
+}

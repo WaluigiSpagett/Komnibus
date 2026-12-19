@@ -1,0 +1,27 @@
+# Gradle & Android
+.gradle/
+.kotlin/
+build/
+**/build/
+local.properties
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+*.hprof
+
+# Room schema exports are kept in version control; ignore temp files
+*.tmp
+*.log

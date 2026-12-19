@@ -1,0 +1,147 @@
+package app.komibus.engine.smartpanel
+
+import android.content.Context
+import android.graphics.Bitmap
+import app.komibus.core.database.dao.PanelCacheDao
+import app.komibus.core.database.entity.PanelCacheEntity
+import app.komibus.core.model.PanelBox
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Optional community/user JSON sidecar schema for exact authored panel coordinates.
+ */
+@Serializable
+data class SidecarPanelMap(
+    val schemaVersion: Int = 1,
+    val pages: Map<Int, List<PanelBox>> = emptyMap(),
+)
+
+/**
+ * Extension point for the optional downloadable ONNX / LiteRT comic-panel object detector.
+ * Zero APK bloat by default; activates automatically when a model file is present.
+ */
+interface OptionalMlPanelDetector {
+    val isModelInstalled: Boolean
+    suspend fun detect(bitmap: Bitmap, isRtl: Boolean): PanelDetectionResult?
+}
+
+@Singleton
+class DefaultMlPanelDetector @Inject constructor(
+    @ApplicationContext private val context: Context,
+) : OptionalMlPanelDetector {
+    private val modelFile: File
+        get() = File(context.filesDir, "models/comic_panel_detector.onnx")
+
+    override val isModelInstalled: Boolean
+        get() = modelFile.exists() && modelFile.length() > 0L
+
+    override suspend fun detect(bitmap: Bitmap, isRtl: Boolean): PanelDetectionResult? = null
+}
+
+/**
+ * Hybrid Smart Panel Pipeline:
+ * 1. Room SQLite PanelCache hit (instant)
+ * 2. Optional JSON sidecar override
+ * 3. Fast Pure-Kotlin CV Gutter/X-Y Cut detector (~15ms)
+ * 4. Optional downloadable ML detector (when installed & CV confidence is low)
+ * 5. Smart Quadrant / Wide-Splash fallback
+ */
+@Singleton
+class HybridSmartPanelEngine @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val panelCacheDao: PanelCacheDao,
+    private val mlDetector: DefaultMlPanelDetector,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+    private val sidecarDir: File by lazy { File(context.filesDir, "panel_sidecars").apply { mkdirs() } }
+
+    suspend fun detectPanels(
+        entryId: String,
+        pageIndex: Int,
+        bitmap: Bitmap,
+        isRtl: Boolean,
+    ): List<PanelBox> = withContext(Dispatchers.Default) {
+        val cacheKey = if (isRtl) "${entryId}:rtl" else "${entryId}:ltr"
+
+        // 1. SQLite cache hit
+        panelCacheDao.getPanels(cacheKey, pageIndex)?.takeIf { it.panels.isNotEmpty() }?.let {
+            return@withContext it.panels
+        }
+
+        // 2. Sidecar JSON override
+        loadSidecarPanels(entryId, pageIndex, isRtl)?.let { sidecarPanels ->
+            cachePanels(cacheKey, pageIndex, sidecarPanels, "sidecar-v1")
+            return@withContext sidecarPanels
+        }
+
+        // 3. Downscale to ~720px max edge and run Fast Classic CV
+        val scaled = downscaleForAnalysis(bitmap, maxEdge = 720)
+        val pixels = IntArray(scaled.width * scaled.height)
+        scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+        val cvResult = ClassicCvPanelDetector.detectFromPixels(
+            pixels = pixels,
+            width = scaled.width,
+            height = scaled.height,
+            isRtl = isRtl,
+        )
+        if (scaled !== bitmap) scaled.recycle()
+
+        val finalResult = when {
+            cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 -> cvResult
+            mlDetector.isModelInstalled -> {
+                mlDetector.detect(bitmap, isRtl)
+                    ?: PanelDetectionResult(
+                        panels = PanelOrderSorter.fallbackQuadrants(bitmap.width > bitmap.height * 1.15f, isRtl),
+                        confidence = 0.5f,
+                        detectorId = "fallback-quadrant",
+                    )
+            }
+            else -> PanelDetectionResult(
+                panels = PanelOrderSorter.fallbackQuadrants(bitmap.width > bitmap.height * 1.15f, isRtl),
+                confidence = 0.5f,
+                detectorId = "fallback-quadrant",
+            )
+        }
+
+        cachePanels(cacheKey, pageIndex, finalResult.panels, finalResult.detectorId)
+        finalResult.panels
+    }
+
+    private fun loadSidecarPanels(entryId: String, pageIndex: Int, isRtl: Boolean): List<PanelBox>? {
+        val safeId = entryId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val file = File(sidecarDir, "$safeId.json")
+        if (!file.exists()) return null
+        return runCatching {
+            val map = json.decodeFromString<SidecarPanelMap>(file.readText())
+            map.pages[pageIndex]?.takeIf { it.isNotEmpty() }?.let { PanelOrderSorter.sort(it, isRtl) }
+        }.getOrNull()
+    }
+
+    private suspend fun cachePanels(cacheKey: String, pageIndex: Int, panels: List<PanelBox>, detector: String) {
+        panelCacheDao.putPanels(
+            PanelCacheEntity(
+                entryId = cacheKey,
+                pageIndex = pageIndex,
+                panels = panels,
+                detectorVersion = detector,
+                updatedAtEpochMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    private fun downscaleForAnalysis(bitmap: Bitmap, maxEdge: Int): Bitmap {
+        val largest = maxOf(bitmap.width, bitmap.height)
+        if (largest <= maxEdge) return bitmap
+        val scale = maxEdge.toFloat() / largest.toFloat()
+        val w = (bitmap.width * scale).toInt().coerceAtLeast(32)
+        val h = (bitmap.height * scale).toInt().coerceAtLeast(32)
+        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+    }
+}

@@ -1,0 +1,135 @@
+package app.komibus.engine.reader
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import app.komibus.source.api.ComicSource
+import app.komibus.source.api.PageSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+data class DecodedPage(
+    val pageIndex: Int,
+    val slices: List<Bitmap>,
+    val dimensions: PageDimensions,
+)
+
+/**
+ * Memory-bounded LRU page decoder & prefetcher with automatic tall-image chunking
+ * so Webtoon/Infinity vertical strips never hit Android's 4096px GPU texture limit.
+ */
+class PageBitmapPipeline(
+    private val source: ComicSource,
+    private val pages: List<PageSource>,
+    private val scope: CoroutineScope,
+    private val maxEdgePx: Int = 2200,
+    private val webtoonSliceHeightPx: Int = 2400,
+) {
+    private val maxCacheBytes: Int = ((Runtime.getRuntime().maxMemory() / 5L).coerceIn(24L * 1024 * 1024, 192L * 1024 * 1024)).toInt()
+
+    private val cache = object : LruCache<Int, DecodedPage>(maxCacheBytes) {
+        override fun sizeOf(key: Int, value: DecodedPage): Int =
+            value.slices.sumOf { it.allocationByteCount }
+    }
+
+    private val pageLocks = ConcurrentHashMap<Int, Mutex>()
+    private val prefetchJobs = ConcurrentHashMap<Int, Job>()
+
+    fun getCached(pageIndex: Int): DecodedPage? = cache.get(pageIndex)
+
+    suspend fun loadPage(pageIndex: Int, sliceForWebtoon: Boolean = false): DecodedPage? {
+        if (pageIndex !in pages.indices) return null
+        cache.get(pageIndex)?.let { return it }
+
+        val lock = pageLocks.computeIfAbsent(pageIndex) { Mutex() }
+        return lock.withLock {
+            cache.get(pageIndex)?.let { return@withLock it }
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val rawBytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBytes() }
+                    decodeAndSlice(pageIndex, rawBytes, sliceForWebtoon)
+                }.getOrNull()?.also { decoded ->
+                    cache.put(pageIndex, decoded)
+                }
+            }
+        }
+    }
+
+    fun prefetchAround(centerPage: Int, radius: Int = 2, sliceForWebtoon: Boolean = false) {
+        val range = (centerPage - 1).coerceAtLeast(0)..(centerPage + radius).coerceAtMost(pages.lastIndex)
+        for (idx in range) {
+            if (cache.get(idx) != null) continue
+            if (prefetchJobs[idx]?.isActive == true) continue
+            prefetchJobs[idx] = scope.launch(Dispatchers.IO) {
+                loadPage(idx, sliceForWebtoon)
+            }
+        }
+    }
+
+    fun clear() {
+        prefetchJobs.values.forEach { it.cancel() }
+        prefetchJobs.clear()
+        cache.evictAll()
+    }
+
+    private fun decodeAndSlice(
+        pageIndex: Int,
+        bytes: ByteArray,
+        sliceForWebtoon: Boolean,
+    ): DecodedPage? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        val sampleSize = computeSampleSize(rawW, rawH, maxEdgePx, sliceForWebtoon)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val dims = PageDimensions(width = full.width, height = full.height)
+
+        val slices = if (full.height > webtoonSliceHeightPx) {
+            sliceTallBitmap(full, webtoonSliceHeightPx).also {
+                if (it.size > 1) full.recycle()
+            }
+        } else {
+            listOf(full)
+        }
+        return DecodedPage(pageIndex = pageIndex, slices = slices, dimensions = dims)
+    }
+
+    private fun computeSampleSize(
+        width: Int,
+        height: Int,
+        maxEdge: Int,
+        sliceForWebtoon: Boolean,
+    ): Int {
+        var sample = 1
+        // For tall Webtoon strips, only downsample width; height gets sliced cleanly.
+        val constrainDimension = if (sliceForWebtoon && height > width * 2) width else maxOf(width, height)
+        while (constrainDimension / (sample * 2) >= maxEdge) {
+            sample *= 2
+        }
+        return sample
+    }
+
+    private fun sliceTallBitmap(bitmap: Bitmap, sliceHeight: Int): List<Bitmap> {
+        val slices = mutableListOf<Bitmap>()
+        var y = 0
+        while (y < bitmap.height) {
+            val h = minOf(sliceHeight, bitmap.height - y)
+            slices += Bitmap.createBitmap(bitmap, 0, y, bitmap.width, h)
+            y += h
+        }
+        return slices
+    }
+}

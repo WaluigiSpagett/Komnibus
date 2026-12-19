@@ -1,0 +1,457 @@
+package app.komibus.feature.workdetail
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import app.komibus.core.database.dao.EntryDao
+import app.komibus.core.database.dao.WorkDao
+import app.komibus.core.database.entity.toDomain
+import app.komibus.core.database.entity.toEntity
+import app.komibus.core.model.DownloadState
+import app.komibus.core.model.Entry
+import app.komibus.core.model.Work
+import app.komibus.engine.downloader.KomibusDownloadManager
+import app.komibus.source.api.SourceRegistry
+import coil3.compose.AsyncImage
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import javax.inject.Inject
+
+data class WorkDetailUiState(
+    val isLoading: Boolean = true,
+    val error: String? = null,
+    val work: Work? = null,
+    val entries: List<Entry> = emptyList(),
+)
+
+@HiltViewModel
+class WorkDetailViewModel @Inject constructor(
+    private val sourceRegistry: SourceRegistry,
+    private val workDao: WorkDao,
+    private val entryDao: EntryDao,
+    private val downloadManager: KomibusDownloadManager,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(WorkDetailUiState())
+    val uiState: StateFlow<WorkDetailUiState> = _uiState.asStateFlow()
+
+    private var loadedKey: String? = null
+
+    fun load(sourceId: String, workKey: String) {
+        val composite = "$sourceId::$workKey"
+        if (loadedKey == composite) return
+        loadedKey = composite
+
+        val workId = composite.stableId()
+
+        viewModelScope.launch {
+            launch {
+                workDao.observeWork(workId).collect { entity ->
+                    if (entity != null) {
+                        _uiState.update { it.copy(work = entity.toDomain()) }
+                    }
+                }
+            }
+            launch {
+                entryDao.observeEntriesForWork(workId).collect { list ->
+                    _uiState.update { it.copy(entries = list.map { e -> e.toDomain() }) }
+                }
+            }
+
+            val source = sourceRegistry.getSourceById(sourceId)
+            if (source == null) {
+                _uiState.update { it.copy(isLoading = false, error = "Source '$sourceId' is not installed or enabled.") }
+                return@launch
+            }
+
+            runCatching {
+                val existingWork = workDao.observeWork(workId).firstOrNull()?.toDomain()
+                val existingEntries = entryDao.observeEntriesForWork(workId).firstOrNull()
+                    ?.associateBy { it.sourceKey }
+                    ?: emptyMap()
+
+                val details = source.getWorkDetails(workKey)
+                val now = System.currentTimeMillis()
+                val mergedWork = Work(
+                    id = workId,
+                    sourceId = sourceId,
+                    sourceKey = workKey,
+                    title = details.title,
+                    format = existingWork?.format ?: details.formatHint,
+                    coverUrl = details.coverUrl,
+                    summary = details.summary,
+                    publisher = details.publisher,
+                    startYear = details.startYear,
+                    authors = details.authors,
+                    artists = details.artists,
+                    characters = details.characters,
+                    genres = details.genres,
+                    status = details.status,
+                    readingModeOverride = existingWork?.readingModeOverride,
+                    inLibrary = existingWork?.inLibrary ?: false,
+                    addedAtEpochMs = existingWork?.addedAtEpochMs ?: now,
+                    updatedAtEpochMs = now,
+                )
+                workDao.upsert(mergedWork.toEntity())
+
+                val remoteEntries = source.getEntries(workKey)
+                val mergedEntries = remoteEntries.map { stub ->
+                    val prev = existingEntries[stub.sourceKey]
+                    Entry(
+                        id = prev?.id ?: "$workId::${stub.sourceKey}".stableId(),
+                        workId = workId,
+                        sourceKey = stub.sourceKey,
+                        title = stub.title,
+                        number = stub.number,
+                        type = stub.type,
+                        scanlatorOrImprint = stub.scanlatorOrImprint,
+                        isRead = prev?.isRead ?: false,
+                        lastPageRead = prev?.lastPageRead ?: 0,
+                        totalPages = prev?.totalPages ?: 0,
+                        lastPanelIndex = prev?.lastPanelIndex ?: 0,
+                        publishedAtEpochMs = stub.publishedAtEpochMs,
+                        lastReadAtEpochMs = prev?.lastReadAtEpochMs,
+                    ).toEntity()
+                }
+                entryDao.upsertAll(mergedEntries)
+                _uiState.update { it.copy(isLoading = false, error = null) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load series.") }
+            }
+        }
+    }
+
+    fun toggleInLibrary() {
+        val current = _uiState.value.work ?: return
+        viewModelScope.launch {
+            workDao.upsert(
+                current.copy(
+                    inLibrary = !current.inLibrary,
+                    updatedAtEpochMs = System.currentTimeMillis(),
+                ).toEntity(),
+            )
+        }
+    }
+
+    fun toggleDownload(entry: Entry) {
+        val work = _uiState.value.work ?: return
+        viewModelScope.launch {
+            if (entry.downloadState == DownloadState.DOWNLOADED) {
+                downloadManager.deleteDownload(work.id, entry.id)
+            } else {
+                downloadManager.enqueueDownload(
+                    sourceId = work.sourceId,
+                    workId = work.id,
+                    entryId = entry.id,
+                    entryKey = entry.sourceKey,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun WorkDetailScreen(
+    sourceId: String,
+    workKey: String,
+    onBack: () -> Unit,
+    onOpenReader: (sourceId: String, workId: String, entryId: String, entryKey: String, title: String) -> Unit,
+    viewModel: WorkDetailViewModel = hiltViewModel(),
+) {
+    LaunchedEffect(sourceId, workKey) {
+        viewModel.load(sourceId, workKey)
+    }
+
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(state.work?.title ?: "Series Details", maxLines = 1) },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        when {
+            state.isLoading && state.work == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            }
+            state.error != null && state.work == null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = state.error ?: "Error loading series",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+            else -> {
+                val work = state.work
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
+                    contentPadding = PaddingValues(bottom = 32.dp),
+                ) {
+                    if (work != null) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
+                                AsyncImage(
+                                    model = work.coverUrl,
+                                    contentDescription = work.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(width = 112.dp, height = 168.dp)
+                                        .clip(RoundedCornerShape(12.dp)),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = work.title,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    val subtitle = listOfNotNull(
+                                        work.publisher,
+                                        work.startYear?.toString(),
+                                        work.format.name.replace('_', ' '),
+                                    ).joinToString(" • ")
+                                    if (subtitle.isNotBlank()) {
+                                        Text(
+                                            text = subtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp),
+                                        )
+                                    }
+                                    if (work.authors.isNotEmpty()) {
+                                        Text(
+                                            text = "By ${work.authors.joinToString(", ")}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.padding(top = 6.dp),
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(onClick = viewModel::toggleInLibrary) {
+                                            Icon(
+                                                imageVector = if (work.inLibrary) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(if (work.inLibrary) "In Library" else "Add")
+                                        }
+                                        val firstUnread = state.entries.firstOrNull { !it.isRead } ?: state.entries.firstOrNull()
+                                        if (firstUnread != null) {
+                                            Button(
+                                                onClick = {
+                                                    onOpenReader(
+                                                        work.sourceId,
+                                                        work.id,
+                                                        firstUnread.id,
+                                                        firstUnread.sourceKey,
+                                                        firstUnread.title,
+                                                    )
+                                                },
+                                            ) {
+                                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Read")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!work.summary.isNullOrBlank()) {
+                            item {
+                                Text(
+                                    text = work.summary.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
+                        if (work.genres.isNotEmpty()) {
+                            item {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    work.genres.take(4).forEach { tag ->
+                                        AssistChip(onClick = {}, label = { Text(tag) })
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        Text(
+                            text = "Issues & Chapters (${state.entries.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        )
+                    }
+
+                    items(state.entries, key = { it.id }) { entry ->
+                        ListItem(
+                            modifier = Modifier.clickable {
+                                val w = work ?: return@clickable
+                                onOpenReader(w.sourceId, w.id, entry.id, entry.sourceKey, entry.title)
+                            },
+                            headlineContent = {
+                                Text(
+                                    text = entry.title,
+                                    fontWeight = if (entry.isRead) FontWeight.Normal else FontWeight.SemiBold,
+                                )
+                            },
+                            supportingContent = {
+                                if (entry.totalPages > 0) {
+                                    Column(modifier = Modifier.padding(top = 4.dp)) {
+                                        Text(
+                                            text = if (entry.isRead) {
+                                                "Completed"
+                                            } else {
+                                                "Page ${entry.lastPageRead + 1} of ${entry.totalPages}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { entry.progressFraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(top = 4.dp),
+                                        )
+                                    }
+                                }
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (entry.isRead) {
+                                        Icon(
+                                            Icons.Rounded.CheckCircle,
+                                            contentDescription = "Read",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                    }
+                                    when (entry.downloadState) {
+                                        DownloadState.QUEUED, DownloadState.DOWNLOADING -> {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier
+                                                    .padding(start = 8.dp)
+                                                    .size(20.dp),
+                                                strokeWidth = 2.dp,
+                                            )
+                                        }
+                                        DownloadState.DOWNLOADED -> {
+                                            IconButton(onClick = { viewModel.toggleDownload(entry) }) {
+                                                Icon(
+                                                    Icons.Rounded.DownloadDone,
+                                                    contentDescription = "Downloaded offline",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                        else -> {
+                                            IconButton(onClick = { viewModel.toggleDownload(entry) }) {
+                                                Icon(
+                                                    Icons.Rounded.Download,
+                                                    contentDescription = "Download offline",
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun String.stableId(): String =
+    MessageDigest.getInstance("SHA-1").digest(toByteArray()).joinToString("") { "%02x".format(it) }.take(20)

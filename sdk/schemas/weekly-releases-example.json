@@ -1,0 +1,17 @@
+{
+  "week": "2026-W51",
+  "releases": [
+    {
+      "id": "komibus-chronicles-2026-001",
+      "title": "Komibus Chronicles #1",
+      "seriesTitle": "Komibus Chronicles",
+      "startYear": 2026,
+      "publisher": "Komibus Open Press",
+      "issueNumber": "1",
+      "releaseDateIso": "2026-12-23",
+      "creators": ["Will", "Komibus Contributors"],
+      "characters": ["Koma", "Omnibus Prime", "Gutter Runner"],
+      "aliases": ["Komibus_Chronicles_01"]
+    }
+  ]
+}

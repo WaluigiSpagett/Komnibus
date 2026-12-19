@@ -1,0 +1,137 @@
+package app.komibus.source.selfhosted
+
+import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.EntryType
+import app.komibus.source.api.ComicSource
+import app.komibus.source.api.EntryStub
+import app.komibus.source.api.FilterList
+import app.komibus.source.api.ImageStream
+import app.komibus.source.api.PageSource
+import app.komibus.source.api.PagedResult
+import app.komibus.source.api.SourceCapability
+import app.komibus.source.api.WorkDetails
+import app.komibus.source.api.WorkStub
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Credentials
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayInputStream
+
+/**
+ * Generic OPDS 1.2 + OPDS-PSE (Page Streaming Extension) source supporting Kavita, Ubooquity, Calibre-Web, etc.
+ */
+class OpdsComicSource(
+    private val config: SelfHostedServerConfig,
+    private val okHttpClient: OkHttpClient,
+) : ComicSource {
+
+    override val id: String = "${SelfHostedSourceDriver.DRIVER_ID}:opds:${config.id}"
+    override val driverId: String = SelfHostedSourceDriver.DRIVER_ID
+    override val name: String = config.name
+    override val language: String = "all"
+    override val formatHints: Set<ComicFormat> = setOf(
+        ComicFormat.WESTERN_COMIC,
+        ComicFormat.MANGA,
+        ComicFormat.WEBTOON,
+    )
+    override val capabilities: Set<SourceCapability> = setOf(
+        SourceCapability.POPULAR,
+        SourceCapability.LATEST,
+        SourceCapability.AUTH,
+    )
+
+    override suspend fun getPopular(page: Int): PagedResult<WorkStub> = fetchCatalog(config.baseUrl)
+    override suspend fun getLatest(page: Int): PagedResult<WorkStub> = fetchCatalog(config.baseUrl)
+    override suspend fun search(query: String, filters: FilterList, page: Int): PagedResult<WorkStub> {
+        val catalog = fetchCatalog(config.baseUrl)
+        val needle = query.trim().lowercase()
+        return catalog.copy(items = catalog.items.filter { it.title.lowercase().contains(needle) })
+    }
+
+    private suspend fun fetchCatalog(url: String): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
+        val feed = fetchFeed(url)
+        val works = feed.entries.mapNotNull { entry ->
+            val targetUrl = entry.navigationUrl ?: entry.pageStreamTemplateUrl ?: entry.acquisitionUrl ?: return@mapNotNull null
+            WorkStub(
+                sourceId = id,
+                sourceKey = targetUrl,
+                title = entry.title,
+                coverUrl = entry.thumbnailUrl,
+            )
+        }
+        PagedResult(items = works, hasNextPage = feed.nextPageUrl != null)
+    }
+
+    override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
+        val feed = fetchFeed(workKey)
+        WorkDetails(
+            sourceId = id,
+            sourceKey = workKey,
+            title = feed.title,
+            coverUrl = feed.entries.firstOrNull()?.thumbnailUrl,
+            summary = feed.entries.firstOrNull()?.summary,
+            authors = feed.entries.firstOrNull()?.authors ?: emptyList(),
+        )
+    }
+
+    override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
+        val feed = fetchFeed(workKey)
+        feed.entries.mapIndexedNotNull { idx, entry ->
+            val pse = entry.pageStreamTemplateUrl ?: return@mapIndexedNotNull null
+            val count = entry.pageStreamCount ?: 0
+            EntryStub(
+                sourceKey = "$count::$pse",
+                title = entry.title,
+                number = (idx + 1).toFloat(),
+                type = EntryType.ISSUE,
+            )
+        }
+    }
+
+    override suspend fun getPageList(entryKey: String): List<PageSource> {
+        val sep = entryKey.indexOf("::")
+        if (sep <= 0) return emptyList()
+        val count = entryKey.substring(0, sep).toIntOrNull() ?: return emptyList()
+        val template = entryKey.substring(sep + 2)
+        return (0 until count).map { idx ->
+            val url = template
+                .replace("{pageNumber}", idx.toString())
+                .replace("{maxWidth}", "2048")
+            PageSource(index = idx, imageUrl = url, headers = authHeaders())
+        }
+    }
+
+    override suspend fun fetchPageStream(page: PageSource): ImageStream = withContext(Dispatchers.IO) {
+        val url = page.imageUrl ?: throw IllegalArgumentException("OPDS page missing imageUrl")
+        okHttpClient.newCall(buildRequest(url)).execute().use { resp ->
+            check(resp.isSuccessful) { "OPDS HTTP ${resp.code} for $url" }
+            val bytes = resp.body?.bytes() ?: ByteArray(0)
+            ImageStream(
+                stream = ByteArrayInputStream(bytes),
+                mimeType = resp.header("Content-Type"),
+                contentLength = bytes.size.toLong(),
+            )
+        }
+    }
+
+    private fun fetchFeed(url: String): OpdsFeed {
+        okHttpClient.newCall(buildRequest(url)).execute().use { resp ->
+            check(resp.isSuccessful) { "OPDS HTTP ${resp.code} for $url" }
+            val bodyStream = resp.body?.byteStream() ?: ByteArrayInputStream(ByteArray(0))
+            return OpdsParser.parse(bodyStream, url)
+        }
+    }
+
+    private fun authHeaders(): Map<String, String> = buildMap {
+        val user = config.username?.takeIf { it.isNotBlank() } ?: return@buildMap
+        val pass = config.passwordOrApiKey ?: ""
+        put("Authorization", Credentials.basic(user, pass))
+    }
+
+    private fun buildRequest(url: String): Request {
+        val builder = Request.Builder().url(url)
+        authHeaders().forEach { (k, v) -> builder.header(k, v) }
+        return builder.build()
+    }
+}

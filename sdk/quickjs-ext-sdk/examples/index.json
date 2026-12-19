@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "repoName": "Example Komibus QuickJS Plugin Repo",
+  "plugins": [
+    {
+      "id": "starter-public-domain",
+      "name": "Starter Open Catalog",
+      "versionName": "1.0.0",
+      "versionCode": 1,
+      "languages": ["en"],
+      "scriptUrl": "plugins/starter-plugin.js",
+      "iconUrl": "icons/starter.png",
+      "sha256": ""
+    }
+  ]
+}
