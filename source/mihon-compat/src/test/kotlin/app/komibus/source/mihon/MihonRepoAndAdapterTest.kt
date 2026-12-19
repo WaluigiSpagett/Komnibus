@@ -16,25 +16,67 @@ import rx.Observable
 class MihonRepoAndAdapterTest {
 
     @Test
-    fun `normalizes index_pb, blob, and bare Mihon repo URLs into index_min_json candidates`() {
+    fun `normalizes index_pb, blob, and bare Mihon repo URLs into json candidates`() {
+        assertEquals(
+            listOf(
+                "https://github.com/example/ext/raw/repo/index.json",
+                "https://github.com/example/ext/raw/repo/index.min.json",
+            ),
+            MihonRepoIndexParser.candidateJsonIndexUrls("https://github.com/example/ext/raw/repo/index.pb"),
+        )
         assertEquals(
             listOf(
                 "https://github.com/example/ext/raw/repo/index.min.json",
                 "https://github.com/example/ext/raw/repo/index.json",
             ),
-            MihonRepoIndexParser.candidateJsonIndexUrls("https://github.com/example/ext/raw/repo/index.pb"),
-        )
-        assertEquals(
-            listOf("https://github.com/example/ext/raw/repo/index.min.json"),
             MihonRepoIndexParser.candidateJsonIndexUrls("https://github.com/example/ext/blob/repo/index.min.json"),
         )
         assertEquals(
             listOf(
-                "https://repo.example.org/extensions/index.min.json",
                 "https://repo.example.org/extensions/index.json",
+                "https://repo.example.org/extensions/index.min.json",
             ),
             MihonRepoIndexParser.candidateJsonIndexUrls("https://repo.example.org/extensions/"),
         )
+    }
+
+    @Test
+    fun `parses Mihon v2 index_json wrapper object manifest`() {
+        val rawV2 = """
+            {
+              "name": "Example Repo",
+              "signingKey": "abc123",
+              "extensionList": {
+                "extensions": [
+                  {
+                    "name": "AchyManga",
+                    "packageName": "eu.kanade.tachiyomi.extension.all.achymanga",
+                    "resources": {
+                      "apkUrl": "https://cdn.example.org/apk/achymanga-v1.6.1.apk",
+                      "iconUrl": "https://cdn.example.org/icon/achymanga.png"
+                    },
+                    "versionCode": "106001",
+                    "versionName": "1.6.1",
+                    "sources": [
+                      { "id": "1", "name": "AchyManga", "language": "es", "homeUrl": "https://example.org" },
+                      { "id": "2", "name": "AchyManga", "language": "en", "homeUrl": "https://example.org" }
+                    ]
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val list = MihonRepoIndexParser.parse(rawV2, "https://github.com/example/ext/raw/repo/index.json")
+        assertEquals(1, list.size)
+        val ext = list.first()
+        assertEquals("eu.kanade.tachiyomi.extension.all.achymanga", ext.id)
+        assertEquals("AchyManga", ext.name)
+        assertEquals("1.6.1", ext.versionName)
+        assertEquals(106001L, ext.versionCode)
+        assertEquals(listOf("es", "en"), ext.languages)
+        assertEquals("https://cdn.example.org/apk/achymanga-v1.6.1.apk", ext.downloadUrl)
+        assertEquals("https://cdn.example.org/icon/achymanga.png", ext.iconUrl)
     }
 
     @Test

@@ -4,6 +4,8 @@ import app.komibus.source.api.ExtensionPackage
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+// ---- Classic Mihon / Tachiyomi v1 (`index.min.json` JSON Array) ----
+
 @Serializable
 data class MihonRepoExtensionDto(
     val name: String,
@@ -24,51 +26,102 @@ data class MihonRepoSourceStubDto(
     val baseUrl: String = "",
 )
 
+// ---- Modern Mihon v2 (`index.json` Wrapper Object) ----
+
+@Serializable
+data class MihonRepoV2ManifestDto(
+    val name: String = "",
+    val signingKey: String? = null,
+    val extensionList: MihonRepoV2ExtensionListDto = MihonRepoV2ExtensionListDto(),
+    val extensions: List<MihonRepoV2ExtensionDto> = emptyList(),
+)
+
+@Serializable
+data class MihonRepoV2ExtensionListDto(
+    val extensions: List<MihonRepoV2ExtensionDto> = emptyList(),
+)
+
+@Serializable
+data class MihonRepoV2ExtensionDto(
+    val name: String,
+    val packageName: String,
+    val resources: MihonRepoV2ResourcesDto = MihonRepoV2ResourcesDto(),
+    val versionCode: String = "1",
+    val versionName: String = "1.0",
+    val sources: List<MihonRepoV2SourceDto> = emptyList(),
+)
+
+@Serializable
+data class MihonRepoV2ResourcesDto(
+    val apkUrl: String = "",
+    val iconUrl: String? = null,
+)
+
+@Serializable
+data class MihonRepoV2SourceDto(
+    val id: String = "",
+    val name: String = "",
+    val language: String = "en",
+    val homeUrl: String = "",
+)
+
 /**
- * Parses standard Mihon / Keiyoushi `index.min.json` extension repository feeds.
+ * Parses both:
+ * 1. Classic Mihon / Tachiyomi v1 `index.min.json` (JSON array)
+ * 2. Modern Mihon v2 `index.json` (`{ "name": ..., "extensionList": { "extensions": [...] } }`)
  */
 object MihonRepoIndexParser {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
      * Normalizes user-pasted Mihon repository URLs:
-     * - Converts `.../index.pb` (Protobuf index) to companion `.../index.min.json` and `.../index.json`
+     * - Converts `.../index.pb` (Protobuf index) to companion `.../index.json` and `.../index.min.json`
      * - Converts GitHub `/blob/` links to `/raw/`
-     * - Appends `/index.min.json` if the user pasted a bare repo directory URL
+     * - Appends `/index.json` and `/index.min.json` if the user pasted a bare repo directory URL
      */
     fun candidateJsonIndexUrls(rawUrl: String): List<String> {
         var normalized = rawUrl.trim().removeSuffix("/")
         if (normalized.isEmpty()) return emptyList()
-        // Convert github.com/<org>/<repo>/blob/<branch>/... -> github.com/<org>/<repo>/raw/<branch>/...
         if (normalized.startsWith("https://github.com/") && normalized.contains("/blob/")) {
             normalized = normalized.replaceFirst("/blob/", "/raw/")
         }
         return when {
             normalized.endsWith("/index.pb", ignoreCase = true) -> {
-                val base = normalized.removeSuffix("/index.pb").removeSuffix("/INDEX.PB")
-                listOf("$base/index.min.json", "$base/index.json")
+                val base = normalized.substringBeforeLast('/')
+                listOf("$base/index.json", "$base/index.min.json")
             }
             normalized.endsWith(".pb", ignoreCase = true) -> {
                 val base = normalized.substringBeforeLast('/')
-                listOf("$base/index.min.json", "$base/index.json")
+                listOf("$base/index.json", "$base/index.min.json")
+            }
+            normalized.endsWith("/index.min.json", ignoreCase = true) -> {
+                val base = normalized.substringBeforeLast('/')
+                listOf(normalized, "$base/index.json")
             }
             normalized.endsWith(".json", ignoreCase = true) -> listOf(normalized)
-            else -> listOf("$normalized/index.min.json", "$normalized/index.json")
+            else -> listOf("$normalized/index.json", "$normalized/index.min.json")
         }.distinct()
     }
 
     fun parse(rawJson: String, indexUrl: String): List<ExtensionPackage> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return emptyList()
         val baseRepoUrl = indexUrl.substringBeforeLast('/', indexUrl)
+
+        return if (trimmed.startsWith("{")) {
+            parseV2Object(trimmed, baseRepoUrl)
+        } else {
+            parseV1Array(trimmed, baseRepoUrl)
+        }
+    }
+
+    private fun parseV1Array(rawJson: String, baseRepoUrl: String): List<ExtensionPackage> {
         val dtos = json.decodeFromString<List<MihonRepoExtensionDto>>(rawJson)
         return dtos.map { dto ->
-            val apkUrl = if (dto.apk.startsWith("http://") || dto.apk.startsWith("https://")) {
-                dto.apk
-            } else {
-                "$baseRepoUrl/apk/${dto.apk}"
-            }
+            val apkUrl = resolveUrl(dto.apk, "$baseRepoUrl/apk/${dto.apk}")
             val iconUrl = "$baseRepoUrl/icon/${dto.pkg}.png"
             val langs = if (dto.sources.isNotEmpty()) {
-                dto.sources.map { it.lang }.distinct()
+                dto.sources.map { it.lang }.filter { it.isNotBlank() }.distinct()
             } else {
                 listOf(dto.lang)
             }
@@ -78,10 +131,42 @@ object MihonRepoIndexParser {
                 name = dto.name.removePrefix("Tachiyomi: ").removePrefix("Mihon: "),
                 versionName = dto.version,
                 versionCode = dto.code,
+                languages = langs.ifEmpty { listOf("all") },
+                downloadUrl = apkUrl,
+                iconUrl = iconUrl,
+            )
+        }
+    }
+
+    private fun parseV2Object(rawJson: String, baseRepoUrl: String): List<ExtensionPackage> {
+        val manifest = json.decodeFromString<MihonRepoV2ManifestDto>(rawJson)
+        val rawList = manifest.extensionList.extensions.ifEmpty { manifest.extensions }
+        return rawList.mapNotNull { dto ->
+            val rawApk = dto.resources.apkUrl.trim()
+            if (rawApk.isBlank()) return@mapNotNull null
+            val apkUrl = resolveUrl(rawApk, "$baseRepoUrl/apk/$rawApk")
+            val iconUrl = dto.resources.iconUrl?.takeIf { it.isNotBlank() }?.let { rawIcon ->
+                resolveUrl(rawIcon, "$baseRepoUrl/icon/${dto.packageName}.png")
+            }
+            val langs = dto.sources
+                .map { it.language.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .ifEmpty { listOf("all") }
+
+            ExtensionPackage(
+                id = dto.packageName,
+                driverId = MihonSourceDriver.DRIVER_ID,
+                name = dto.name.removePrefix("Tachiyomi: ").removePrefix("Mihon: "),
+                versionName = dto.versionName,
+                versionCode = dto.versionCode.toLongOrNull() ?: 1L,
                 languages = langs,
                 downloadUrl = apkUrl,
                 iconUrl = iconUrl,
             )
         }
     }
+
+    private fun resolveUrl(raw: String, fallback: String): String =
+        if (raw.startsWith("http://") || raw.startsWith("https://")) raw else fallback
 }
