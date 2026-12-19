@@ -10,13 +10,37 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -85,12 +109,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.komibus.core.database.dao.EntryDao
+import app.komibus.core.database.dao.ReadingGuideDao
 import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.Entry
 import app.komibus.core.model.PanelBox
+import app.komibus.core.model.ReaderColorFilter
+import app.komibus.core.model.ReadingGuideItem
 import app.komibus.core.model.ReadingMode
 import app.komibus.engine.downloader.KomibusDownloadManager
 import app.komibus.engine.reader.DecodedPage
@@ -99,7 +126,10 @@ import app.komibus.engine.reader.PageDimensions
 import app.komibus.engine.reader.PageSpreadPlanner
 import app.komibus.engine.reader.ReaderSpread
 import app.komibus.engine.reader.pageCurlEffect
+import app.komibus.engine.resolver.ResolvedIssueCandidate
+import app.komibus.engine.resolver.SmartSourceResolver
 import app.komibus.engine.smartpanel.HybridSmartPanelEngine
+import app.komibus.engine.smartpanel.MlModelStatus
 import app.komibus.source.api.ComicSource
 import app.komibus.source.api.EntryStub
 import app.komibus.source.api.FilterList
@@ -123,6 +153,18 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
+data class GuideEventContext(
+    val guideId: String,
+    val guideTitle: String,
+    val currentItem: ReadingGuideItem,
+    val nextItem: ReadingGuideItem?,
+    val currentStepNumber: Int,
+    val totalSteps: Int,
+    val isResolvingNext: Boolean = false,
+    val nextCandidate: ResolvedIssueCandidate? = null,
+    val nextResolveAttempted: Boolean = false,
+)
+
 data class ReaderUiState(
     val isLoading: Boolean = true,
     val error: String? = null,
@@ -138,10 +180,20 @@ data class ReaderUiState(
     val autoDetectSpreads: Boolean = true,
     val keepScreenOn: Boolean = true,
     val volumeKeyNavigation: Boolean = false,
+    val cropBorders: Boolean = false,
+    val cropGeneration: Int = 0,
+    val colorFilter: ReaderColorFilter = ReaderColorFilter.NONE,
+    val brightnessDim: Float = 0f,
+    val smartPanelMlEnabled: Boolean = false,
     val previousEntry: Entry? = null,
     val nextEntry: Entry? = null,
+    val guideContext: GuideEventContext? = null,
+    val showEndOfIssueBanner: Boolean = false,
     val dimensionsByPage: Map<Int, PageDimensions> = emptyMap(),
 ) {
+    val isOnLastPage: Boolean
+        get() = pages.isNotEmpty() && currentPageIndex >= pages.lastIndex
+
     val spreads: List<ReaderSpread>
         get() = PageSpreadPlanner.plan(
             pageCount = pages.size,
@@ -157,6 +209,8 @@ class ReaderViewModel @Inject constructor(
     private val sourceRegistry: SourceRegistry,
     private val workDao: WorkDao,
     private val entryDao: EntryDao,
+    private val readingGuideDao: ReadingGuideDao,
+    private val smartSourceResolver: SmartSourceResolver,
     private val preferencesRepository: UserPreferencesRepository,
     private val downloadManager: KomibusDownloadManager,
     private val smartPanelEngine: HybridSmartPanelEngine,
@@ -165,10 +219,13 @@ class ReaderViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
+    val mlModelStatus: StateFlow<MlModelStatus> = smartPanelEngine.mlModelStatus
+
     var pipeline: PageBitmapPipeline? = null
         private set
 
     private var activeEntryId: String? = null
+    private var completedGuideItemIds = mutableSetOf<String>()
 
     fun open(
         sourceId: String,
@@ -176,14 +233,26 @@ class ReaderViewModel @Inject constructor(
         entryId: String,
         entryKey: String,
         title: String,
+        guideId: String? = null,
+        guideItemId: String? = null,
     ) {
-        if (activeEntryId == entryId && pipeline != null) return
+        if (activeEntryId == entryId && pipeline != null && _uiState.value.guideContext?.currentItem?.id == guideItemId) return
         activeEntryId = entryId
         pipeline?.clear()
         pipeline = null
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, sourceId = sourceId, workId = workId, title = title) }
+            _uiState.update {
+                it.copy(
+                    isLoading = true,
+                    error = null,
+                    sourceId = sourceId,
+                    workId = workId,
+                    title = title,
+                    showEndOfIssueBanner = false,
+                    dimensionsByPage = emptyMap(),
+                )
+            }
             val offlineArchive = downloadManager.getOfflineArchive(workId, entryId)
             val source: ComicSource? = if (offlineArchive != null) {
                 OfflineCbzSource(offlineArchive)
@@ -203,6 +272,12 @@ class ReaderViewModel @Inject constructor(
                 val prevEntry = if (siblingIdx > 0) siblings[siblingIdx - 1] else null
                 val nextEntry = if (siblingIdx >= 0 && siblingIdx + 1 < siblings.size) siblings[siblingIdx + 1] else null
 
+                val guideCtx = if (guideId != null && guideItemId != null) {
+                    loadGuideEventContext(guideId, guideItemId, entryId)
+                } else {
+                    null
+                }
+
                 val savedEntry = entryDao.getById(entryId)
                 val mode = work?.readingModeOverride ?: prefs.defaultWesternReadingMode
                 val pageList = source.getPageList(entryKey)
@@ -211,10 +286,12 @@ class ReaderViewModel @Inject constructor(
                     source = source,
                     pages = pageList,
                     scope = viewModelScope,
+                    cropBorders = prefs.cropBorders,
                 )
                 pipeline = newPipeline
                 newPipeline.prefetchAround(resumePage, radius = 2, sliceForWebtoon = mode.isVertical)
 
+                val onFinalPage = pageList.isNotEmpty() && resumePage >= pageList.lastIndex
                 _uiState.update {
                     it.copy(
                         isLoading = false,
@@ -225,8 +302,14 @@ class ReaderViewModel @Inject constructor(
                         autoDetectSpreads = prefs.autoDetectSpreads,
                         keepScreenOn = prefs.keepScreenOn,
                         volumeKeyNavigation = prefs.volumeKeyNavigation,
+                        cropBorders = prefs.cropBorders,
+                        colorFilter = prefs.readerColorFilter,
+                        brightnessDim = prefs.readerBrightnessDim,
+                        smartPanelMlEnabled = prefs.smartPanelMlEnabled,
                         previousEntry = prevEntry,
                         nextEntry = nextEntry,
+                        guideContext = guideCtx,
+                        showEndOfIssueBanner = onFinalPage && (guideCtx != null || nextEntry != null),
                     )
                 }
                 if (pageList.isNotEmpty()) {
@@ -235,14 +318,102 @@ class ReaderViewModel @Inject constructor(
                         page = resumePage,
                         totalPages = pageList.size,
                         panelIndex = 0,
-                        isRead = resumePage >= pageList.size - 1,
+                        isRead = onFinalPage,
                         timestampMs = System.currentTimeMillis(),
                     )
+                    if (onFinalPage) {
+                        markActiveGuideStepCompleted()
+                    }
+                    if (guideCtx?.nextItem != null && resumePage >= (pageList.lastIndex - 1).coerceAtLeast(0)) {
+                        resolveNextGuideStep()
+                    }
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, error = err.message ?: "Unable to open issue.") }
             }
         }
+    }
+
+    private suspend fun loadGuideEventContext(
+        guideId: String,
+        guideItemId: String,
+        entryId: String,
+    ): GuideEventContext? {
+        val guide = readingGuideDao.observeGuide(guideId).firstOrNull()?.toDomain() ?: return null
+        val orderedItems = readingGuideDao.observeGuideItems(guideId).first().map { it.toDomain() }
+        val idx = orderedItems.indexOfFirst { it.id == guideItemId }
+        if (idx < 0) return null
+        runCatching { readingGuideDao.bindEntry(guideItemId, entryId) }
+        return GuideEventContext(
+            guideId = guide.id,
+            guideTitle = guide.title,
+            currentItem = orderedItems[idx],
+            nextItem = orderedItems.getOrNull(idx + 1),
+            currentStepNumber = idx + 1,
+            totalSteps = orderedItems.size,
+        )
+    }
+
+    private fun markActiveGuideStepCompleted() {
+        val ctx = _uiState.value.guideContext ?: return
+        if (!completedGuideItemIds.add(ctx.currentItem.id)) return
+        viewModelScope.launch {
+            runCatching {
+                readingGuideDao.setItemCompleted(ctx.currentItem.id, true)
+                readingGuideDao.recomputeProgress(ctx.guideId)
+            }
+        }
+    }
+
+    fun resolveNextGuideStep(force: Boolean = false) {
+        val ctx = _uiState.value.guideContext ?: return
+        val next = ctx.nextItem ?: return
+        if (!force && (ctx.isResolvingNext || ctx.nextResolveAttempted)) return
+
+        _uiState.update { state ->
+            state.copy(
+                guideContext = state.guideContext?.copy(
+                    isResolvingNext = true,
+                    nextResolveAttempted = true,
+                ),
+            )
+        }
+        viewModelScope.launch {
+            val best = runCatching { smartSourceResolver.resolve(next.canonical).firstOrNull() }.getOrNull()
+            _uiState.update { state ->
+                val cur = state.guideContext ?: return@update state
+                if (cur.nextItem?.id != next.id) return@update state
+                state.copy(
+                    guideContext = cur.copy(
+                        isResolvingNext = false,
+                        nextCandidate = best,
+                        nextResolveAttempted = true,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun openNextInEvent() {
+        val ctx = _uiState.value.guideContext ?: return
+        val nextItem = ctx.nextItem ?: return
+        val candidate = ctx.nextCandidate ?: return
+        markActiveGuideStepCompleted()
+        val resolvedWorkId = candidate.existingWorkId ?: "${candidate.sourceId}::${candidate.workKey}"
+        val resolvedEntryId = candidate.existingEntryId ?: "${resolvedWorkId}::${candidate.entryKey}"
+        open(
+            sourceId = candidate.sourceId,
+            workId = resolvedWorkId,
+            entryId = resolvedEntryId,
+            entryKey = candidate.entryKey,
+            title = candidate.entryTitle,
+            guideId = ctx.guideId,
+            guideItemId = nextItem.id,
+        )
+    }
+
+    fun dismissEndOfIssueBanner() {
+        _uiState.update { it.copy(showEndOfIssueBanner = false) }
     }
 
     suspend fun loadDecodedPage(pageIndex: Int): DecodedPage? {
@@ -289,8 +460,22 @@ class ReaderViewModel @Inject constructor(
         val total = _uiState.value.pages.size
         if (total <= 0) return
         val clamped = pageIndex.coerceIn(0, total - 1)
-        _uiState.update { it.copy(currentPageIndex = clamped, currentPanelIndex = 0) }
+        val reachedLast = clamped >= total - 1
+        _uiState.update { state ->
+            state.copy(
+                currentPageIndex = clamped,
+                currentPanelIndex = 0,
+                showEndOfIssueBanner = reachedLast && (state.guideContext != null || state.nextEntry != null),
+            )
+        }
         pipeline?.prefetchAround(clamped, radius = 2, sliceForWebtoon = _uiState.value.readingMode.isVertical)
+
+        if (reachedLast) {
+            markActiveGuideStepCompleted()
+        }
+        if (clamped >= (total - 2).coerceAtLeast(0) && _uiState.value.guideContext?.nextItem != null) {
+            resolveNextGuideStep()
+        }
 
         val entryId = activeEntryId ?: return
         viewModelScope.launch {
@@ -299,7 +484,7 @@ class ReaderViewModel @Inject constructor(
                 page = clamped,
                 totalPages = total,
                 panelIndex = 0,
-                isRead = clamped >= total - 1,
+                isRead = reachedLast,
                 timestampMs = System.currentTimeMillis(),
             )
         }
@@ -321,6 +506,60 @@ class ReaderViewModel @Inject constructor(
     fun setKeepScreenOn(enabled: Boolean) {
         _uiState.update { it.copy(keepScreenOn = enabled) }
         viewModelScope.launch { preferencesRepository.setKeepScreenOn(enabled) }
+    }
+
+    suspend fun loadThumbnail(pageIndex: Int): android.graphics.Bitmap? =
+        pipeline?.loadThumbnail(pageIndex)
+
+    fun setCropBorders(enabled: Boolean) {
+        pipeline?.let { pipe ->
+            pipe.cropBorders = enabled
+            pipe.invalidatePages()
+        }
+        _uiState.update {
+            it.copy(
+                cropBorders = enabled,
+                cropGeneration = it.cropGeneration + 1,
+                dimensionsByPage = emptyMap(),
+            )
+        }
+        pipeline?.prefetchAround(_uiState.value.currentPageIndex, radius = 2, sliceForWebtoon = _uiState.value.readingMode.isVertical)
+        viewModelScope.launch { preferencesRepository.setCropBorders(enabled) }
+    }
+
+    fun setColorFilter(filter: ReaderColorFilter) {
+        _uiState.update { it.copy(colorFilter = filter) }
+        viewModelScope.launch { preferencesRepository.setReaderColorFilter(filter) }
+    }
+
+    fun setBrightnessDim(dim: Float) {
+        val clamped = dim.coerceIn(0f, 0.75f)
+        _uiState.update { it.copy(brightnessDim = clamped) }
+        viewModelScope.launch { preferencesRepository.setReaderBrightnessDim(clamped) }
+    }
+
+    fun setSmartPanelMlEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(smartPanelMlEnabled = enabled, cropGeneration = it.cropGeneration + 1) }
+        viewModelScope.launch {
+            preferencesRepository.setSmartPanelMlEnabled(enabled)
+            smartPanelEngine.clearCache()
+        }
+    }
+
+    fun downloadMlModel(url: String) {
+        viewModelScope.launch {
+            val res = smartPanelEngine.downloadMlModel(url)
+            if (res.isSuccess) {
+                _uiState.update { it.copy(smartPanelMlEnabled = true, cropGeneration = it.cropGeneration + 1) }
+            }
+        }
+    }
+
+    fun deleteMlModel() {
+        viewModelScope.launch {
+            smartPanelEngine.deleteMlModel()
+            _uiState.update { it.copy(smartPanelMlEnabled = false, cropGeneration = it.cropGeneration + 1) }
+        }
     }
 
     fun setVolumeKeyNavigation(enabled: Boolean) {
@@ -353,14 +592,17 @@ fun ReaderScreen(
     entryId: String,
     entryKey: String,
     title: String,
+    guideId: String? = null,
+    guideItemId: String? = null,
     onBack: () -> Unit,
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
-    LaunchedEffect(sourceId, workId, entryId, entryKey) {
-        viewModel.open(sourceId, workId, entryId, entryKey, title)
+    LaunchedEffect(sourceId, workId, entryId, entryKey, guideId, guideItemId) {
+        viewModel.open(sourceId, workId, entryId, entryKey, title, guideId, guideItemId)
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val mlModelStatus by viewModel.mlModelStatus.collectAsStateWithLifecycle()
     var showHud by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
@@ -431,6 +673,8 @@ fun ReaderScreen(
             state.readingMode.isVertical -> {
                 WebtoonVerticalReader(
                     pageCount = state.pages.size,
+                    cropGeneration = state.cropGeneration,
+                    colorFilter = state.colorFilter.toComposeColorFilter(),
                     loadPage = viewModel::loadDecodedPage,
                     onCurrentPageChanged = viewModel::onPageSelected,
                     onToggleHud = { showHud = !showHud },
@@ -441,6 +685,8 @@ fun ReaderScreen(
                     pageCount = state.pages.size,
                     currentPageIndex = state.currentPageIndex,
                     isRtl = state.readingMode.isRtl,
+                    cropGeneration = state.cropGeneration,
+                    colorFilter = state.colorFilter.toComposeColorFilter(),
                     loadPage = viewModel::loadDecodedPage,
                     loadPanels = viewModel::loadPanelsForPage,
                     onPageSelected = viewModel::onPageSelected,
@@ -454,11 +700,22 @@ fun ReaderScreen(
                     currentPageIndex = state.currentPageIndex,
                     isRtl = state.readingMode.isRtl,
                     pageCurlEnabled = state.pageCurlEnabled,
+                    cropGeneration = state.cropGeneration,
+                    colorFilter = state.colorFilter.toComposeColorFilter(),
                     loadPage = viewModel::loadDecodedPage,
                     onPageSelected = viewModel::onPageSelected,
                     onToggleHud = { showHud = !showHud },
                 )
             }
+        }
+
+        // Night dimmer overlay sits above comic pages and below HUD controls
+        if (state.brightnessDim > 0.01f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = state.brightnessDim)),
+            )
         }
 
         // Top HUD (dark scrim extends cleanly behind the status bar)
@@ -483,10 +740,18 @@ fun ReaderScreen(
                 title = {
                     Column {
                         Text(state.title, maxLines = 1, style = MaterialTheme.typography.titleMedium)
+                        val subtitle = state.guideContext?.let { ctx ->
+                            "EVENT ${ctx.currentStepNumber}/${ctx.totalSteps} • ${ctx.guideTitle}"
+                        } ?: state.readingMode.displayLabel()
                         Text(
-                            text = state.readingMode.displayLabel(),
+                            text = subtitle,
+                            maxLines = 1,
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.75f),
+                            color = if (state.guideContext != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White.copy(alpha = 0.75f)
+                            },
                         )
                     }
                 },
@@ -502,6 +767,31 @@ fun ReaderScreen(
                 },
                 )
             }
+        }
+
+        // "Next in Event" / End-of-Issue Cross-Series Transition Overlay
+        AnimatedVisibility(
+            visible = state.showEndOfIssueBanner && (state.guideContext != null || state.nextEntry != null),
+            enter = fadeIn(tween(130)),
+            exit = fadeOut(tween(90)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (showHud) 224.dp else 32.dp,
+                )
+                .navigationBarsPadding(),
+        ) {
+            EndOfIssueTransitionCard(
+                guideContext = state.guideContext,
+                nextEntry = state.nextEntry,
+                onOpenNextInEvent = viewModel::openNextInEvent,
+                onRetryResolve = { viewModel.resolveNextGuideStep(force = true) },
+                onOpenNextSibling = { entry -> viewModel.openSibling(entry) },
+                onBackToGuide = onBack,
+                onDismiss = viewModel::dismissEndOfIssueBanner,
+            )
         }
 
         // Bottom Scrubber HUD
@@ -546,6 +836,12 @@ fun ReaderScreen(
                             )
                         }
                     }
+                    PageThumbnailScrubberStrip(
+                        pageCount = state.pages.size,
+                        currentPageIndex = state.currentPageIndex,
+                        loadThumbnail = viewModel::loadThumbnail,
+                        onSelectPage = viewModel::onPageSelected,
+                    )
                     Slider(
                         value = state.currentPageIndex.toFloat(),
                         onValueChange = { viewModel.onPageSelected(it.roundToInt()) },
@@ -584,6 +880,7 @@ fun ReaderScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -656,6 +953,140 @@ fun ReaderScreen(
                         onCheckedChange = viewModel::setVolumeKeyNavigation,
                     )
                 }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Auto-Crop Uniform Page Margins")
+                    Switch(
+                        checked = state.cropBorders,
+                        onCheckedChange = viewModel::setCropBorders,
+                    )
+                }
+
+                Text("Color Filter", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(ReaderColorFilter.entries) { filter ->
+                        FilterChip(
+                            selected = state.colorFilter == filter,
+                            onClick = { viewModel.setColorFilter(filter) },
+                            label = { Text(filter.shortLabel()) },
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Night Brightness Dimmer")
+                        Text(
+                            text = "${(state.brightnessDim * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    Slider(
+                        value = state.brightnessDim,
+                        onValueChange = viewModel::setBrightnessDim,
+                        valueRange = 0f..0.75f,
+                    )
+                }
+
+                HorizontalDivider()
+                Text(
+                    text = "Smart Panel ML Detector (Optional ONNX)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                var modelUrlInput by remember { mutableStateOf("") }
+                when (val ml = mlModelStatus) {
+                    is MlModelStatus.NotInstalled -> {
+                        Text(
+                            text = "Fast Classic CV (~15ms) is active. Optionally install any YOLOv8/v11 comic-panel .onnx model for borderless spreads.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = modelUrlInput,
+                            onValueChange = { modelUrlInput = it },
+                            label = { Text("ONNX Model URL (.onnx)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            enabled = modelUrlInput.isNotBlank(),
+                            onClick = { viewModel.downloadMlModel(modelUrlInput) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Download & Verify ONNX Model")
+                        }
+                    }
+                    is MlModelStatus.Downloading -> {
+                        Text(
+                            text = "Downloading ONNX model... ${(ml.progressFraction * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LinearProgressIndicator(
+                            progress = { ml.progressFraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    is MlModelStatus.Installed -> {
+                        val mb = "%.1f MB".format(ml.fileSizeBytes / (1024f * 1024f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Use ONNX ML for Borderless Pages")
+                                Text(
+                                    text = "Model installed ($mb)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Switch(
+                                checked = state.smartPanelMlEnabled,
+                                onCheckedChange = viewModel::setSmartPanelMlEnabled,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::deleteMlModel,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Remove ONNX Model")
+                        }
+                    }
+                    is MlModelStatus.Error -> {
+                        Text(
+                            text = ml.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        OutlinedTextField(
+                            value = modelUrlInput,
+                            onValueChange = { modelUrlInput = it },
+                            label = { Text("ONNX Model URL (.onnx)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            enabled = modelUrlInput.isNotBlank(),
+                            onClick = { viewModel.downloadMlModel(modelUrlInput) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Retry Download")
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(20.dp))
             }
         }
@@ -668,6 +1099,8 @@ private fun PagedSpreadReader(
     currentPageIndex: Int,
     isRtl: Boolean,
     pageCurlEnabled: Boolean,
+    cropGeneration: Int,
+    colorFilter: ColorFilter?,
     loadPage: suspend (Int) -> DecodedPage?,
     onPageSelected: (Int) -> Unit,
     onToggleHud: () -> Unit,
@@ -679,8 +1112,13 @@ private fun PagedSpreadReader(
 
     val scope = rememberCoroutineScope()
     val curlProgress = remember { Animatable(0f) }
-    var zoomScale by remember(currentSpreadIdx) { mutableFloatStateOf(1f) }
+    var targetZoom by remember(currentSpreadIdx) { mutableFloatStateOf(1f) }
     var panOffset by remember(currentSpreadIdx) { mutableStateOf(Offset.Zero) }
+    val animatedZoom by animateFloatAsState(
+        targetValue = targetZoom,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
+        label = "pageZoom",
+    )
 
     fun goNext() {
         val next = spreads.getOrNull(currentSpreadIdx + 1) ?: return
@@ -703,11 +1141,21 @@ private fun PagedSpreadReader(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(currentSpreadIdx, isRtl, zoomScale) {
+            .pointerInput(currentSpreadIdx, isRtl, targetZoom) {
                 detectTapGestures(
-                    onDoubleTap = {
-                        zoomScale = if (zoomScale > 1.05f) 1f else 2.2f
-                        if (zoomScale == 1f) panOffset = Offset.Zero
+                    onDoubleTap = { tapOffset ->
+                        if (targetZoom > 1.05f) {
+                            targetZoom = 1f
+                            panOffset = Offset.Zero
+                        } else {
+                            val newZoom = 2.4f
+                            val maxX = (size.width * (newZoom - 1f)) * 0.5f
+                            val maxY = (size.height * (newZoom - 1f)) * 0.5f
+                            val dx = ((size.width * 0.5f - tapOffset.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
+                            val dy = ((size.height * 0.5f - tapOffset.y) * (newZoom - 1f)).coerceIn(-maxY, maxY)
+                            targetZoom = newZoom
+                            panOffset = Offset(dx, dy)
+                        }
                     },
                     onTap = { tapOffset ->
                         val width = size.width.toFloat().coerceAtLeast(1f)
@@ -720,15 +1168,24 @@ private fun PagedSpreadReader(
                     },
                 )
             }
-            .pointerInput(currentSpreadIdx, zoomScale) {
+            .pointerInput(currentSpreadIdx) {
                 detectTransformGestures { _, pan, zoom, _ ->
-                    val nextZoom = (zoomScale * zoom).coerceIn(1f, 4f)
-                    zoomScale = nextZoom
-                    panOffset = if (nextZoom > 1.02f) panOffset + pan else Offset.Zero
+                    val nextZoom = (targetZoom * zoom).coerceIn(1f, 4.5f)
+                    targetZoom = nextZoom
+                    panOffset = if (nextZoom > 1.02f) {
+                        val maxX = (size.width * (nextZoom - 1f)) * 0.5f
+                        val maxY = (size.height * (nextZoom - 1f)) * 0.5f
+                        Offset(
+                            x = (panOffset.x + pan.x).coerceIn(-maxX, maxX),
+                            y = (panOffset.y + pan.y).coerceIn(-maxY, maxY),
+                        )
+                    } else {
+                        Offset.Zero
+                    }
                 }
             }
-            .pointerInput(currentSpreadIdx, isRtl, pageCurlEnabled, zoomScale) {
-                if (zoomScale <= 1.02f) {
+            .pointerInput(currentSpreadIdx, isRtl, pageCurlEnabled, targetZoom) {
+                if (targetZoom <= 1.02f) {
                     var dragAccum = 0f
                     detectHorizontalDragGestures(
                         onDragStart = { dragAccum = 0f },
@@ -765,20 +1222,24 @@ private fun PagedSpreadReader(
         if (pageCurlEnabled && nextSpread != null && curlProgress.value > 0.001f) {
             SpreadContentView(
                 spread = nextSpread,
+                cropGeneration = cropGeneration,
+                colorFilter = colorFilter,
                 loadPage = loadPage,
                 modifier = Modifier.fillMaxSize(),
             )
         }
 
-        // Active spread with GPU page curl + pinch-zoom transform
+        // Active spread with GPU page curl + bounded pinch/double-tap zoom
         SpreadContentView(
             spread = activeSpread,
+            cropGeneration = cropGeneration,
+            colorFilter = colorFilter,
             loadPage = loadPage,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = zoomScale
-                    scaleY = zoomScale
+                    scaleX = animatedZoom
+                    scaleY = animatedZoom
                     translationX = panOffset.x
                     translationY = panOffset.y
                 }
@@ -799,6 +1260,8 @@ private fun PagedSpreadReader(
 @Composable
 private fun SpreadContentView(
     spread: ReaderSpread,
+    cropGeneration: Int,
+    colorFilter: ColorFilter?,
     loadPage: suspend (Int) -> DecodedPage?,
     modifier: Modifier = Modifier,
 ) {
@@ -808,8 +1271,8 @@ private fun SpreadContentView(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         spread.visualPageIndices.forEach { pageIdx ->
-            var decoded by remember(pageIdx) { mutableStateOf<DecodedPage?>(null) }
-            LaunchedEffect(pageIdx) {
+            var decoded by remember(pageIdx, cropGeneration) { mutableStateOf<DecodedPage?>(null) }
+            LaunchedEffect(pageIdx, cropGeneration) {
                 decoded = loadPage(pageIdx)
             }
             Box(
@@ -824,6 +1287,7 @@ private fun SpreadContentView(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "Page ${pageIdx + 1}",
                         contentScale = ContentScale.Fit,
+                        colorFilter = colorFilter,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -837,12 +1301,20 @@ private fun SpreadContentView(
 @Composable
 private fun WebtoonVerticalReader(
     pageCount: Int,
+    cropGeneration: Int,
+    colorFilter: ColorFilter?,
     loadPage: suspend (Int) -> DecodedPage?,
     onCurrentPageChanged: (Int) -> Unit,
     onToggleHud: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val firstVisible by remember { derivedStateOf { listState.firstVisibleItemIndex } }
+    var targetZoom by remember { mutableFloatStateOf(1f) }
+    val zoomScale by animateFloatAsState(
+        targetValue = targetZoom,
+        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
+        label = "webtoonZoom",
+    )
 
     LaunchedEffect(firstVisible) {
         onCurrentPageChanged(firstVisible)
@@ -852,13 +1324,20 @@ private fun WebtoonVerticalReader(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                scaleX = zoomScale
+                scaleY = zoomScale
+            }
             .pointerInput(Unit) {
-                detectTapGestures(onTap = { onToggleHud() })
+                detectTapGestures(
+                    onDoubleTap = { targetZoom = if (targetZoom > 1.05f) 1f else 2.0f },
+                    onTap = { onToggleHud() },
+                )
             },
     ) {
         items((0 until pageCount).toList(), key = { it }) { pageIdx ->
-            var decoded by remember(pageIdx) { mutableStateOf<DecodedPage?>(null) }
-            LaunchedEffect(pageIdx) {
+            var decoded by remember(pageIdx, cropGeneration) { mutableStateOf<DecodedPage?>(null) }
+            LaunchedEffect(pageIdx, cropGeneration) {
                 decoded = loadPage(pageIdx)
             }
             val current = decoded
@@ -869,6 +1348,7 @@ private fun WebtoonVerticalReader(
                             bitmap = slice.asImageBitmap(),
                             contentDescription = "Strip page ${pageIdx + 1}",
                             contentScale = ContentScale.FillWidth,
+                            colorFilter = colorFilter,
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -892,17 +1372,19 @@ private fun SmartPanelGuidedReader(
     pageCount: Int,
     currentPageIndex: Int,
     isRtl: Boolean,
+    cropGeneration: Int,
+    colorFilter: ColorFilter?,
     loadPage: suspend (Int) -> DecodedPage?,
     loadPanels: suspend (Int, DecodedPage, Boolean) -> List<PanelBox>,
     onPageSelected: (Int) -> Unit,
     onPanelChanged: (panelIndex: Int, totalPanels: Int) -> Unit,
     onToggleHud: () -> Unit,
 ) {
-    var decoded by remember(currentPageIndex) { mutableStateOf<DecodedPage?>(null) }
-    var panels by remember(currentPageIndex, isRtl) { mutableStateOf<List<PanelBox>>(emptyList()) }
-    var panelIndex by remember(currentPageIndex, isRtl) { mutableIntStateOf(0) }
+    var decoded by remember(currentPageIndex, cropGeneration) { mutableStateOf<DecodedPage?>(null) }
+    var panels by remember(currentPageIndex, isRtl, cropGeneration) { mutableStateOf<List<PanelBox>>(emptyList()) }
+    var panelIndex by remember(currentPageIndex, isRtl, cropGeneration) { mutableIntStateOf(0) }
 
-    LaunchedEffect(currentPageIndex, isRtl) {
+    LaunchedEffect(currentPageIndex, isRtl, cropGeneration) {
         val loaded = loadPage(currentPageIndex)
         decoded = loaded
         if (loaded != null) {
@@ -1002,6 +1484,7 @@ private fun SmartPanelGuidedReader(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = "Smart Panel Page ${currentPageIndex + 1}",
                 contentScale = ContentScale.Fit,
+                colorFilter = colorFilter,
                 modifier = Modifier.fillMaxSize(),
             )
             // Subtle dim mask outside the active panel so the focused panel pops cleanly
@@ -1022,6 +1505,295 @@ private fun SmartPanelGuidedReader(
             }
         }
     }
+}
+
+@Composable
+private fun EndOfIssueTransitionCard(
+    guideContext: GuideEventContext?,
+    nextEntry: Entry?,
+    onOpenNextInEvent: () -> Unit,
+    onRetryResolve: () -> Unit,
+    onOpenNextSibling: (Entry) -> Unit,
+    onBackToGuide: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = Color(0xFF0E1322).copy(alpha = 0.96f),
+        contentColor = Color.White,
+        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (guideContext != null) {
+                val nextItem = guideContext.nextItem
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (nextItem != null) Icons.Rounded.AutoAwesome else Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = if (nextItem != null) {
+                            "UP NEXT IN ${guideContext.guideTitle.uppercase()} (${guideContext.currentStepNumber}/${guideContext.totalSteps})"
+                        } else {
+                            "EVENT COMPLETE • ${guideContext.guideTitle.uppercase()}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Black,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                    )
+                }
+
+                if (nextItem != null) {
+                    Text(
+                        text = "${nextItem.canonical.seriesTitle} #${nextItem.canonical.issueNumber}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    nextItem.note?.let { note ->
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.78f),
+                            maxLines = 2,
+                        )
+                    }
+                    when {
+                        guideContext.isResolvingNext -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                                Text(
+                                    text = "Resolving across your sources...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.8f),
+                                )
+                            }
+                        }
+                        guideContext.nextCandidate != null -> {
+                            val cand = guideContext.nextCandidate
+                            Text(
+                                text = "Ready via ${cand.sourceName} (${(cand.confidence * 100).toInt()}% match)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF22D3EE),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = onOpenNextInEvent,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("READ NEXT IN EVENT", fontWeight = FontWeight.Black)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(Icons.Rounded.SkipNext, contentDescription = null)
+                                }
+                                OutlinedButton(onClick = onDismiss) {
+                                    Text("Stay", color = Color.White)
+                                }
+                            }
+                        }
+                        else -> {
+                            Text(
+                                text = "Not found in your current sources yet.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.72f),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onRetryResolve,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, tint = Color.White)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Retry Search", color = Color.White)
+                                }
+                                OutlinedButton(onClick = onBackToGuide) {
+                                    Text("Guide", color = Color.White)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "You finished every issue in this Reading Guide!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
+                    Button(
+                        onClick = onBackToGuide,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("BACK TO READING GUIDE", fontWeight = FontWeight.Black)
+                    }
+                }
+            } else if (nextEntry != null) {
+                Text(
+                    text = "END OF ISSUE",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Text(
+                    text = "Up Next: ${nextEntry.title}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(
+                        onClick = { onOpenNextSibling(nextEntry) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("READ NEXT ISSUE", fontWeight = FontWeight.Black)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(Icons.Rounded.SkipNext, contentDescription = null)
+                    }
+                    OutlinedButton(onClick = onDismiss) {
+                        Text("Stay", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageThumbnailScrubberStrip(
+    pageCount: Int,
+    currentPageIndex: Int,
+    loadThumbnail: suspend (Int) -> android.graphics.Bitmap?,
+    onSelectPage: (Int) -> Unit,
+) {
+    if (pageCount <= 1) return
+    val listState = rememberLazyListState()
+    LaunchedEffect(currentPageIndex) {
+        runCatching { listState.animateScrollToItem((currentPageIndex - 2).coerceAtLeast(0)) }
+    }
+    LazyRow(
+        state = listState,
+        contentPadding = PaddingValues(vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        items((0 until pageCount).toList(), key = { it }) { pageIdx ->
+            val isSelected = pageIdx == currentPageIndex
+            var thumb by remember(pageIdx) { mutableStateOf<android.graphics.Bitmap?>(null) }
+            LaunchedEffect(pageIdx) {
+                thumb = loadThumbnail(pageIdx)
+            }
+            Box(
+                modifier = Modifier
+                    .size(width = 44.dp, height = 64.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xFF1A2033))
+                    .border(
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.22f),
+                        shape = RoundedCornerShape(6.dp),
+                    )
+                    .clickable { onSelectPage(pageIdx) },
+                contentAlignment = Alignment.Center,
+            ) {
+                val bmp = thumb
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Thumbnail page ${pageIdx + 1}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .background(
+                            if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.92f)
+                            else Color.Black.copy(alpha = 0.68f),
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "${pageIdx + 1}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isSelected) MaterialTheme.colorScheme.onPrimary else Color.White,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun ReaderColorFilter.shortLabel(): String = when (this) {
+    ReaderColorFilter.NONE -> "None"
+    ReaderColorFilter.WARM_SEPIA -> "Warm"
+    ReaderColorFilter.HIGH_CONTRAST -> "Contrast"
+    ReaderColorFilter.GRAYSCALE -> "Gray"
+    ReaderColorFilter.INVERTED -> "Invert"
+}
+
+private fun ReaderColorFilter.toComposeColorFilter(): ColorFilter? = when (this) {
+    ReaderColorFilter.NONE -> null
+    ReaderColorFilter.WARM_SEPIA -> ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                1.04f, 0.04f, 0.0f, 0f, 8f,
+                0.02f, 0.98f, 0.0f, 0f, 4f,
+                0.0f, 0.0f, 0.84f, 0f, -4f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        ),
+    )
+    ReaderColorFilter.HIGH_CONTRAST -> ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                1.28f, 0f, 0f, 0f, -26f,
+                0f, 1.28f, 0f, 0f, -26f,
+                0f, 0f, 1.28f, 0f, -26f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        ),
+    )
+    ReaderColorFilter.GRAYSCALE -> ColorFilter.colorMatrix(
+        ColorMatrix().apply { setToSaturation(0f) },
+    )
+    ReaderColorFilter.INVERTED -> ColorFilter.colorMatrix(
+        ColorMatrix(
+            floatArrayOf(
+                -1f, 0f, 0f, 0f, 255f,
+                0f, -1f, 0f, 0f, 255f,
+                0f, 0f, -1f, 0f, 255f,
+                0f, 0f, 0f, 1f, 0f,
+            ),
+        ),
+    )
 }
 
 private fun ReadingMode.displayLabel(): String = when (this) {

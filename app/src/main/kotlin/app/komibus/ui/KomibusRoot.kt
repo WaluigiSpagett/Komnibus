@@ -71,6 +71,8 @@ data class ReaderRoute(
     val entryId: String,
     val entryKey: String,
     val title: String,
+    val guideId: String? = null,
+    val guideItemId: String? = null,
 )
 
 private enum class TopLevelDestination(
@@ -177,8 +179,18 @@ fun KomibusRoot() {
                     onOpenWorkDetail = { sourceId, workKey ->
                         navController.navigate(WorkDetailRoute(sourceId, workKey))
                     },
-                    onOpenReader = { sourceId, workId, entryId, entryKey, title ->
-                        navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                    onOpenReader = { sourceId, workId, entryId, entryKey, title, guideId, guideItemId ->
+                        navController.navigate(
+                            ReaderRoute(
+                                sourceId = sourceId,
+                                workId = workId,
+                                entryId = entryId,
+                                entryKey = entryKey,
+                                title = title,
+                                guideId = guideId,
+                                guideItemId = guideItemId,
+                            ),
+                        )
                     },
                 )
             }
@@ -220,7 +232,15 @@ fun KomibusRoot() {
                     workKey = args.workKey,
                     onBack = { navController.popBackStack() },
                     onOpenReader = { sourceId, workId, entryId, entryKey, title ->
-                        navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                        navController.navigate(
+                            ReaderRoute(
+                                sourceId = sourceId,
+                                workId = workId,
+                                entryId = entryId,
+                                entryKey = entryKey,
+                                title = title,
+                            ),
+                        )
                     },
                 )
             }
@@ -232,6 +252,8 @@ fun KomibusRoot() {
                     entryId = args.entryId,
                     entryKey = args.entryKey,
                     title = args.title,
+                    guideId = args.guideId,
+                    guideItemId = args.guideItemId,
                     onBack = { navController.popBackStack() },
                 )
             }

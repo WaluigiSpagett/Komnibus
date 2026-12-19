@@ -5,9 +5,11 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.komibus.core.model.AppVisualStyle
+import app.komibus.core.model.ReaderColorFilter
 import app.komibus.core.model.ReadingMode
 import app.komibus.core.model.ThemeColorMode
 import dagger.Module
@@ -30,6 +32,9 @@ data class UserPreferences(
     val autoDetectSpreads: Boolean = true,
     val keepScreenOn: Boolean = true,
     val volumeKeyNavigation: Boolean = false,
+    val cropBorders: Boolean = false,
+    val readerColorFilter: ReaderColorFilter = ReaderColorFilter.NONE,
+    val readerBrightnessDim: Float = 0f,
     val smartPanelMlEnabled: Boolean = false,
     val defaultWesternReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val defaultMangaReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_RTL,
@@ -47,6 +52,9 @@ class UserPreferencesRepository @Inject constructor(
         val AUTO_DETECT_SPREADS = booleanPreferencesKey("auto_detect_spreads")
         val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
         val VOLUME_KEY_NAV = booleanPreferencesKey("volume_key_nav")
+        val CROP_BORDERS = booleanPreferencesKey("crop_borders")
+        val READER_COLOR_FILTER = stringPreferencesKey("reader_color_filter")
+        val READER_BRIGHTNESS_DIM = floatPreferencesKey("reader_brightness_dim")
         val SMART_PANEL_ML_ENABLED = booleanPreferencesKey("smart_panel_ml_enabled")
         val DEFAULT_WESTERN_MODE = stringPreferencesKey("default_western_mode")
         val DEFAULT_MANGA_MODE = stringPreferencesKey("default_manga_mode")
@@ -65,6 +73,11 @@ class UserPreferencesRepository @Inject constructor(
             autoDetectSpreads = prefs[Keys.AUTO_DETECT_SPREADS] ?: true,
             keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
             volumeKeyNavigation = prefs[Keys.VOLUME_KEY_NAV] ?: false,
+            cropBorders = prefs[Keys.CROP_BORDERS] ?: false,
+            readerColorFilter = prefs[Keys.READER_COLOR_FILTER]
+                ?.let { runCatching { ReaderColorFilter.valueOf(it) }.getOrNull() }
+                ?: ReaderColorFilter.NONE,
+            readerBrightnessDim = (prefs[Keys.READER_BRIGHTNESS_DIM] ?: 0f).coerceIn(0f, 0.75f),
             smartPanelMlEnabled = prefs[Keys.SMART_PANEL_ML_ENABLED] ?: false,
             defaultWesternReadingMode = prefs[Keys.DEFAULT_WESTERN_MODE]
                 ?.let { runCatching { ReadingMode.valueOf(it) }.getOrNull() }
@@ -97,6 +110,22 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setVolumeKeyNavigation(enabled: Boolean) {
         dataStore.edit { it[Keys.VOLUME_KEY_NAV] = enabled }
+    }
+
+    suspend fun setCropBorders(enabled: Boolean) {
+        dataStore.edit { it[Keys.CROP_BORDERS] = enabled }
+    }
+
+    suspend fun setReaderColorFilter(filter: ReaderColorFilter) {
+        dataStore.edit { it[Keys.READER_COLOR_FILTER] = filter.name }
+    }
+
+    suspend fun setReaderBrightnessDim(dim: Float) {
+        dataStore.edit { it[Keys.READER_BRIGHTNESS_DIM] = dim.coerceIn(0f, 0.75f) }
+    }
+
+    suspend fun setSmartPanelMlEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SMART_PANEL_ML_ENABLED] = enabled }
     }
 }
 

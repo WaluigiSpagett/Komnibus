@@ -89,6 +89,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
+    implementation(libs.androidx.profileinstaller)
 
     implementation(libs.coil.compose)
     implementation(libs.hilt.android)

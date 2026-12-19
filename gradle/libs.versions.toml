@@ -24,6 +24,8 @@ quickjsKt = "1.0.0-alpha13"
 commonsCompress = "1.27.1"
 xz = "1.11"
 junrar = "7.5.10"
+onnxruntime = "1.21.0"
+profileinstaller = "1.4.1"
 
 coroutines = "1.10.2"
 serializationJson = "1.8.1"
@@ -63,6 +65,8 @@ quickjs-kt-jvm = { group = "io.github.dokar3", name = "quickjs-kt-jvm", version.
 commons-compress = { group = "org.apache.commons", name = "commons-compress", version.ref = "commonsCompress" }
 tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
+androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }

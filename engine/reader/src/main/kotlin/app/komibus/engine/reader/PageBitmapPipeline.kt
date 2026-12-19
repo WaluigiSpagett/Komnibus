@@ -30,6 +30,7 @@ class PageBitmapPipeline(
     private val scope: CoroutineScope,
     private val maxEdgePx: Int = 2200,
     private val webtoonSliceHeightPx: Int = 2400,
+    @Volatile var cropBorders: Boolean = false,
 ) {
     private val maxCacheBytes: Int = ((Runtime.getRuntime().maxMemory() / 5L).coerceIn(24L * 1024 * 1024, 192L * 1024 * 1024)).toInt()
 
@@ -38,8 +39,50 @@ class PageBitmapPipeline(
             value.slices.sumOf { it.allocationByteCount }
     }
 
+    private val thumbnailCache = object : LruCache<Int, Bitmap>(12 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: Bitmap): Int = value.allocationByteCount
+    }
+
     private val pageLocks = ConcurrentHashMap<Int, Mutex>()
     private val prefetchJobs = ConcurrentHashMap<Int, Job>()
+
+    fun invalidatePages() {
+        prefetchJobs.values.forEach { it.cancel() }
+        prefetchJobs.clear()
+        cache.evictAll()
+    }
+
+    suspend fun loadThumbnail(pageIndex: Int, maxThumbEdgePx: Int = 180): Bitmap? {
+        if (pageIndex !in pages.indices) return null
+        thumbnailCache.get(pageIndex)?.let { return it }
+        cache.get(pageIndex)?.slices?.firstOrNull()?.let { full ->
+            val ratio = (maxThumbEdgePx.toFloat() / maxOf(full.width, full.height).coerceAtLeast(1)).coerceAtMost(1f)
+            val thumb = Bitmap.createScaledBitmap(
+                full,
+                (full.width * ratio).toInt().coerceAtLeast(24),
+                (full.height * ratio).toInt().coerceAtLeast(24),
+                true,
+            )
+            thumbnailCache.put(pageIndex, thumb)
+            return thumb
+        }
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val bytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBytes() }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxThumbEdgePx, sliceForWebtoon = false)
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bmp ->
+                    thumbnailCache.put(pageIndex, bmp)
+                }
+            }.getOrNull()
+        }
+    }
 
     fun getCached(pageIndex: Int): DecodedPage? = cache.get(pageIndex)
 
@@ -76,6 +119,7 @@ class PageBitmapPipeline(
         prefetchJobs.values.forEach { it.cancel() }
         prefetchJobs.clear()
         cache.evictAll()
+        thumbnailCache.evictAll()
     }
 
     private fun decodeAndSlice(
@@ -94,7 +138,14 @@ class PageBitmapPipeline(
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val full = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val rawDecoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
+        val full = if (cropBorders && !sliceForWebtoon) {
+            PageMarginCropper.cropBitmap(rawDecoded).also { cropped ->
+                if (cropped !== rawDecoded) rawDecoded.recycle()
+            }
+        } else {
+            rawDecoded
+        }
         val dims = PageDimensions(width = full.width, height = full.height)
 
         val slices = if (full.height > webtoonSliceHeightPx) {

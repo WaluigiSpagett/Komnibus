@@ -38,6 +38,7 @@ dependencies {
     implementation(project(":engine:reader"))
     implementation(project(":engine:downloader"))
     implementation(project(":engine:smartpanel"))
+    implementation(project(":engine:resolver"))
 
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

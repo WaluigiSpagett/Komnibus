@@ -4,9 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import app.komibus.core.database.dao.PanelCacheDao
 import app.komibus.core.database.entity.PanelCacheEntity
+import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.PanelBox
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -25,24 +28,11 @@ data class SidecarPanelMap(
 
 /**
  * Extension point for the optional downloadable ONNX / LiteRT comic-panel object detector.
- * Zero APK bloat by default; activates automatically when a model file is present.
+ * Zero memory overhead by default; activates automatically when enabled and a model file is present.
  */
 interface OptionalMlPanelDetector {
     val isModelInstalled: Boolean
     suspend fun detect(bitmap: Bitmap, isRtl: Boolean): PanelDetectionResult?
-}
-
-@Singleton
-class DefaultMlPanelDetector @Inject constructor(
-    @ApplicationContext private val context: Context,
-) : OptionalMlPanelDetector {
-    private val modelFile: File
-        get() = File(context.filesDir, "models/comic_panel_detector.onnx")
-
-    override val isModelInstalled: Boolean
-        get() = modelFile.exists() && modelFile.length() > 0L
-
-    override suspend fun detect(bitmap: Bitmap, isRtl: Boolean): PanelDetectionResult? = null
 }
 
 /**
@@ -50,7 +40,7 @@ class DefaultMlPanelDetector @Inject constructor(
  * 1. Room SQLite PanelCache hit (instant)
  * 2. Optional JSON sidecar override
  * 3. Fast Pure-Kotlin CV Gutter/X-Y Cut detector (~15ms)
- * 4. Optional downloadable ML detector (when installed & CV confidence is low)
+ * 4. Optional downloadable ONNX ML detector (when enabled, installed, & CV confidence is low)
  * 5. Smart Quadrant / Wide-Splash fallback
  */
 @Singleton
@@ -58,9 +48,31 @@ class HybridSmartPanelEngine @Inject constructor(
     @ApplicationContext private val context: Context,
     private val panelCacheDao: PanelCacheDao,
     private val mlDetector: DefaultMlPanelDetector,
+    private val preferencesRepository: UserPreferencesRepository,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
     private val sidecarDir: File by lazy { File(context.filesDir, "panel_sidecars").apply { mkdirs() } }
+
+    val mlModelStatus: StateFlow<MlModelStatus> = mlDetector.status
+
+    suspend fun downloadMlModel(url: String, expectedSha256: String? = null): Result<Unit> {
+        val result = mlDetector.downloadModel(url, expectedSha256)
+        if (result.isSuccess) {
+            preferencesRepository.setSmartPanelMlEnabled(true)
+            panelCacheDao.clearAll()
+        }
+        return result
+    }
+
+    suspend fun deleteMlModel() {
+        mlDetector.deleteModel()
+        preferencesRepository.setSmartPanelMlEnabled(false)
+        panelCacheDao.clearAll()
+    }
+
+    suspend fun clearCache() {
+        panelCacheDao.clearAll()
+    }
 
     suspend fun detectPanels(
         entryId: String,
@@ -93,9 +105,10 @@ class HybridSmartPanelEngine @Inject constructor(
         )
         if (scaled !== bitmap) scaled.recycle()
 
+        val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(false)
         val finalResult = when {
             cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 -> cvResult
-            mlDetector.isModelInstalled -> {
+            mlEnabled && mlDetector.isModelInstalled -> {
                 mlDetector.detect(bitmap, isRtl)
                     ?: PanelDetectionResult(
                         panels = PanelOrderSorter.fallbackQuadrants(bitmap.width > bitmap.height * 1.15f, isRtl),

@@ -173,4 +173,7 @@ interface PanelCacheDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putPanels(cache: PanelCacheEntity)
+
+    @Query("DELETE FROM panel_cache")
+    suspend fun clearAll()
 }

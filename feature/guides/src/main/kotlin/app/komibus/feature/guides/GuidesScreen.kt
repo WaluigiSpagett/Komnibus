@@ -16,11 +16,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
@@ -330,7 +332,15 @@ fun GuideDetailScreen(
     guideId: String,
     onBack: () -> Unit,
     onOpenWorkDetail: (sourceId: String, workKey: String) -> Unit,
-    onOpenReader: (sourceId: String, workId: String, entryId: String, entryKey: String, title: String) -> Unit,
+    onOpenReader: (
+        sourceId: String,
+        workId: String,
+        entryId: String,
+        entryKey: String,
+        title: String,
+        guideId: String?,
+        guideItemId: String?,
+    ) -> Unit,
     viewModel: GuideDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(guideId) { viewModel.load(guideId) }
@@ -388,6 +398,25 @@ fun GuideDetailScreen(
                                 .fillMaxWidth()
                                 .padding(top = 8.dp),
                         )
+                        val nextUnread = state.visibleItems.firstOrNull { !it.isCompleted }
+                        if (nextUnread != null) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = { viewModel.resolveItem(nextUnread) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                                Text(
+                                    text = if (guide.completedItems == 0) {
+                                        "Start Event: ${nextUnread.canonical.seriesTitle} #${nextUnread.canonical.issueNumber}"
+                                    } else {
+                                        "Continue: ${nextUnread.canonical.seriesTitle} #${nextUnread.canonical.issueNumber}"
+                                    },
+                                    maxLines = 1,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -465,17 +494,19 @@ fun GuideDetailScreen(
                             ListItem(
                                 modifier = Modifier.clickable {
                                     viewModel.dismissResolve()
-                                    if (candidate.existingWorkId != null && candidate.existingEntryId != null) {
-                                        onOpenReader(
-                                            candidate.sourceId,
-                                            candidate.existingWorkId!!,
-                                            candidate.existingEntryId!!,
-                                            candidate.entryKey,
-                                            candidate.entryTitle,
-                                        )
-                                    } else {
-                                        onOpenWorkDetail(candidate.sourceId, candidate.workKey)
-                                    }
+                                    val resolvedWorkId = candidate.existingWorkId
+                                        ?: "${candidate.sourceId}::${candidate.workKey}"
+                                    val resolvedEntryId = candidate.existingEntryId
+                                        ?: "${resolvedWorkId}::${candidate.entryKey}"
+                                    onOpenReader(
+                                        candidate.sourceId,
+                                        resolvedWorkId,
+                                        resolvedEntryId,
+                                        candidate.entryKey,
+                                        candidate.entryTitle,
+                                        guideId,
+                                        activeItem.id,
+                                    )
                                 },
                                 headlineContent = { Text(candidate.entryTitle, fontWeight = FontWeight.SemiBold) },
                                 supportingContent = {

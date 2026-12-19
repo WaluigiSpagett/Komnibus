@@ -88,3 +88,12 @@ enum class ThemeColorMode {
     LIGHT,
     SYSTEM,
 }
+
+@Serializable
+enum class ReaderColorFilter {
+    NONE,
+    WARM_SEPIA,
+    HIGH_CONTRAST,
+    GRAYSCALE,
+    INVERTED,
+}
