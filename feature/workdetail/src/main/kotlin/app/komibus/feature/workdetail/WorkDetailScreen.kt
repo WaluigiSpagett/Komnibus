@@ -248,6 +248,8 @@ class WorkDetailViewModel @Inject constructor(
         if (current.format == format) return
         viewModelScope.launch {
             workDao.updateFormat(current.id, format)
+            // Clear any stale readingModeOverride so the reader immediately uses the new format's natural swipe direction
+            workDao.updateReadingModeOverride(current.id, null)
         }
     }
 

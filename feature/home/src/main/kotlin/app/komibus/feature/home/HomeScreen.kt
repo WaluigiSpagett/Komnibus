@@ -365,27 +365,35 @@ fun HomeScreen(
                                 Card(
                                     modifier = Modifier
                                         .width(250.dp)
+                                        .height(116.dp)
                                         .clickable { onOpenGuideDetail(guide.id) },
                                 ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween,
+                                    ) {
                                         Text(
                                             text = guide.title,
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = "${guide.completedItems} / ${guide.totalItems} issues",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { guide.progressFraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 10.dp),
-                                        )
+                                        Column {
+                                            Text(
+                                                text = "${guide.completedItems} / ${guide.totalItems} issues",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { guide.progressFraction },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 8.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }

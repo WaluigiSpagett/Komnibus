@@ -68,11 +68,46 @@ class BuiltInGuidesAndCalendarTest {
         val entries = BuiltInGuidesDirectory.parseGitHubTreeJson(treeJson)
         assertEquals(3, entries.size)
         assertEquals("Marvel", entries[0].publisher)
+        assertEquals("Major Events", entries[0].section)
         assertEquals("Civil War (2006)", entries[0].title)
         assertTrue(entries[0].downloadUrl.contains("Civil%20War%20%282006%29.cbl"))
         assertEquals("DC", entries[1].publisher)
-        assertEquals("Characters › Batman", entries[1].category)
+        assertEquals("Character Histories", entries[1].section)
+        assertEquals("Batman", entries[1].subgroup)
         assertEquals("Image", entries[2].publisher)
+    }
+
+    @Test
+    fun `extracts character subgroup from unsorted bracketed filenames`() {
+        val entry = BuiltInGuidesDirectory.toDirectoryEntry("DC/Characters/unsorted/[Wonder Woman] 01 - Rebirth.cbl")
+        assertEquals("DC", entry?.publisher)
+        assertEquals("Character Histories", entry?.section)
+        assertEquals("Wonder Woman", entry?.subgroup)
+    }
+
+    @Test
+    fun `parses AniList upcoming NOT_YET_RELEASED manga with startDate`() {
+        val raw = """
+            {
+              "data": {
+                "Page": {
+                  "media": [
+                    {
+                      "id": 200001,
+                      "title": { "english": "Future Shonen", "romaji": "Mirai Shonen" },
+                      "coverImage": { "large": "https://s4.anilist.co/cover.jpg" },
+                      "countryOfOrigin": "JP",
+                      "startDate": { "year": 2027, "month": 5, "day": 14 }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+        val list = BuiltInCalendarFetcher.parseAniListResponseJson(raw, "2027-01-01", preferStartDate = true)
+        assertEquals(1, list.size)
+        assertEquals("2027-05-14", list[0].releaseDateIso)
+        assertEquals("Future Shonen (Debut)", list[0].title)
     }
 
     @Test

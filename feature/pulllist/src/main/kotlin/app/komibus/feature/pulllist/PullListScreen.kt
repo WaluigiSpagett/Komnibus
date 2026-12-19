@@ -1,5 +1,8 @@
 package app.komibus.feature.pulllist
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -7,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,9 +31,11 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,6 +45,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -69,6 +76,7 @@ import androidx.lifecycle.viewModelScope
 import app.komibus.core.database.dao.PullListDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.database.entity.toEntity
+import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.PullRule
 import app.komibus.core.model.PullRuleKind
@@ -78,6 +86,7 @@ import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.core.ui.components.SectionHeader
 import app.komibus.engine.metadata.BuiltInCalendarFetcher
 import app.komibus.engine.metadata.CommunityRepoSyncEngine
+import app.komibus.engine.metadata.ReleaseNotificationManager
 import app.komibus.engine.resolver.ResolvedIssueCandidate
 import app.komibus.engine.resolver.SmartSourceResolver
 import coil3.compose.AsyncImage
@@ -92,6 +101,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
@@ -101,22 +113,37 @@ enum class PullListTab {
 }
 
 enum class CalendarFilter(val label: String) {
-    ALL("All"),
+    ALL("All Year"),
     THIS_WEEK("This Week"),
     NEXT_WEEK("Next Week"),
     COMICS("Comics"),
     MANGA("Manga"),
     MY_PULLS("My Pulls"),
+    ALERTS("Alerts"),
 }
 
 data class PullListUiState(
     val selectedTab: PullListTab = PullListTab.RELEASES,
     val selectedFilter: CalendarFilter = CalendarFilter.ALL,
+    val selectedMonthIso: String? = null, // e.g. "2027-01"
     val searchQuery: String = "",
     val rules: List<PullRule> = emptyList(),
     val releases: List<PullReleaseItem> = emptyList(),
     val isSyncing: Boolean = false,
+    val releaseAlertsEnabled: Boolean = false,
+    val alertedReleaseIds: Set<String> = emptySet(),
 ) {
+    val availableMonths: List<String>
+        get() {
+            val minMonth = YearMonth.now().toString()
+            return releases
+                .asSequence()
+                .mapNotNull { it.releaseDateIso.take(7).takeIf { ym -> ym.length == 7 && ym[4] == '-' && ym >= minMonth } }
+                .distinct()
+                .sorted()
+                .toList()
+        }
+
     val visibleReleases: List<PullReleaseItem>
         get() {
             val today = LocalDate.now()
@@ -126,13 +153,17 @@ data class PullListUiState(
 
             return releases.asSequence()
                 .filter { item ->
+                    selectedMonthIso == null || item.releaseDateIso.startsWith(selectedMonthIso)
+                }
+                .filter { item ->
                     when (selectedFilter) {
                         CalendarFilter.ALL -> true
                         CalendarFilter.THIS_WEEK -> item.releaseDateIso == thisWed
-                        CalendarFilter.NEXT_WEEK -> item.releaseDateIso >= nextWed
+                        CalendarFilter.NEXT_WEEK -> item.releaseDateIso == nextWed
                         CalendarFilter.COMICS -> !item.id.startsWith("anilist-")
                         CalendarFilter.MANGA -> item.id.startsWith("anilist-")
                         CalendarFilter.MY_PULLS -> item.matchedRuleId != null
+                        CalendarFilter.ALERTS -> item.id in alertedReleaseIds || item.matchedRuleId != null
                     }
                 }
                 .filter { item ->
@@ -143,8 +174,13 @@ data class PullListUiState(
                             item.releaseDateIso.contains(q)
                     }
                 }
+                // Sort chronologically ascending (soonest upcoming drops first!)
+                .sortedWith(compareBy<PullReleaseItem> { it.releaseDateIso }.thenBy { it.title.lowercase() })
                 .toList()
         }
+
+    val groupedByDate: List<Pair<String, List<PullReleaseItem>>>
+        get() = visibleReleases.groupBy { it.releaseDateIso }.entries.map { it.key to it.value }
 }
 
 data class ResolveSheetState(
@@ -158,15 +194,25 @@ class PullListViewModel @Inject constructor(
     private val pullListDao: PullListDao,
     private val syncEngine: CommunityRepoSyncEngine,
     private val resolver: SmartSourceResolver,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val notificationManager: ReleaseNotificationManager,
 ) : ViewModel() {
 
     private val selectedTab = MutableStateFlow(PullListTab.RELEASES)
     private val selectedFilter = MutableStateFlow(CalendarFilter.ALL)
+    private val selectedMonthIso = MutableStateFlow<String?>(null)
     private val searchQuery = MutableStateFlow("")
     private val isSyncing = MutableStateFlow(false)
 
-    private val filterInputs = combine(selectedTab, selectedFilter, searchQuery) { tab, filter, q ->
-        Triple(tab, filter, q)
+    private data class FilterInputs(
+        val tab: PullListTab,
+        val filter: CalendarFilter,
+        val monthIso: String?,
+        val query: String,
+    )
+
+    private val filterInputs = combine(selectedTab, selectedFilter, selectedMonthIso, searchQuery) { tab, filter, month, q ->
+        FilterInputs(tab, filter, month, q)
     }
 
     val uiState: StateFlow<PullListUiState> = combine(
@@ -174,14 +220,18 @@ class PullListViewModel @Inject constructor(
         pullListDao.observeRules(),
         pullListDao.observeReleases(),
         isSyncing,
-    ) { (tab, filter, q), rules, releases, syncing ->
+        preferencesRepository.preferences,
+    ) { filters, rules, releases, syncing, prefs ->
         PullListUiState(
-            selectedTab = tab,
-            selectedFilter = filter,
-            searchQuery = q,
+            selectedTab = filters.tab,
+            selectedFilter = filters.filter,
+            selectedMonthIso = filters.monthIso,
+            searchQuery = filters.query,
             rules = rules.map { it.toDomain() },
             releases = releases.map { it.toDomain() },
             isSyncing = syncing,
+            releaseAlertsEnabled = prefs.releaseAlertsEnabled,
+            alertedReleaseIds = prefs.alertedReleaseIds,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PullListUiState())
 
@@ -194,11 +244,15 @@ class PullListViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             val existing = pullListDao.observeReleases().first()
-            if (existing.isEmpty()) {
+            // Auto-fetch full-year calendar if empty or only holding the old 2-week set
+            val months = existing.mapNotNull { it.releaseDateIso.take(7) }.distinct()
+            if (existing.isEmpty() || months.size <= 1) {
                 syncMetadataRepos(silentIfEmpty = true)
             }
         }
     }
+
+    fun hasNotificationPermission(): Boolean = notificationManager.hasNotificationPermission()
 
     fun clearStatusMessage() {
         _statusMessage.value = null
@@ -210,6 +264,16 @@ class PullListViewModel @Inject constructor(
 
     fun selectFilter(filter: CalendarFilter) {
         selectedFilter.value = filter
+        if (filter == CalendarFilter.THIS_WEEK || filter == CalendarFilter.NEXT_WEEK) {
+            selectedMonthIso.value = null
+        }
+    }
+
+    fun selectMonth(monthIso: String?) {
+        selectedMonthIso.value = monthIso
+        if (monthIso != null && (selectedFilter.value == CalendarFilter.THIS_WEEK || selectedFilter.value == CalendarFilter.NEXT_WEEK)) {
+            selectedFilter.value = CalendarFilter.ALL
+        }
     }
 
     fun updateSearchQuery(query: String) {
@@ -223,7 +287,7 @@ class PullListViewModel @Inject constructor(
             runCatching { syncEngine.syncMetadataRepos() }
                 .onSuccess { count ->
                     if (count > 0) {
-                        _statusMessage.value = "Updated $count upcoming comic & manga releases."
+                        _statusMessage.value = "Loaded $count solicited releases across the year."
                     } else if (!silentIfEmpty) {
                         _statusMessage.value = "Could not reach live calendar feeds. Check your connection."
                     }
@@ -234,6 +298,40 @@ class PullListViewModel @Inject constructor(
                     }
                 }
             isSyncing.value = false
+        }
+    }
+
+    fun setReleaseAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            notificationManager.setAlertsEnabled(enabled)
+            _statusMessage.value = if (enabled) {
+                "Release-day notifications enabled!"
+            } else {
+                "Release-day notifications paused."
+            }
+        }
+    }
+
+    fun sendTestNotification() {
+        val posted = notificationManager.sendTestNotification()
+        _statusMessage.value = if (posted) {
+            "Test notification sent!"
+        } else {
+            "Notification permission not granted yet."
+        }
+    }
+
+    fun toggleReleaseAlert(release: PullReleaseItem) {
+        viewModelScope.launch {
+            val added = preferencesRepository.toggleAlertedRelease(release.id)
+            if (added && !uiState.value.releaseAlertsEnabled) {
+                notificationManager.setAlertsEnabled(true)
+            }
+            _statusMessage.value = if (added) {
+                "Release alert set for ${release.title} (${release.releaseDateIso})"
+            } else {
+                "Removed release alert for ${release.title}"
+            }
         }
     }
 
@@ -323,6 +421,22 @@ fun PullListScreen(
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showAddRuleDialog by remember { mutableStateOf(false) }
+    var showAlertsSheet by remember { mutableStateOf(false) }
+    var pendingAlertRelease by remember { mutableStateOf<PullReleaseItem?>(null) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) {
+            viewModel.setReleaseAlertsEnabled(true)
+            pendingAlertRelease?.let { rel ->
+                viewModel.toggleReleaseAlert(rel)
+                pendingAlertRelease = null
+            }
+        } else {
+            pendingAlertRelease = null
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         val msg = statusMessage ?: return@LaunchedEffect
@@ -337,6 +451,21 @@ fun PullListScreen(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 title = { KomibusPageTitleBadge(title = "Pull List", tag = "NCBD") },
                 actions = {
+                    IconButton(onClick = { showAlertsSheet = true }) {
+                        Icon(
+                            imageVector = if (state.releaseAlertsEnabled) {
+                                Icons.Rounded.NotificationsActive
+                            } else {
+                                Icons.Rounded.NotificationsNone
+                            },
+                            contentDescription = "Release Alerts",
+                            tint = if (state.releaseAlertsEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
+                    }
                     IconButton(onClick = { viewModel.syncMetadataRepos(silentIfEmpty = false) }, enabled = !state.isSyncing) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh upcoming calendar")
                     }
@@ -364,221 +493,352 @@ fun PullListScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    FilterChip(
-                        selected = state.selectedTab == PullListTab.RELEASES,
-                        onClick = { viewModel.selectTab(PullListTab.RELEASES) },
-                        label = { Text("Calendar (${state.releases.size})") },
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = state.selectedTab == PullListTab.RULES,
-                        onClick = { viewModel.selectTab(PullListTab.RULES) },
-                        label = { Text("Following (${state.rules.size})") },
-                    )
-                }
-            }
-
-            when (state.selectedTab) {
-                PullListTab.RELEASES -> {
-                    OutlinedTextField(
-                        value = state.searchQuery,
-                        onValueChange = viewModel::updateSearchQuery,
-                        placeholder = { Text("Search upcoming comics, manga, DC, Marvel...") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (state.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        items(CalendarFilter.entries, key = { it.name }) { filter ->
-                            FilterChip(
-                                selected = state.selectedFilter == filter,
-                                onClick = { viewModel.selectFilter(filter) },
-                                label = { Text(filter.label) },
-                            )
-                        }
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        FilterChip(
+                            selected = state.selectedTab == PullListTab.RELEASES,
+                            onClick = { viewModel.selectTab(PullListTab.RELEASES) },
+                            label = { Text("Calendar (${state.releases.size})") },
+                        )
                     }
+                    item {
+                        FilterChip(
+                            selected = state.selectedTab == PullListTab.RULES,
+                            onClick = { viewModel.selectTab(PullListTab.RULES) },
+                            label = { Text("Following (${state.rules.size})") },
+                        )
+                    }
+                }
 
-                    if (state.isSyncing && state.releases.isEmpty()) {
-                        Box(
+                when (state.selectedTab) {
+                    PullListTab.RELEASES -> {
+                        OutlinedTextField(
+                            value = state.searchQuery,
+                            onValueChange = viewModel::updateSearchQuery,
+                            placeholder = { Text("Search upcoming comics, manga, DC, Marvel...") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (state.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                    }
+                                }
+                            },
+                            singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(36.dp),
-                            contentAlignment = Alignment.Center,
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                CircularProgressIndicator()
-                                Text(
-                                    text = "Fetching live NCBD comic & manga releases...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            items(CalendarFilter.entries, key = { it.name }) { filter ->
+                                FilterChip(
+                                    selected = state.selectedFilter == filter && state.selectedMonthIso == null,
+                                    onClick = { viewModel.selectFilter(filter) },
+                                    label = { Text(filter.label) },
                                 )
                             }
                         }
-                    } else {
-                        val items = state.visibleReleases
-                        if (items.isEmpty()) {
-                            if (state.releases.isEmpty()) {
-                                KomibusEmptyStateCard(
-                                    icon = Icons.Rounded.CalendarMonth,
-                                    title = "Live comic & manga release calendar",
-                                    description = "Fetch this week's & next week's New Comic Book Day drops plus trending releasing manga — no setup or API keys required.",
-                                    ctaLabel = "Fetch Live Calendar",
-                                    onCtaClick = { viewModel.syncMetadataRepos(silentIfEmpty = false) },
-                                    modifier = Modifier.padding(top = 12.dp),
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(32.dp),
-                                    contentAlignment = Alignment.Center,
+
+                        // Jump-to-Month pills across the full year!
+                        if (state.availableMonths.size > 1) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                item {
+                                    FilterChip(
+                                        selected = state.selectedMonthIso == null,
+                                        onClick = { viewModel.selectMonth(null) },
+                                        label = { Text("All Months") },
+                                    )
+                                }
+                                items(state.availableMonths, key = { it }) { ym ->
+                                    FilterChip(
+                                        selected = state.selectedMonthIso == ym,
+                                        onClick = { viewModel.selectMonth(ym) },
+                                        label = { Text(formatMonthLabel(ym)) },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (state.isSyncing && state.releases.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(36.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
+                                    CircularProgressIndicator()
                                     Text(
-                                        text = if (state.selectedFilter == CalendarFilter.MY_PULLS) {
-                                            "No releases match your Followed list yet. Tap the bookmark icon on any comic to follow it."
-                                        } else {
-                                            "No releases match this filter."
-                                        },
+                                        text = "Fetching solicited releases across the year...",
+                                        style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 }
                             }
                         } else {
-                            LazyColumn(
-                                contentPadding = PaddingValues(bottom = 88.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                items(items, key = { it.id }) { release ->
-                                    val isPulled = release.matchedRuleId != null
-                                    ListItem(
-                                        modifier = Modifier.clickable { viewModel.resolveRelease(release) },
-                                        leadingContent = {
-                                            Box(
+                            val grouped = state.groupedByDate
+                            if (grouped.isEmpty()) {
+                                if (state.releases.isEmpty()) {
+                                    KomibusEmptyStateCard(
+                                        icon = Icons.Rounded.CalendarMonth,
+                                        title = "Full-year comic & manga release calendar",
+                                        description = "Fetch all known New Comic Book Day drops across the year plus upcoming & releasing manga — with release-day alerts.",
+                                        ctaLabel = "Fetch Yearly Calendar",
+                                        onCtaClick = { viewModel.syncMetadataRepos(silentIfEmpty = false) },
+                                        modifier = Modifier.padding(top = 12.dp),
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(32.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "No releases match this filter yet.",
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            } else {
+                                LazyColumn(
+                                    contentPadding = PaddingValues(bottom = 88.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    if (state.isSyncing) {
+                                        item {
+                                            Row(
                                                 modifier = Modifier
-                                                    .size(width = 44.dp, height = 64.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                                                contentAlignment = Alignment.Center,
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             ) {
-                                                if (!release.coverUrl.isNullOrBlank()) {
-                                                    AsyncImage(
-                                                        model = release.coverUrl,
-                                                        contentDescription = release.title,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.fillMaxSize(),
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        Icons.Rounded.AutoStories,
-                                                        contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.size(20.dp),
-                                                    )
-                                                }
-                                            }
-                                        },
-                                        headlineContent = {
-                                            Text(
-                                                text = release.title,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        },
-                                        supportingContent = {
-                                            Text(
-                                                listOfNotNull(
-                                                    release.canonical.publisher,
-                                                    release.releaseDateIso,
-                                                ).joinToString(" • "),
-                                                style = MaterialTheme.typography.bodySmall,
-                                            )
-                                        },
-                                        trailingContent = {
-                                            IconButton(onClick = { viewModel.quickToggleFollowSeries(release) }) {
-                                                Icon(
-                                                    imageVector = if (isPulled) {
-                                                        Icons.Rounded.BookmarkAdded
-                                                    } else {
-                                                        Icons.Rounded.BookmarkAdd
-                                                    },
-                                                    contentDescription = if (isPulled) "Following" else "Follow series",
-                                                    tint = if (isPulled) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                Text(
+                                                    text = "Loading additional solicited months...",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
-                                        },
-                                    )
+                                        }
+                                    }
+                                    grouped.forEach { (dateIso, dateItems) ->
+                                        item(key = "hdr_$dateIso") {
+                                            SectionHeader(title = "${formatDateHeading(dateIso)} (${dateItems.size})")
+                                        }
+                                        items(dateItems, key = { it.id }) { release ->
+                                            val isPulled = release.matchedRuleId != null
+                                            val isAlerted = release.id in state.alertedReleaseIds
+                                            ListItem(
+                                                modifier = Modifier.clickable { viewModel.resolveRelease(release) },
+                                                leadingContent = {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(width = 44.dp, height = 64.dp)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        if (!release.coverUrl.isNullOrBlank()) {
+                                                            AsyncImage(
+                                                                model = release.coverUrl,
+                                                                contentDescription = release.title,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize(),
+                                                            )
+                                                        } else {
+                                                            Icon(
+                                                                Icons.Rounded.AutoStories,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(20.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                headlineContent = {
+                                                    Text(
+                                                        text = release.title,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                },
+                                                supportingContent = {
+                                                    Text(
+                                                        listOfNotNull(
+                                                            release.canonical.publisher,
+                                                            release.releaseDateIso,
+                                                        ).joinToString(" • "),
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                    )
+                                                },
+                                                trailingContent = {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        IconButton(
+                                                            onClick = {
+                                                                if (!isAlerted && !viewModel.hasNotificationPermission()) {
+                                                                    pendingAlertRelease = release
+                                                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                                                } else {
+                                                                    viewModel.toggleReleaseAlert(release)
+                                                                }
+                                                            },
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isAlerted) {
+                                                                    Icons.Rounded.NotificationsActive
+                                                                } else {
+                                                                    Icons.Rounded.NotificationsNone
+                                                                },
+                                                                contentDescription = if (isAlerted) "Alert armed" else "Notify on release day",
+                                                                tint = if (isAlerted) {
+                                                                    MaterialTheme.colorScheme.primary
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                                },
+                                                            )
+                                                        }
+                                                        IconButton(onClick = { viewModel.quickToggleFollowSeries(release) }) {
+                                                            Icon(
+                                                                imageVector = if (isPulled) {
+                                                                    Icons.Rounded.BookmarkAdded
+                                                                } else {
+                                                                    Icons.Rounded.BookmarkAdd
+                                                                },
+                                                                contentDescription = if (isPulled) "Following" else "Follow series",
+                                                                tint = if (isPulled) {
+                                                                    MaterialTheme.colorScheme.primary
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                                },
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                PullListTab.RULES -> {
-                    if (state.rules.isEmpty()) {
-                        KomibusEmptyStateCard(
-                            icon = Icons.Rounded.NotificationsActive,
-                            title = "Not following anything yet",
-                            description = "Tap the bookmark icon on any comic in the Calendar tab, or tap + to follow a series, character, creator, or publisher.",
-                            ctaLabel = "Add Pull Rule",
-                            onCtaClick = { showAddRuleDialog = true },
-                            modifier = Modifier.padding(top = 12.dp),
-                        )
-                    } else {
-                        LazyColumn(
-                            contentPadding = PaddingValues(bottom = 88.dp),
-                        ) {
-                            item { SectionHeader(title = "Followed Series, Characters & Creators") }
-                            items(state.rules, key = { it.id }) { rule ->
-                                ListItem(
-                                    headlineContent = { Text(rule.displayName, fontWeight = FontWeight.SemiBold) },
-                                    supportingContent = {
-                                        Text(
-                                            buildString {
-                                                append(rule.kind.name)
-                                                if (rule.autoDownload) append(" • Auto-Download")
-                                            },
-                                        )
-                                    },
-                                    trailingContent = {
-                                        IconButton(onClick = { viewModel.deleteRule(rule.id) }) {
-                                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "Unfollow")
-                                        }
-                                    },
-                                )
+                    PullListTab.RULES -> {
+                        if (state.rules.isEmpty()) {
+                            KomibusEmptyStateCard(
+                                icon = Icons.Rounded.NotificationsActive,
+                                title = "Not following anything yet",
+                                description = "Tap the bookmark icon on any comic in the Calendar tab, or tap + to follow a series, character, creator, or publisher.",
+                                ctaLabel = "Add Pull Rule",
+                                onCtaClick = { showAddRuleDialog = true },
+                                modifier = Modifier.padding(top = 12.dp),
+                            )
+                        } else {
+                            LazyColumn(
+                                contentPadding = PaddingValues(bottom = 88.dp),
+                            ) {
+                                item { SectionHeader(title = "Followed Series, Characters & Creators") }
+                                items(state.rules, key = { it.id }) { rule ->
+                                    ListItem(
+                                        headlineContent = { Text(rule.displayName, fontWeight = FontWeight.SemiBold) },
+                                        supportingContent = {
+                                            Text(
+                                                buildString {
+                                                    append(rule.kind.name)
+                                                    if (rule.autoDownload) append(" • Auto-Download")
+                                                },
+                                            )
+                                        },
+                                        trailingContent = {
+                                            IconButton(onClick = { viewModel.deleteRule(rule.id) }) {
+                                                Icon(Icons.Rounded.DeleteOutline, contentDescription = "Unfollow")
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showAlertsSheet) {
+        ModalBottomSheet(onDismissRequest = { showAlertsSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "Release-Day Notifications",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Get notified automatically on release day whenever a followed series or individually-belled comic drops.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Daily Release Alerts", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "${state.rules.size} followed rule(s) • ${state.alertedReleaseIds.size} individual alert(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.releaseAlertsEnabled,
+                        onCheckedChange = { enable ->
+                            if (enable && !viewModel.hasNotificationPermission()) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                viewModel.setReleaseAlertsEnabled(enable)
+                            }
+                        },
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (!viewModel.hasNotificationPermission()) {
+                            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            viewModel.sendTestNotification()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.size(8.dp))
+                    Text("Send Test Notification")
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
         }
     }
 
@@ -602,7 +862,7 @@ fun PullListScreen(
                     }
                     resolveState.candidates.isEmpty() -> {
                         Text(
-                            text = "No matching issue found across your enabled local or extension sources yet. You can follow this series with the bookmark icon or add more sources.",
+                            text = "No matching issue found across your enabled local or extension sources yet. Tap the bell icon to get notified on release day!",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 24.dp),
                         )
@@ -636,6 +896,26 @@ fun PullListScreen(
         )
     }
 }
+
+private val MONTH_CHIP_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM yyyy", Locale.US)
+private val DATE_HEADER_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US)
+
+private fun formatMonthLabel(ymIso: String): String = runCatching {
+    YearMonth.parse(ymIso).format(MONTH_CHIP_FMT)
+}.getOrDefault(ymIso)
+
+private fun formatDateHeading(dateIso: String): String = runCatching {
+    val date = LocalDate.parse(dateIso)
+    val today = LocalDate.now()
+    val thisWed = BuiltInCalendarFetcher.computeCurrentNcbdWednesday(today)
+    val nextWed = thisWed.plusWeeks(1)
+    val base = date.format(DATE_HEADER_FMT)
+    when (date) {
+        thisWed -> "$base • This Week"
+        nextWed -> "$base • Next Week"
+        else -> base
+    }
+}.getOrDefault(dateIso)
 
 @Composable
 private fun AddPullRuleDialog(

@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.DarkThemePalette
@@ -40,6 +41,9 @@ data class UserPreferences(
     val smartPanelMlEnabled: Boolean = false,
     val defaultWesternReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val defaultMangaReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_RTL,
+    val releaseAlertsEnabled: Boolean = false,
+    val alertedReleaseIds: Set<String> = emptySet(),
+    val notifiedReleaseIds: Set<String> = emptySet(),
 )
 
 @Singleton
@@ -61,6 +65,9 @@ class UserPreferencesRepository @Inject constructor(
         val SMART_PANEL_ML_ENABLED = booleanPreferencesKey("smart_panel_ml_enabled")
         val DEFAULT_WESTERN_MODE = stringPreferencesKey("default_western_mode")
         val DEFAULT_MANGA_MODE = stringPreferencesKey("default_manga_mode")
+        val RELEASE_ALERTS_ENABLED = booleanPreferencesKey("release_alerts_enabled")
+        val ALERTED_RELEASE_IDS = stringSetPreferencesKey("alerted_release_ids")
+        val NOTIFIED_RELEASE_IDS = stringSetPreferencesKey("notified_release_ids")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -91,6 +98,9 @@ class UserPreferencesRepository @Inject constructor(
             defaultMangaReadingMode = prefs[Keys.DEFAULT_MANGA_MODE]
                 ?.let { runCatching { ReadingMode.valueOf(it) }.getOrNull() }
                 ?: ReadingMode.SINGLE_PAGE_RTL,
+            releaseAlertsEnabled = prefs[Keys.RELEASE_ALERTS_ENABLED] ?: false,
+            alertedReleaseIds = prefs[Keys.ALERTED_RELEASE_IDS] ?: emptySet(),
+            notifiedReleaseIds = prefs[Keys.NOTIFIED_RELEASE_IDS] ?: emptySet(),
         )
     }
 
@@ -140,6 +150,33 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setSmartPanelMlEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.SMART_PANEL_ML_ENABLED] = enabled }
+    }
+
+    suspend fun setReleaseAlertsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.RELEASE_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun toggleAlertedRelease(releaseId: String): Boolean {
+        var added = false
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.ALERTED_RELEASE_IDS] ?: emptySet()
+            if (releaseId in current) {
+                prefs[Keys.ALERTED_RELEASE_IDS] = current - releaseId
+                added = false
+            } else {
+                prefs[Keys.ALERTED_RELEASE_IDS] = current + releaseId
+                added = true
+            }
+        }
+        return added
+    }
+
+    suspend fun markReleasesNotified(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.NOTIFIED_RELEASE_IDS] ?: emptySet()
+            prefs[Keys.NOTIFIED_RELEASE_IDS] = (current + ids).toList().takeLast(500).toSet()
+        }
     }
 }
 

@@ -26,12 +26,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
@@ -39,6 +44,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -89,6 +95,7 @@ import app.komibus.core.model.stableWorkId
 import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.KomibusPageTitleBadge
+import app.komibus.core.ui.components.SectionHeader
 import app.komibus.core.ui.components.comicPanelFrameShadow
 import app.komibus.core.ui.theme.LocalKomibusIsDark
 import app.komibus.core.ui.theme.LocalKomibusStyle
@@ -120,40 +127,89 @@ enum class GuidesTab {
     CATALOG,
 }
 
+data class CatalogFolderSummary(
+    val name: String,
+    val count: Int,
+)
+
 data class GuidesCatalogUiState(
     val selectedTab: GuidesTab = GuidesTab.MY_GUIDES,
     val catalogEntries: List<GuideDirectoryEntry> = emptyList(),
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
     val searchQuery: String = "",
-    val selectedPublisher: String? = null,
+    // Hierarchical drill-down browser state: Publisher -> Section -> Subgroup/Character
+    val browsePublisher: String? = null,
+    val browseSection: String? = null,
+    val browseSubgroup: String? = null,
     val importingIds: Set<String> = emptySet(),
 ) {
-    val publishers: List<String>
+    val featuredCharacterHistories: List<GuideDirectoryEntry>
+        get() = catalogEntries.filter { it.isCuratedOffline && it.isCharacterHistory }
+
+    val publisherSummaries: List<CatalogFolderSummary>
         get() = catalogEntries
             .groupingBy { it.publisher }
             .eachCount()
             .entries
             .sortedByDescending { it.value }
-            .map { it.key }
-            .take(10)
+            .map { CatalogFolderSummary(it.key, it.value) }
 
-    val filteredCatalog: List<GuideDirectoryEntry>
+    val sectionSummariesForPublisher: List<CatalogFolderSummary>
+        get() {
+            val pub = browsePublisher ?: return emptyList()
+            return catalogEntries
+                .filter { it.publisher.equals(pub, ignoreCase = true) }
+                .groupingBy { it.section }
+                .eachCount()
+                .entries
+                .sortedByDescending { it.value }
+                .map { CatalogFolderSummary(it.key, it.value) }
+        }
+
+    val subgroupSummariesForSection: List<CatalogFolderSummary>
+        get() {
+            val pub = browsePublisher ?: return emptyList()
+            val sec = browseSection ?: return emptyList()
+            return catalogEntries
+                .filter {
+                    it.publisher.equals(pub, ignoreCase = true) &&
+                        it.section.equals(sec, ignoreCase = true) &&
+                        it.subgroup.isNotBlank()
+                }
+                .groupingBy { it.subgroup }
+                .eachCount()
+                .entries
+                .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+                .map { CatalogFolderSummary(it.key, it.value) }
+        }
+
+    val activeLeafGuides: List<GuideDirectoryEntry>
+        get() {
+            val pub = browsePublisher ?: return emptyList()
+            val sec = browseSection ?: return emptyList()
+            val sub = browseSubgroup
+            return catalogEntries.filter { entry ->
+                entry.publisher.equals(pub, ignoreCase = true) &&
+                    entry.section.equals(sec, ignoreCase = true) &&
+                    (sub == null || entry.subgroup.equals(sub, ignoreCase = true))
+            }
+        }
+
+    val searchResults: List<GuideDirectoryEntry>
         get() {
             val q = searchQuery.trim().lowercase()
+            if (q.isEmpty()) return emptyList()
             return catalogEntries.asSequence()
                 .filter { entry ->
-                    selectedPublisher == null || entry.publisher.equals(selectedPublisher, ignoreCase = true)
+                    entry.title.lowercase().contains(q) ||
+                        entry.publisher.lowercase().contains(q) ||
+                        entry.section.lowercase().contains(q) ||
+                        entry.subgroup.lowercase().contains(q) ||
+                        entry.category.lowercase().contains(q) ||
+                        (entry.subtitle?.lowercase()?.contains(q) == true)
                 }
-                .filter { entry ->
-                    if (q.isEmpty()) true else {
-                        entry.title.lowercase().contains(q) ||
-                            entry.publisher.lowercase().contains(q) ||
-                            entry.category.lowercase().contains(q) ||
-                            (entry.subtitle?.lowercase()?.contains(q) == true)
-                    }
-                }
-                .take(if (q.isEmpty()) 120 else 200)
+                .take(180)
                 .toList()
         }
 }
@@ -199,8 +255,37 @@ class GuidesViewModel @Inject constructor(
         _catalogState.update { it.copy(searchQuery = query) }
     }
 
-    fun selectPublisher(publisher: String?) {
-        _catalogState.update { it.copy(selectedPublisher = publisher) }
+    fun openPublisher(publisher: String) {
+        _catalogState.update {
+            it.copy(browsePublisher = publisher, browseSection = null, browseSubgroup = null)
+        }
+    }
+
+    fun openSection(section: String) {
+        _catalogState.update {
+            it.copy(browseSection = section, browseSubgroup = null)
+        }
+    }
+
+    fun openSubgroup(subgroup: String) {
+        _catalogState.update { it.copy(browseSubgroup = subgroup) }
+    }
+
+    fun browseBackToRoot() {
+        _catalogState.update {
+            it.copy(browsePublisher = null, browseSection = null, browseSubgroup = null)
+        }
+    }
+
+    fun browseBackOneLevel() {
+        _catalogState.update { state ->
+            when {
+                state.browseSubgroup != null -> state.copy(browseSubgroup = null)
+                state.browseSection != null -> state.copy(browseSection = null)
+                state.browsePublisher != null -> state.copy(browsePublisher = null)
+                else -> state
+            }
+        }
     }
 
     fun loadCatalog(forceRefresh: Boolean = false) {
@@ -222,7 +307,7 @@ class GuidesViewModel @Inject constructor(
                     _catalogState.update {
                         it.copy(
                             isLoadingCatalog = false,
-                            catalogError = "Offline mode (showing curated starters): ${err.message}",
+                            catalogError = "Offline mode (showing curated character histories & events): ${err.message}",
                         )
                     }
                 }
@@ -394,299 +479,233 @@ fun GuidesScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-            // Top segmented tab chips: My Guides vs Browse 1,700+ Catalog
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                item {
-                    FilterChip(
-                        selected = catalogState.selectedTab == GuidesTab.MY_GUIDES,
-                        onClick = { viewModel.selectTab(GuidesTab.MY_GUIDES) },
-                        label = { Text("My Guides (${guides.size})") },
-                    )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item {
+                        FilterChip(
+                            selected = catalogState.selectedTab == GuidesTab.MY_GUIDES,
+                            onClick = { viewModel.selectTab(GuidesTab.MY_GUIDES) },
+                            label = { Text("My Guides (${guides.size})") },
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = catalogState.selectedTab == GuidesTab.CATALOG,
+                            onClick = { viewModel.selectTab(GuidesTab.CATALOG) },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Explore,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = {
+                                val total = catalogState.catalogEntries.size
+                                Text(if (total > 50) "Browse Catalog ($total)" else "Browse Catalog")
+                            },
+                        )
+                    }
                 }
-                item {
-                    FilterChip(
-                        selected = catalogState.selectedTab == GuidesTab.CATALOG,
-                        onClick = { viewModel.selectTab(GuidesTab.CATALOG) },
-                        leadingIcon = {
-                            Icon(
-                                Icons.Rounded.Explore,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
-                        label = {
-                            val total = catalogState.catalogEntries.size
-                            Text(
-                                if (total > 50) "Browse Catalog ($total)" else "Browse Catalog",
-                            )
-                        },
-                    )
-                }
-            }
 
-            when (catalogState.selectedTab) {
-                GuidesTab.MY_GUIDES -> {
-                    if (guides.isEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(top = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            KomibusEmptyStateCard(
-                                icon = Icons.Rounded.Map,
-                                title = "1,700+ cross-series reading orders",
-                                description = "Browse built-in Marvel, DC, Image, and Indie reading orders, import any ComicRack .cbl file, or paste JSON. Komibus resolves each issue across your sources.",
-                                ctaLabel = "Browse Reading Guides Catalog",
-                                onCtaClick = { viewModel.selectTab(GuidesTab.CATALOG) },
-                            )
-                            TextButton(
-                                onClick = viewModel::loadSampleGuide,
-                                modifier = Modifier.align(Alignment.CenterHorizontally),
+                when (catalogState.selectedTab) {
+                    GuidesTab.MY_GUIDES -> {
+                        if (guides.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(top = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
-                                Text("Or Quick-Add House of X / Powers of X →")
-                            }
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            items(guides, key = { it.id }) { guide ->
-                                val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
-                                val isDark = LocalKomibusIsDark.current
-                                Card(
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = if (isHero) {
-                                        BorderStroke(
-                                            width = 1.5.dp,
-                                            color = if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
-                                        )
-                                    } else {
-                                        null
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
-                                        .clickable { onOpenGuideDetail(guide.id) },
+                                KomibusEmptyStateCard(
+                                    icon = Icons.Rounded.Map,
+                                    title = "Character histories & 1,700+ reading orders",
+                                    description = "Browse by Publisher, Character History, Major Event, Team, or Creator Run — or import any ComicRack .cbl file.",
+                                    ctaLabel = "Open Guide Browser",
+                                    onCtaClick = { viewModel.selectTab(GuidesTab.CATALOG) },
+                                )
+                                TextButton(
+                                    onClick = viewModel::loadSampleGuide,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally),
                                 ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                text = guide.title,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.weight(1f),
+                                    Text("Or Quick-Add Spider-Man Complete History →")
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(guides, key = { it.id }) { guide ->
+                                    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+                                    val isDark = LocalKomibusIsDark.current
+                                    Card(
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = if (isHero) {
+                                            BorderStroke(
+                                                width = 1.5.dp,
+                                                color = if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
                                             )
-                                            IconButton(onClick = { viewModel.togglePin(guide) }) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.PushPin,
-                                                    contentDescription = if (guide.isPinned) "Unpin" else "Pin to Home",
-                                                    tint = if (guide.isPinned) {
-                                                        MaterialTheme.colorScheme.primary
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                                    },
+                                        } else {
+                                            null
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
+                                            .clickable { onOpenGuideDetail(guide.id) },
+                                    ) {
+                                        Column(modifier = Modifier.padding(16.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = guide.title,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                IconButton(onClick = { viewModel.togglePin(guide) }) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.PushPin,
+                                                        contentDescription = if (guide.isPinned) "Unpin" else "Pin to Home",
+                                                        tint = if (guide.isPinned) {
+                                                            MaterialTheme.colorScheme.primary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                                        },
+                                                    )
+                                                }
+                                                IconButton(onClick = { viewModel.deleteGuide(guide) }) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Remove guide",
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            guide.subtitle?.let {
+                                                Text(
+                                                    text = it,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
-                                            IconButton(onClick = { viewModel.deleteGuide(guide) }) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.DeleteOutline,
-                                                    contentDescription = "Remove guide",
-                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                        guide.subtitle?.let {
+                                            Spacer(modifier = Modifier.height(8.dp))
                                             Text(
-                                                text = it,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
+                                                text = "${guide.completedItems} / ${guide.totalItems} issues read",
+                                                style = MaterialTheme.typography.labelMedium,
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { guide.progressFraction },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 6.dp),
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(8.dp))
-                                        Text(
-                                            text = "${guide.completedItems} / ${guide.totalItems} issues read",
-                                            style = MaterialTheme.typography.labelMedium,
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { guide.progressFraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 6.dp),
-                                        )
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                GuidesTab.CATALOG -> {
-                    OutlinedTextField(
-                        value = catalogState.searchQuery,
-                        onValueChange = viewModel::updateSearchQuery,
-                        placeholder = { Text("Search Spider-Man, Batman, Civil War, X-Men...") },
-                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                        trailingIcon = {
-                            if (catalogState.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                                    Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                    GuidesTab.CATALOG -> {
+                        OutlinedTextField(
+                            value = catalogState.searchQuery,
+                            onValueChange = viewModel::updateSearchQuery,
+                            placeholder = { Text("Search Spider-Man, Batman, X-Men, Civil War...") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = {
+                                if (catalogState.searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                                    }
                                 }
-                            }
-                        },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                    )
-
-                    if (catalogState.publishers.isNotEmpty()) {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            item {
-                                FilterChip(
-                                    selected = catalogState.selectedPublisher == null,
-                                    onClick = { viewModel.selectPublisher(null) },
-                                    label = { Text("All Publishers") },
-                                )
-                            }
-                            items(catalogState.publishers, key = { it }) { pub ->
-                                FilterChip(
-                                    selected = catalogState.selectedPublisher == pub,
-                                    onClick = { viewModel.selectPublisher(pub) },
-                                    label = { Text(pub) },
-                                )
-                            }
-                        }
-                    }
-
-                    if (catalogState.isLoadingCatalog) {
-                        Row(
+                            },
+                            singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                        )
+
+                        if (catalogState.isLoadingCatalog) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Indexing 1,700+ reading orders & character histories...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else if (catalogState.catalogError != null) {
                             Text(
-                                text = "Loading 1,700+ community reading orders...",
+                                text = catalogState.catalogError.orEmpty(),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                             )
                         }
-                    } else if (catalogState.catalogError != null) {
-                        Text(
-                            text = catalogState.catalogError.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        )
-                    }
 
-                    val filtered = catalogState.filteredCatalog
-                    if (filtered.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(32.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "No reading guides matched \"${catalogState.searchQuery}\".",
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 88.dp),
-                        ) {
-                            items(filtered, key = { it.id }) { entry ->
-                                val isAdded = entry.id in importedGuideIds
-                                val isImporting = entry.id in catalogState.importingIds
-                                ListItem(
-                                    modifier = Modifier.clickable {
-                                        if (isAdded) {
-                                            onOpenGuideDetail(entry.id)
-                                        } else {
-                                            viewModel.importCatalogEntry(entry)
-                                        }
-                                    },
-                                    headlineContent = {
-                                        Text(
-                                            text = entry.title,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
+                        if (catalogState.searchQuery.isNotBlank()) {
+                            // Direct global search across all 1,700+ guides
+                            val matches = catalogState.searchResults
+                            if (matches.isEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(32.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "No reading guides matched \"${catalogState.searchQuery}\".",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else {
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(bottom = 88.dp),
+                                ) {
+                                    item { SectionHeader(title = "Search Results (${matches.size})") }
+                                    items(matches, key = { it.id }) { entry ->
+                                        CatalogEntryRow(
+                                            entry = entry,
+                                            isAdded = entry.id in importedGuideIds,
+                                            isImporting = entry.id in catalogState.importingIds,
+                                            onAdd = { viewModel.importCatalogEntry(entry) },
+                                            onOpen = { onOpenGuideDetail(entry.id) },
                                         )
-                                    },
-                                    supportingContent = {
-                                        Text(
-                                            text = entry.subtitle ?: "${entry.publisher} • ${entry.category}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                    trailingContent = {
-                                        when {
-                                            isImporting -> {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(22.dp),
-                                                    strokeWidth = 2.dp,
-                                                )
-                                            }
-                                            isAdded -> {
-                                                FilledTonalButton(
-                                                    onClick = { onOpenGuideDetail(entry.id) },
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.CheckCircle,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Open")
-                                                }
-                                            }
-                                            else -> {
-                                                OutlinedButton(
-                                                    onClick = { viewModel.importCatalogEntry(entry) },
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                                ) {
-                                                    Icon(
-                                                        Icons.Rounded.Add,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp),
-                                                    )
-                                                    Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Add")
-                                                }
-                                            }
-                                        }
-                                    },
-                                )
+                                    }
+                                }
                             }
+                        } else {
+                            // Structured Hierarchical Reading Guide Browser!
+                            CatalogHierarchyBrowser(
+                                state = catalogState,
+                                importedGuideIds = importedGuideIds,
+                                onOpenPublisher = viewModel::openPublisher,
+                                onOpenSection = viewModel::openSection,
+                                onOpenSubgroup = viewModel::openSubgroup,
+                                onBackRoot = viewModel::browseBackToRoot,
+                                onBackLevel = viewModel::browseBackOneLevel,
+                                onAddGuide = viewModel::importCatalogEntry,
+                                onOpenGuide = onOpenGuideDetail,
+                            )
                         }
                     }
                 }
             }
-        }
         }
     }
 
@@ -701,9 +720,7 @@ fun GuidesScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
-                        onClick = {
-                            filePickerLauncher.launch(arrayOf("*/*"))
-                        },
+                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -755,6 +772,402 @@ fun GuidesScreen(
             },
         )
     }
+}
+
+@Composable
+private fun CatalogHierarchyBrowser(
+    state: GuidesCatalogUiState,
+    importedGuideIds: Set<String>,
+    onOpenPublisher: (String) -> Unit,
+    onOpenSection: (String) -> Unit,
+    onOpenSubgroup: (String) -> Unit,
+    onBackRoot: () -> Unit,
+    onBackLevel: () -> Unit,
+    onAddGuide: (GuideDirectoryEntry) -> Unit,
+    onOpenGuide: (String) -> Unit,
+) {
+    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val isDark = LocalKomibusIsDark.current
+
+    // Breadcrumb Navigation Bar when drilled into a publisher/section/character
+    if (state.browsePublisher != null) {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            item {
+                FilterChip(
+                    selected = false,
+                    onClick = onBackRoot,
+                    leadingIcon = {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = { Text("All Publishers") },
+                )
+            }
+            item {
+                FilterChip(
+                    selected = state.browseSection == null,
+                    onClick = { onOpenPublisher(state.browsePublisher) },
+                    label = { Text(state.browsePublisher) },
+                )
+            }
+            state.browseSection?.let { sec ->
+                item {
+                    FilterChip(
+                        selected = state.browseSubgroup == null,
+                        onClick = { onOpenSection(sec) },
+                        label = { Text(sec) },
+                    )
+                }
+            }
+            state.browseSubgroup?.let { sub ->
+                item {
+                    FilterChip(
+                        selected = true,
+                        onClick = onBackLevel,
+                        label = { Text(sub) },
+                    )
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(bottom = 88.dp),
+    ) {
+        when {
+            // LEVEL 0: Catalog Home — Complete Character Histories + Publisher Grid
+            state.browsePublisher == null -> {
+                if (state.featuredCharacterHistories.isNotEmpty()) {
+                    item {
+                        SectionHeader(title = "Complete Character Histories")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(state.featuredCharacterHistories, key = { it.id }) { entry ->
+                                val isAdded = entry.id in importedGuideIds
+                                val isImporting = entry.id in state.importingIds
+                                Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = if (isHero) {
+                                        BorderStroke(
+                                            1.5.dp,
+                                            if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
+                                        )
+                                    } else {
+                                        null
+                                    },
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    modifier = Modifier
+                                        .width(260.dp)
+                                        .height(176.dp)
+                                        .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
+                                        .clickable {
+                                            if (isAdded) onOpenGuide(entry.id) else onAddGuide(entry)
+                                        },
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    shape = RoundedCornerShape(4.dp),
+                                                ) {
+                                                    Text(
+                                                        text = entry.publisher.uppercase(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Black,
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    )
+                                                }
+                                                entry.issueCountHint?.let { cnt ->
+                                                    Text(
+                                                        text = "$cnt key issues",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = entry.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = entry.subtitle.orEmpty(),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                        ) {
+                                            if (isImporting) {
+                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                                            } else if (isAdded) {
+                                                Text(
+                                                    text = "OPEN GUIDE →",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            } else {
+                                                Text(
+                                                    text = "+ ADD HISTORY",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SectionHeader(title = "Browse by Publisher (${state.catalogEntries.size})")
+                }
+
+                val rows = state.publisherSummaries.chunked(2)
+                items(rows, key = { pair -> pair.joinToString("_") { it.name } }) { rowItems ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        rowItems.forEach { pub ->
+                            CatalogFolderCard(
+                                title = pub.name,
+                                countLabel = "${pub.count} guides",
+                                icon = Icons.Rounded.MenuBook,
+                                onClick = { onOpenPublisher(pub.name) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+
+            // LEVEL 1: Inside Publisher -> Category Sections (Character Histories, Major Events, Teams, Master Orders, Creator Runs)
+            state.browseSection == null -> {
+                item { SectionHeader(title = "${state.browsePublisher} Collections") }
+                items(state.sectionSummariesForPublisher, key = { it.name }) { sec ->
+                    val icon = when (sec.name) {
+                        "Character Histories" -> Icons.Rounded.Person
+                        "Teams" -> Icons.Rounded.Groups
+                        "Major Events" -> Icons.Rounded.AutoAwesome
+                        else -> Icons.Rounded.MenuBook
+                    }
+                    ListItem(
+                        modifier = Modifier.clickable { onOpenSection(sec.name) },
+                        leadingContent = {
+                            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        },
+                        headlineContent = { Text(sec.name, fontWeight = FontWeight.Bold) },
+                        supportingContent = { Text("${sec.count} reading guides") },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
+                    )
+                }
+            }
+
+            // LEVEL 2: Inside Section -> Character / Subgroup folders if multiple exist, otherwise direct guide list!
+            state.browseSubgroup == null && state.subgroupSummariesForSection.size > 1 -> {
+                item {
+                    SectionHeader(title = "${state.browsePublisher} • ${state.browseSection}")
+                }
+                items(state.subgroupSummariesForSection, key = { it.name }) { sub ->
+                    ListItem(
+                        modifier = Modifier.clickable { onOpenSubgroup(sub.name) },
+                        leadingContent = {
+                            Icon(
+                                imageVector = if (state.browseSection == "Character Histories") {
+                                    Icons.Rounded.Person
+                                } else {
+                                    Icons.Rounded.MenuBook
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        },
+                        headlineContent = { Text(sub.name, fontWeight = FontWeight.SemiBold) },
+                        supportingContent = { Text("${sub.count} guide(s)") },
+                        trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
+                    )
+                }
+                // Also display any direct guides in this section with no subgroup
+                val ungrouped = state.activeLeafGuides.filter { it.subgroup.isBlank() }
+                if (ungrouped.isNotEmpty()) {
+                    item { SectionHeader(title = "General Guides (${ungrouped.size})") }
+                    items(ungrouped, key = { it.id }) { entry ->
+                        CatalogEntryRow(
+                            entry = entry,
+                            isAdded = entry.id in importedGuideIds,
+                            isImporting = entry.id in state.importingIds,
+                            onAdd = { onAddGuide(entry) },
+                            onOpen = { onOpenGuide(entry.id) },
+                        )
+                    }
+                }
+            }
+
+            // LEVEL 3: Leaf Guide List for selected Publisher / Section / Character
+            else -> {
+                val leaf = state.activeLeafGuides
+                item {
+                    val heading = listOfNotNull(state.browseSubgroup, state.browseSection).firstOrNull() ?: "Guides"
+                    SectionHeader(title = "$heading (${leaf.size})")
+                }
+                items(leaf, key = { it.id }) { entry ->
+                    CatalogEntryRow(
+                        entry = entry,
+                        isAdded = entry.id in importedGuideIds,
+                        isImporting = entry.id in state.importingIds,
+                        onAdd = { onAddGuide(entry) },
+                        onOpen = { onOpenGuide(entry.id) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogFolderCard(
+    title: String,
+    countLabel: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val isDark = LocalKomibusIsDark.current
+    Card(
+        shape = RoundedCornerShape(12.dp),
+        border = if (isHero) {
+            BorderStroke(1.4.dp, if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922))
+        } else {
+            null
+        },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = modifier
+            .height(92.dp)
+            .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+            Column {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = countLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogEntryRow(
+    entry: GuideDirectoryEntry,
+    isAdded: Boolean,
+    isImporting: Boolean,
+    onAdd: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    ListItem(
+        modifier = Modifier.clickable {
+            if (isAdded) onOpen() else onAdd()
+        },
+        headlineContent = {
+            Text(
+                text = entry.title,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        supportingContent = {
+            Text(
+                text = entry.subtitle ?: "${entry.publisher} • ${entry.category}",
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        trailingContent = {
+            when {
+                isImporting -> {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+                isAdded -> {
+                    FilledTonalButton(
+                        onClick = onOpen,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Open")
+                    }
+                }
+                else -> {
+                    OutlinedButton(
+                        onClick = onAdd,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add")
+                    }
+                }
+            }
+        },
+    )
 }
 
 data class GuideDetailUiState(

@@ -121,6 +121,7 @@ import app.komibus.core.database.entity.toDomain
 import app.komibus.core.database.entity.toEntity
 import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.ComicFormatClassifier
 import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
 import app.komibus.core.model.EntryType
@@ -296,7 +297,10 @@ class ReaderViewModel @Inject constructor(
                 var work = workDao.observeWork(workId).firstOrNull()
                 if (work == null) {
                     val now = System.currentTimeMillis()
-                    val defaultFormat = source.formatHints.firstOrNull() ?: ComicFormat.WESTERN_COMIC
+                    val defaultFormat = ComicFormatClassifier.classify(
+                        sourceName = source.name,
+                        title = title,
+                    )
                     val stubWork = Work(
                         id = workId,
                         sourceId = sourceId,
@@ -310,6 +314,19 @@ class ReaderViewModel @Inject constructor(
                     ).toEntity()
                     workDao.insertIfMissing(stubWork)
                     work = workDao.observeWork(workId).firstOrNull() ?: stubWork
+                } else if (work.format == ComicFormat.MANGA && work.readingModeOverride == null) {
+                    // Auto-correct legacy default-MANGA records so Western comics & Webtoons swipe the right way
+                    val reclassified = ComicFormatClassifier.classify(
+                        sourceName = source.name,
+                        title = work.title,
+                        publisher = work.publisher,
+                        genres = work.genres,
+                        summary = work.summary,
+                    )
+                    if (reclassified != ComicFormat.MANGA) {
+                        workDao.updateFormat(work.id, reclassified)
+                        work = work.copy(format = reclassified)
+                    }
                 }
                 if (entryDao.getById(entryId) == null) {
                     entryDao.insertIfMissing(
@@ -642,6 +659,20 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    fun toggleHorizontalDirection() {
+        val current = _uiState.value.readingMode
+        val flipped = when (current) {
+            ReadingMode.SINGLE_PAGE_LTR -> ReadingMode.SINGLE_PAGE_RTL
+            ReadingMode.SINGLE_PAGE_RTL -> ReadingMode.SINGLE_PAGE_LTR
+            ReadingMode.TWO_PAGE_SPREAD_LTR -> ReadingMode.TWO_PAGE_SPREAD_RTL
+            ReadingMode.TWO_PAGE_SPREAD_RTL -> ReadingMode.TWO_PAGE_SPREAD_LTR
+            ReadingMode.SMART_PANEL_LTR -> ReadingMode.SMART_PANEL_RTL
+            ReadingMode.SMART_PANEL_RTL -> ReadingMode.SMART_PANEL_LTR
+            ReadingMode.WEBTOON_VERTICAL -> ReadingMode.SINGLE_PAGE_LTR
+        }
+        setReadingMode(flipped)
+    }
+
     fun setPageCurlEnabled(enabled: Boolean) {
         _uiState.update { it.copy(pageCurlEnabled = enabled) }
         viewModelScope.launch { preferencesRepository.setPageCurlEnabled(enabled) }
@@ -913,6 +944,27 @@ fun ReaderScreen(
                     }
                 },
                 actions = {
+                    val dirLabel = when {
+                        state.readingMode.isVertical -> "↓ STRIP"
+                        state.readingMode.isRtl -> "← RTL"
+                        else -> "LTR →"
+                    }
+                    Surface(
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, ReaderHudAccent.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .padding(end = 4.dp)
+                            .clickable(onClick = viewModel::toggleHorizontalDirection),
+                    ) {
+                        Text(
+                            text = dirLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Black,
+                            color = ReaderHudAccent,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        )
+                    }
                     IconButton(onClick = { showSettingsSheet = true }) {
                         Icon(Icons.Rounded.Tune, contentDescription = "Reader Settings")
                     }
@@ -1739,6 +1791,35 @@ private fun SmartPanelGuidedReader(
                         }
                     },
                 )
+            }
+            .pointerInput(currentPageIndex, panelIndex, panels.size, isRtl) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    var dragX = 0f
+                    val slop = viewConfiguration.touchSlop
+                    var swiped = false
+                    do {
+                        val event = awaitPointerEvent()
+                        if (event.changes.count { it.pressed } == 1) {
+                            dragX += event.calculatePan().x
+                            if (!swiped && abs(dragX) > slop) {
+                                swiped = true
+                            }
+                            if (swiped) {
+                                event.changes.forEach { if (it.pressed) it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+
+                    if (swiped) {
+                        val directional = if (isRtl) dragX else -dragX
+                        val threshold = size.width * 0.14f
+                        when {
+                            directional > threshold -> stepForward()
+                            directional < -threshold -> stepBackward()
+                        }
+                    }
+                }
             },
         contentAlignment = Alignment.Center,
     ) {

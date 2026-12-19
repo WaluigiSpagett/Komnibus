@@ -306,8 +306,7 @@ fun HeroContinueCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (isHero) 204.dp else 168.dp)
-                .height(IntrinsicSize.Min),
+                .height(if (isHero) 208.dp else 176.dp),
         ) {
             if (isHero && coverUrl != null) {
                 AsyncImage(
@@ -591,29 +590,33 @@ fun ComicPosterCard(
                 }
             }
 
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(74.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (isHero) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isHero && isDark) {
-                            MaterialTheme.colorScheme.secondary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        fontWeight = if (isHero) FontWeight.Bold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                }
+                Text(
+                    text = subtitle.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isHero && isDark) {
+                        MaterialTheme.colorScheme.secondary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    fontWeight = if (isHero) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
