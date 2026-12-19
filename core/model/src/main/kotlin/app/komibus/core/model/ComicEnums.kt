@@ -102,6 +102,7 @@ enum class LightThemePalette {
 @Serializable
 enum class DarkThemePalette {
     CAPED_NOIR,
+    HELLS_ALLEY,
     SYMBIOTE_MIDNIGHT,
     DONT_MAKE_ME_ANGRY,
     ROYAL_CLAW,

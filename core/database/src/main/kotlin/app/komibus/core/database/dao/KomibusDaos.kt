@@ -138,6 +138,9 @@ interface ReadingGuideDao {
     @Query("UPDATE reading_guides SET isPinned = :pinned WHERE id = :guideId")
     suspend fun setPinned(guideId: String, pinned: Boolean)
 
+    @Query("UPDATE reading_guides SET coverUrl = :coverUrl WHERE id = :guideId")
+    suspend fun updateCoverUrl(guideId: String, coverUrl: String?)
+
     @Query("UPDATE reading_guide_items SET isCompleted = :completed WHERE id = :itemId")
     suspend fun setItemCompleted(itemId: String, completed: Boolean)
 

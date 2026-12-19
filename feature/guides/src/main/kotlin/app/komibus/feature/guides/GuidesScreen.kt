@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +12,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,8 +44,10 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -75,11 +80,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -104,8 +115,10 @@ import app.komibus.core.ui.theme.LocalKomibusStyle
 import app.komibus.engine.metadata.BuiltInGuidesDirectory
 import app.komibus.engine.metadata.CommunityRepoSyncEngine
 import app.komibus.engine.metadata.GuideDirectoryEntry
+import app.komibus.engine.resolver.GuideCoverResolver
 import app.komibus.engine.resolver.ResolvedIssueCandidate
 import app.komibus.engine.resolver.SmartSourceResolver
+import coil3.compose.AsyncImage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -125,8 +138,8 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 enum class GuidesTab {
-    MY_GUIDES,
     CATALOG,
+    MY_GUIDES,
 }
 
 data class CatalogFolderSummary(
@@ -135,19 +148,36 @@ data class CatalogFolderSummary(
 )
 
 data class GuidesCatalogUiState(
-    val selectedTab: GuidesTab = GuidesTab.MY_GUIDES,
+    val selectedTab: GuidesTab = GuidesTab.CATALOG,
     val catalogEntries: List<GuideDirectoryEntry> = emptyList(),
     val isLoadingCatalog: Boolean = false,
     val catalogError: String? = null,
     val searchQuery: String = "",
+    val selectedVibe: String = "All Runs",
+    val spotlightIndex: Int = 0,
+    val coversByGuideId: Map<String, String> = emptyMap(),
     // Hierarchical drill-down browser state: Publisher -> Section -> Subgroup/Character
     val browsePublisher: String? = null,
     val browseSection: String? = null,
     val browseSubgroup: String? = null,
     val importingIds: Set<String> = emptySet(),
 ) {
-    val featuredCharacterHistories: List<GuideDirectoryEntry>
-        get() = catalogEntries.filter { it.isCuratedOffline && it.isCharacterHistory }
+    val curatedEditorialRuns: List<GuideDirectoryEntry>
+        get() = catalogEntries.filter { it.isCuratedOffline }
+
+    val filteredEditorialRuns: List<GuideDirectoryEntry>
+        get() = if (selectedVibe == "All Runs") {
+            curatedEditorialRuns
+        } else {
+            curatedEditorialRuns.filter { it.vibeTag.equals(selectedVibe, ignoreCase = true) }
+        }
+
+    val activeSpotlight: GuideDirectoryEntry?
+        get() {
+            val pool = curatedEditorialRuns
+            if (pool.isEmpty()) return null
+            return pool[spotlightIndex.mod(pool.size)]
+        }
 
     val publisherSummaries: List<CatalogFolderSummary>
         get() = catalogEntries
@@ -208,7 +238,8 @@ data class GuidesCatalogUiState(
                         entry.publisher.lowercase().contains(q) ||
                         entry.section.lowercase().contains(q) ||
                         entry.subgroup.lowercase().contains(q) ||
-                        entry.category.lowercase().contains(q) ||
+                        entry.vibeTag.lowercase().contains(q) ||
+                        entry.whyRead.lowercase().contains(q) ||
                         (entry.subtitle?.lowercase()?.contains(q) == true)
                 }
                 .take(180)
@@ -221,6 +252,7 @@ class GuidesViewModel @Inject constructor(
     private val readingGuideDao: ReadingGuideDao,
     private val syncEngine: CommunityRepoSyncEngine,
     private val builtInDirectory: BuiltInGuidesDirectory,
+    private val guideCoverResolver: GuideCoverResolver,
 ) : ViewModel() {
     val guides: StateFlow<List<ReadingGuide>> = readingGuideDao.observeGuides()
         .map { list -> list.map { it.toDomain() } }
@@ -244,6 +276,28 @@ class GuidesViewModel @Inject constructor(
 
     init {
         loadCatalog(forceRefresh = false)
+        prefetchCuratedCovers()
+    }
+
+    private fun prefetchCuratedCovers() {
+        viewModelScope.launch {
+            val curated = builtInDirectory.getCuratedOfflineEntries()
+            for (entry in curated) {
+                val query = entry.coverSearchQuery.ifBlank { entry.subgroup.ifBlank { entry.title } }
+                val cover = guideCoverResolver.resolveCoverForSeries(query)
+                if (!cover.isNullOrBlank()) {
+                    _catalogState.update { st ->
+                        st.copy(coversByGuideId = st.coversByGuideId + (entry.id to cover))
+                    }
+                }
+            }
+        }
+    }
+
+    fun ensureSavedGuideCover(guideId: String) {
+        viewModelScope.launch {
+            guideCoverResolver.ensureGuideCover(guideId)
+        }
     }
 
     fun selectTab(tab: GuidesTab) {
@@ -251,6 +305,14 @@ class GuidesViewModel @Inject constructor(
         if (tab == GuidesTab.CATALOG && !remoteLoaded && !_catalogState.value.isLoadingCatalog) {
             loadCatalog(forceRefresh = false)
         }
+    }
+
+    fun selectVibe(vibe: String) {
+        _catalogState.update { it.copy(selectedVibe = vibe) }
+    }
+
+    fun cycleSpotlight() {
+        _catalogState.update { it.copy(spotlightIndex = it.spotlightIndex + 1) }
     }
 
     fun updateSearchQuery(query: String) {
@@ -309,7 +371,7 @@ class GuidesViewModel @Inject constructor(
                     _catalogState.update {
                         it.copy(
                             isLoadingCatalog = false,
-                            catalogError = "Offline mode (showing curated character histories & events): ${err.message}",
+                            catalogError = "Offline mode (showing curated staff-pick runs): ${err.message}",
                         )
                     }
                 }
@@ -320,9 +382,11 @@ class GuidesViewModel @Inject constructor(
         if (entry.id in _catalogState.value.importingIds) return
         viewModelScope.launch {
             _catalogState.update { it.copy(importingIds = it.importingIds + entry.id) }
-            builtInDirectory.importEntry(entry)
+            val prefetchedCover = _catalogState.value.coversByGuideId[entry.id]
+            builtInDirectory.importEntry(entry, resolvedCoverUrl = prefetchedCover)
                 .onSuccess { guideId ->
                     _statusMessage.value = "Added \"${entry.title}\" to My Guides"
+                    viewModelScope.launch { guideCoverResolver.ensureGuideCover(guideId) }
                     onImported?.invoke(guideId)
                 }
                 .onFailure { err ->
@@ -346,10 +410,11 @@ class GuidesViewModel @Inject constructor(
             _isSyncing.value = true
             val repoCount = runCatching { syncEngine.syncReadingGuideRepos() }.getOrDefault(0)
             loadCatalog(forceRefresh = true)
+            prefetchCuratedCovers()
             _statusMessage.value = if (repoCount > 0) {
                 "Synced $repoCount custom guide(s) & refreshed built-in catalog."
             } else {
-                "Refreshed built-in 1,700+ Reading Guides catalog."
+                "Refreshed 1,700+ Reading Guides catalog."
             }
             _isSyncing.value = false
         }
@@ -373,7 +438,10 @@ class GuidesViewModel @Inject constructor(
             _importError.value = null
             val trimmed = rawText.trimStart('\uFEFF').trim()
             val result = if (trimmed.startsWith("<")) {
-                builtInDirectory.importRawCbl(trimmed, fallbackTitle = fallbackName).map { 1 }
+                builtInDirectory.importRawCbl(trimmed, fallbackTitle = fallbackName).map { guideId ->
+                    viewModelScope.launch { guideCoverResolver.ensureGuideCover(guideId) }
+                    1
+                }
             } else {
                 syncEngine.importGuideJson(trimmed)
             }
@@ -405,11 +473,6 @@ class GuidesViewModel @Inject constructor(
                     _importError.value = err.message ?: "Could not open file."
                 }
         }
-    }
-
-    fun loadSampleGuide() {
-        val sample = builtInDirectory.getCuratedOfflineEntries().firstOrNull() ?: return
-        importCatalogEntry(sample)
     }
 }
 
@@ -452,7 +515,7 @@ fun GuidesScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                title = { KomibusPageTitleBadge(title = "Guides", tag = "1,700+") },
+                title = { KomibusPageTitleBadge(title = "Guides", tag = "DISCOVER") },
                 actions = {
                     IconButton(onClick = viewModel::syncRepos, enabled = !isSyncing) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh guides catalog")
@@ -478,9 +541,20 @@ fun GuidesScreen(
                     .padding(innerPadding),
             ) {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    item {
+                        FilterChip(
+                            selected = catalogState.selectedTab == GuidesTab.CATALOG,
+                            onClick = { viewModel.selectTab(GuidesTab.CATALOG) },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            label = { Text("Discover Runs (${catalogState.catalogEntries.size})") },
+                        )
+                    }
                     item {
                         FilterChip(
                             selected = catalogState.selectedTab == GuidesTab.MY_GUIDES,
@@ -488,59 +562,34 @@ fun GuidesScreen(
                             label = { Text("My Guides (${guides.size})") },
                         )
                     }
-                    item {
-                        FilterChip(
-                            selected = catalogState.selectedTab == GuidesTab.CATALOG,
-                            onClick = { viewModel.selectTab(GuidesTab.CATALOG) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Rounded.Explore,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            },
-                            label = {
-                                val total = catalogState.catalogEntries.size
-                                Text(if (total > 50) "Browse Catalog ($total)" else "Browse Catalog")
-                            },
-                        )
-                    }
                 }
 
                 when (catalogState.selectedTab) {
                     GuidesTab.MY_GUIDES -> {
                         if (guides.isEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(top = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                KomibusEmptyStateCard(
-                                    icon = Icons.Rounded.Map,
-                                    title = "Character histories & 1,700+ reading orders",
-                                    description = "Browse by Publisher, Character History, Major Event, Team, or Creator Run — or import any ComicRack .cbl file.",
-                                    ctaLabel = "Open Guide Browser",
-                                    onCtaClick = { viewModel.selectTab(GuidesTab.CATALOG) },
-                                )
-                                TextButton(
-                                    onClick = viewModel::loadSampleGuide,
-                                    modifier = Modifier.align(Alignment.CenterHorizontally),
-                                ) {
-                                    Text("Or Quick-Add Spider-Man Complete History →")
-                                }
-                            }
+                            KomibusEmptyStateCard(
+                                icon = Icons.Rounded.Map,
+                                title = "No saved reading guides yet",
+                                description = "Pick a staff-pick run from Discover Runs, browse 1,700+ reading orders, or import a .cbl file.",
+                                ctaLabel = "Discover Runs",
+                                onCtaClick = { viewModel.selectTab(GuidesTab.CATALOG) },
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
                         } else {
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 88.dp),
+                                contentPadding = PaddingValues(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 items(guides, key = { it.id }) { guide ->
+                                    LaunchedEffect(guide.id, guide.coverUrl) {
+                                        if (guide.coverUrl.isNullOrBlank()) {
+                                            viewModel.ensureSavedGuideCover(guide.id)
+                                        }
+                                    }
                                     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
                                     val isDark = LocalKomibusIsDark.current
                                     Card(
-                                        shape = RoundedCornerShape(12.dp),
+                                        shape = RoundedCornerShape(14.dp),
                                         border = if (isHero) {
                                             BorderStroke(
                                                 width = 1.5.dp,
@@ -551,7 +600,7 @@ fun GuidesScreen(
                                         },
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
+                                            .comicPanelFrameShadow(cornerRadius = 14.dp, offsetDp = 3.dp)
                                             .clickable { onOpenGuideDetail(guide.id) },
                                     ) {
                                         Box(modifier = Modifier.fillMaxWidth()) {
@@ -562,57 +611,99 @@ fun GuidesScreen(
                                                 fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
                                                 maxDotRadiusDp = 1.6f,
                                             )
-                                            Column(modifier = Modifier.padding(16.dp)) {
                                             Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    text = guide.title,
-                                                    style = MaterialTheme.typography.titleMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                IconButton(onClick = { viewModel.togglePin(guide) }) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.PushPin,
-                                                        contentDescription = if (guide.isPinned) "Unpin" else "Pin to Home",
-                                                        tint = if (guide.isPinned) {
-                                                            MaterialTheme.colorScheme.primary
-                                                        } else {
-                                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                                        },
-                                                    )
-                                                }
-                                                IconButton(onClick = { viewModel.deleteGuide(guide) }) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.DeleteOutline,
-                                                        contentDescription = "Remove guide",
-                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                            }
-                                            guide.subtitle?.let {
-                                                Text(
-                                                    text = it,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            Text(
-                                                text = "${guide.completedItems} / ${guide.totalItems} issues read",
-                                                style = MaterialTheme.typography.labelMedium,
-                                            )
-                                            LinearProgressIndicator(
-                                                progress = { guide.progressFraction },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(top = 6.dp),
-                                            )
+                                                    .padding(14.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .width(66.dp)
+                                                        .height(98.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.MenuBook,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(26.dp),
+                                                    )
+                                                    if (!guide.coverUrl.isNullOrBlank()) {
+                                                        AsyncImage(
+                                                            model = guide.coverUrl,
+                                                            contentDescription = guide.title,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                    }
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Text(
+                                                            text = guide.title,
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        IconButton(
+                                                            onClick = { viewModel.togglePin(guide) },
+                                                            modifier = Modifier.size(34.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.PushPin,
+                                                                contentDescription = if (guide.isPinned) "Unpin" else "Pin to Home",
+                                                                tint = if (guide.isPinned) {
+                                                                    MaterialTheme.colorScheme.primary
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                                },
+                                                                modifier = Modifier.size(19.dp),
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = { viewModel.deleteGuide(guide) },
+                                                            modifier = Modifier.size(34.dp),
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                                contentDescription = "Remove guide",
+                                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                modifier = Modifier.size(19.dp),
+                                                            )
+                                                        }
+                                                    }
+                                                    guide.subtitle?.substringBefore("\n\n")?.let { lead ->
+                                                        Text(
+                                                            text = lead,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(8.dp))
+                                                    Text(
+                                                        text = "${guide.completedItems} / ${guide.totalItems} issues read",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    )
+                                                    LinearProgressIndicator(
+                                                        progress = { guide.progressFraction },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(top = 5.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -625,7 +716,7 @@ fun GuidesScreen(
                         OutlinedTextField(
                             value = catalogState.searchQuery,
                             onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text("Search Spider-Man, Batman, X-Men, Civil War...") },
+                            placeholder = { Text("Search Spider-Man, Batman, noir, cosmic, X-Men...") },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (catalogState.searchQuery.isNotEmpty()) {
@@ -635,50 +726,38 @@ fun GuidesScreen(
                                 }
                             },
                             singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 4.dp),
                         )
 
                         if (catalogState.isLoadingCatalog) {
-                            Row(
+                            LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text(
-                                    text = "Indexing 1,700+ reading orders & character histories...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else if (catalogState.catalogError != null) {
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                            )
+                        }
+
+                        catalogState.catalogError?.let { err ->
                             Text(
-                                text = catalogState.catalogError.orEmpty(),
-                                style = MaterialTheme.typography.bodySmall,
+                                text = err,
+                                style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                             )
                         }
 
                         if (catalogState.searchQuery.isNotBlank()) {
-                            // Direct global search across all 1,700+ guides
                             val matches = catalogState.searchResults
                             if (matches.isEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(32.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "No reading guides matched \"${catalogState.searchQuery}\".",
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
+                                KomibusEmptyStateCard(
+                                    icon = Icons.Rounded.Search,
+                                    title = "No matching guides found",
+                                    description = "Try searching a character name (Batman, Daredevil), vibe (noir, cosmic), or event (Civil War, Secret Wars).",
+                                    modifier = Modifier.padding(top = 12.dp),
+                                )
                             } else {
                                 LazyColumn(
                                     modifier = Modifier.fillMaxSize(),
@@ -697,16 +776,17 @@ fun GuidesScreen(
                                 }
                             }
                         } else {
-                            // Structured Hierarchical Reading Guide Browser!
                             CatalogHierarchyBrowser(
                                 state = catalogState,
                                 importedGuideIds = importedGuideIds,
+                                onSelectVibe = viewModel::selectVibe,
+                                onCycleSpotlight = viewModel::cycleSpotlight,
                                 onOpenPublisher = viewModel::openPublisher,
                                 onOpenSection = viewModel::openSection,
                                 onOpenSubgroup = viewModel::openSubgroup,
                                 onBackRoot = viewModel::browseBackToRoot,
                                 onBackLevel = viewModel::browseBackOneLevel,
-                                onAddGuide = viewModel::importCatalogEntry,
+                                onAddGuide = { entry -> viewModel.importCatalogEntry(entry) },
                                 onOpenGuide = onOpenGuideDetail,
                             )
                         }
@@ -723,7 +803,7 @@ fun GuidesScreen(
                 viewModel.clearImportError()
                 showImportDialog = false
             },
-            title = { Text("Import Reading Guide") },
+            title = { Text("Import Reading Guide (.cbl or JSON)") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FilledTonalButton(
@@ -785,6 +865,8 @@ fun GuidesScreen(
 private fun CatalogHierarchyBrowser(
     state: GuidesCatalogUiState,
     importedGuideIds: Set<String>,
+    onSelectVibe: (String) -> Unit,
+    onCycleSpotlight: () -> Unit,
     onOpenPublisher: (String) -> Unit,
     onOpenSection: (String) -> Unit,
     onOpenSubgroup: (String) -> Unit,
@@ -796,7 +878,6 @@ private fun CatalogHierarchyBrowser(
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
     val isDark = LocalKomibusIsDark.current
 
-    // Breadcrumb Navigation Bar when drilled into a publisher/section/character
     if (state.browsePublisher != null) {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -846,124 +927,68 @@ private fun CatalogHierarchyBrowser(
         contentPadding = PaddingValues(bottom = 88.dp),
     ) {
         when {
-            // LEVEL 0: Catalog Home — Complete Character Histories + Publisher Grid
+            // LEVEL 0: Editorial Discovery Magazine Home
             state.browsePublisher == null -> {
-                if (state.featuredCharacterHistories.isNotEmpty()) {
+                // 1. Hero Spotlight Banner ("Not sure what to read next?")
+                state.activeSpotlight?.let { spotlight ->
+                    item(key = "spotlight_${spotlight.id}") {
+                        SpotlightHeroBanner(
+                            entry = spotlight,
+                            coverUrl = state.coversByGuideId[spotlight.id],
+                            isAdded = spotlight.id in importedGuideIds,
+                            isImporting = spotlight.id in state.importingIds,
+                            onPrimaryAction = {
+                                if (spotlight.id in importedGuideIds) onOpenGuide(spotlight.id) else onAddGuide(spotlight)
+                            },
+                            onNextPick = onCycleSpotlight,
+                        )
+                    }
+                }
+
+                // 2. Pick a Vibe / Mood Shelf
+                item {
+                    SectionHeader(title = "Browse Runs by Vibe")
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(BuiltInGuidesDirectory.VIBE_FILTERS, key = { it }) { vibe ->
+                            FilterChip(
+                                selected = state.selectedVibe == vibe,
+                                onClick = { onSelectVibe(vibe) },
+                                label = { Text(vibe) },
+                            )
+                        }
+                    }
+                }
+
+                // 3. Rich Editorial Run Cards with Cover Art & "Why You Should Read It"
+                val editorialRuns = state.filteredEditorialRuns
+                if (editorialRuns.isNotEmpty()) {
                     item {
-                        SectionHeader(title = "Complete Character Histories")
                         LazyRow(
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            items(state.featuredCharacterHistories, key = { it.id }) { entry ->
-                                val isAdded = entry.id in importedGuideIds
-                                val isImporting = entry.id in state.importingIds
-                                Card(
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = if (isHero) {
-                                        BorderStroke(
-                                            1.5.dp,
-                                            if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
-                                        )
-                                    } else {
-                                        null
+                            items(editorialRuns, key = { it.id }) { entry ->
+                                EditorialGuideCard(
+                                    entry = entry,
+                                    coverUrl = state.coversByGuideId[entry.id],
+                                    isAdded = entry.id in importedGuideIds,
+                                    isImporting = entry.id in state.importingIds,
+                                    onClick = {
+                                        if (entry.id in importedGuideIds) onOpenGuide(entry.id) else onAddGuide(entry)
                                     },
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    modifier = Modifier
-                                        .width(260.dp)
-                                        .height(176.dp)
-                                        .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
-                                        .clickable {
-                                            if (isAdded) onOpenGuide(entry.id) else onAddGuide(entry)
-                                        },
-                                ) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        HalftoneDotBackdrop(
-                                            modifier = Modifier.fillMaxSize(),
-                                            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.17f else 0.12f),
-                                            spacingDp = 10f,
-                                            fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
-                                            maxDotRadiusDp = 1.7f,
-                                        )
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(14.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween,
-                                        ) {
-                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Surface(
-                                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                                    shape = RoundedCornerShape(4.dp),
-                                                ) {
-                                                    Text(
-                                                        text = entry.publisher.uppercase(),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Black,
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                                    )
-                                                }
-                                                entry.issueCountHint?.let { cnt ->
-                                                    Text(
-                                                        text = "$cnt key issues",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = entry.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Text(
-                                                text = entry.subtitle.orEmpty(),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.End,
-                                        ) {
-                                            if (isImporting) {
-                                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                                            } else if (isAdded) {
-                                                Text(
-                                                    text = "OPEN GUIDE →",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            } else {
-                                                Text(
-                                                    text = "+ ADD HISTORY",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Black,
-                                                    color = MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        }
-                                        }
-                                    }
-                                }
+                                )
                             }
                         }
                     }
                 }
 
+                // 4. Publisher Directory with Editorial Descriptions
                 item {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SectionHeader(title = "Browse by Publisher (${state.catalogEntries.size})")
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SectionHeader(title = "Explore by Publisher (${state.catalogEntries.size})")
                 }
 
                 val rows = state.publisherSummaries.chunked(2)
@@ -978,6 +1003,8 @@ private fun CatalogHierarchyBrowser(
                             CatalogFolderCard(
                                 title = pub.name,
                                 countLabel = "${pub.count} guides",
+                                description = BuiltInGuidesDirectory.publisherEditorialPitch(pub.name),
+                                accentColor = Color(BuiltInGuidesDirectory.publisherAccentColor(pub.name)),
                                 icon = Icons.Rounded.MenuBook,
                                 onClick = { onOpenPublisher(pub.name) },
                                 modifier = Modifier.weight(1f),
@@ -990,7 +1017,7 @@ private fun CatalogHierarchyBrowser(
                 }
             }
 
-            // LEVEL 1: Inside Publisher -> Category Sections (Character Histories, Major Events, Teams, Master Orders, Creator Runs)
+            // LEVEL 1: Inside Publisher -> Category Sections
             state.browseSection == null -> {
                 item { SectionHeader(title = "${state.browsePublisher} Collections") }
                 items(state.sectionSummariesForPublisher, key = { it.name }) { sec ->
@@ -1012,53 +1039,27 @@ private fun CatalogHierarchyBrowser(
                 }
             }
 
-            // LEVEL 2: Inside Section -> Character / Subgroup folders if multiple exist, otherwise direct guide list!
+            // LEVEL 2: Inside Publisher + Section -> Character/Subgroup Directory
             state.browseSubgroup == null && state.subgroupSummariesForSection.size > 1 -> {
-                item {
-                    SectionHeader(title = "${state.browsePublisher} • ${state.browseSection}")
-                }
+                item { SectionHeader(title = "${state.browsePublisher} • ${state.browseSection}") }
                 items(state.subgroupSummariesForSection, key = { it.name }) { sub ->
                     ListItem(
                         modifier = Modifier.clickable { onOpenSubgroup(sub.name) },
                         leadingContent = {
-                            Icon(
-                                imageVector = if (state.browseSection == "Character Histories") {
-                                    Icons.Rounded.Person
-                                } else {
-                                    Icons.Rounded.MenuBook
-                                },
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         },
                         headlineContent = { Text(sub.name, fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("${sub.count} guide(s)") },
+                        supportingContent = { Text("${sub.count} reading guides") },
                         trailingContent = { Icon(Icons.Rounded.ChevronRight, contentDescription = null) },
                     )
                 }
-                // Also display any direct guides in this section with no subgroup
-                val ungrouped = state.activeLeafGuides.filter { it.subgroup.isBlank() }
-                if (ungrouped.isNotEmpty()) {
-                    item { SectionHeader(title = "General Guides (${ungrouped.size})") }
-                    items(ungrouped, key = { it.id }) { entry ->
-                        CatalogEntryRow(
-                            entry = entry,
-                            isAdded = entry.id in importedGuideIds,
-                            isImporting = entry.id in state.importingIds,
-                            onAdd = { onAddGuide(entry) },
-                            onOpen = { onOpenGuide(entry.id) },
-                        )
-                    }
-                }
             }
 
-            // LEVEL 3: Leaf Guide List for selected Publisher / Section / Character
+            // LEVEL 3: Leaf Guide List
             else -> {
+                val heading = listOfNotNull(state.browsePublisher, state.browseSection, state.browseSubgroup).joinToString(" › ")
                 val leaf = state.activeLeafGuides
-                item {
-                    val heading = listOfNotNull(state.browseSubgroup, state.browseSection).firstOrNull() ?: "Guides"
-                    SectionHeader(title = "$heading (${leaf.size})")
-                }
+                item { SectionHeader(title = "$heading (${leaf.size})") }
                 items(leaf, key = { it.id }) { entry ->
                     CatalogEntryRow(
                         entry = entry,
@@ -1074,9 +1075,450 @@ private fun CatalogHierarchyBrowser(
 }
 
 @Composable
+private fun SpotlightHeroBanner(
+    entry: GuideDirectoryEntry,
+    coverUrl: String?,
+    isAdded: Boolean,
+    isImporting: Boolean,
+    onPrimaryAction: () -> Unit,
+    onNextPick: () -> Unit,
+) {
+    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val accent = Color(entry.accentColorHex)
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        border = if (isHero) BorderStroke(1.8.dp, accent.copy(alpha = 0.85f)) else null,
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isHero) 5.dp else 2.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .comicPanelFrameShadow(cornerRadius = 16.dp, offsetDp = 4.dp)
+            .clickable(onClick = onPrimaryAction),
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (!coverUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = coverUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .blur(20.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(
+                                Color(0xF0070910),
+                                Color(0xD80B0F1A),
+                                accent.copy(alpha = 0.42f),
+                            ),
+                        ),
+                    ),
+            )
+            HalftoneDotBackdrop(
+                modifier = Modifier.matchParentSize(),
+                dotColor = accent.copy(alpha = 0.24f),
+                spacingDp = 11f,
+                fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                maxDotRadiusDp = 1.9f,
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = Color(0xFFFFCC00),
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(1.dp, Color(0xFF101218)),
+                        ) {
+                            Text(
+                                text = "STAFF PICK",
+                                color = Color(0xFF101218),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.8.sp,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                        Surface(
+                            color = accent.copy(alpha = 0.30f),
+                            shape = RoundedCornerShape(4.dp),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                        ) {
+                            Text(
+                                text = "${entry.publisher.uppercase()} • ${entry.vibeTag.uppercase()}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onNextPick,
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(16.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Shuffle,
+                                contentDescription = "Next staff pick",
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "NEXT",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(92.dp)
+                            .height(138.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(accent.copy(alpha = 0.28f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!coverUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = coverUrl,
+                                contentDescription = entry.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(34.dp),
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = entry.title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val meta = listOfNotNull(
+                            entry.eraLabel,
+                            entry.issueCountHint?.let { "$it key issues" },
+                        ).joinToString(" • ")
+                        if (meta.isNotBlank()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFFFD54F),
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Text(
+                            text = entry.subtitle.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.86f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (entry.whyRead.isNotBlank()) {
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "WHY YOU SHOULD READ IT",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.8.sp,
+                                color = Color(0xFFFFCC00),
+                            )
+                            Text(
+                                text = entry.whyRead,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.90f),
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                Button(
+                    onClick = onPrimaryAction,
+                    enabled = !isImporting,
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isImporting) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                    } else {
+                        Icon(
+                            imageVector = if (isAdded) Icons.Rounded.PlayArrow else Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isAdded) "OPEN READING GUIDE" else "ADD TO MY GUIDES & START",
+                            fontWeight = FontWeight.Black,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorialGuideCard(
+    entry: GuideDirectoryEntry,
+    coverUrl: String?,
+    isAdded: Boolean,
+    isImporting: Boolean,
+    onClick: () -> Unit,
+) {
+    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val isDark = LocalKomibusIsDark.current
+    val accent = Color(entry.accentColorHex)
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        border = if (isHero) {
+            BorderStroke(
+                1.5.dp,
+                if (isDark) accent.copy(alpha = 0.65f) else Color(0xFF161922),
+            )
+        } else {
+            null
+        },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        modifier = Modifier
+            .width(292.dp)
+            .height(274.dp)
+            .comicPanelFrameShadow(cornerRadius = 14.dp, offsetDp = 3.dp)
+            .clickable(onClick = onClick),
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Top Hero Banner Strip with Cover Art + Blurred Backdrop + Halftone
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(106.dp),
+            ) {
+                if (!coverUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = coverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(14.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(
+                                    Color(0xE0070910),
+                                    accent.copy(alpha = 0.62f),
+                                ),
+                            ),
+                        ),
+                )
+                HalftoneDotBackdrop(
+                    modifier = Modifier.fillMaxSize(),
+                    dotColor = Color.White.copy(alpha = 0.16f),
+                    spacingDp = 9f,
+                    fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                    maxDotRadiusDp = 1.6f,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .aspectRatio(0.67f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.35f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (!coverUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = coverUrl,
+                                contentDescription = entry.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Icon(
+                                Icons.Rounded.MenuBook,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                color = accent,
+                                shape = RoundedCornerShape(4.dp),
+                            ) {
+                                Text(
+                                    text = entry.publisher.uppercase(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Black,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                )
+                            }
+                            entry.eraLabel?.let { era ->
+                                Text(
+                                    text = era,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        Text(
+                            text = entry.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Black,
+                            color = Color.White,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            // Bottom Editorial Pitch Body with subtle halftone
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                HalftoneDotBackdrop(
+                    modifier = Modifier.fillMaxSize(),
+                    dotColor = accent.copy(alpha = if (isDark) 0.13f else 0.08f),
+                    spacingDp = 10f,
+                    fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
+                    maxDotRadiusDp = 1.5f,
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "WHY READ IT",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.7.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = entry.whyRead.ifBlank { entry.subtitle.orEmpty() },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = listOfNotNull(
+                                entry.vibeTag,
+                                entry.issueCountHint?.let { "$it issues" },
+                            ).joinToString(" • "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (isImporting) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(
+                                text = if (isAdded) "OPEN →" else "+ ADD RUN",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Black,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun CatalogFolderCard(
     title: String,
     countLabel: String,
+    description: String,
+    accentColor: Color,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1092,14 +1534,14 @@ private fun CatalogFolderCard(
         },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = modifier
-            .height(92.dp)
+            .height(124.dp)
             .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
             .clickable(onClick = onClick),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             HalftoneDotBackdrop(
                 modifier = Modifier.fillMaxSize(),
-                dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.15f else 0.10f),
+                dotColor = accentColor.copy(alpha = if (isDark) 0.18f else 0.11f),
                 spacingDp = 9f,
                 fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
                 maxDotRadiusDp = 1.5f,
@@ -1107,7 +1549,7 @@ private fun CatalogFolderCard(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(14.dp),
+                    .padding(12.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
@@ -1115,10 +1557,19 @@ private fun CatalogFolderCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(16.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(accentColor),
+                        )
+                        Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+                    }
                     Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 }
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleSmall,
@@ -1127,9 +1578,17 @@ private fun CatalogFolderCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = countLabel,
+                        text = description,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = countLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }
@@ -1152,14 +1611,14 @@ private fun CatalogEntryRow(
         headlineContent = {
             Text(
                 text = entry.title,
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = FontWeight.Bold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         },
         supportingContent = {
             Text(
-                text = entry.subtitle ?: "${entry.publisher} • ${entry.category}",
+                text = entry.whyRead.ifBlank { entry.subtitle ?: "${entry.publisher} • ${entry.category}" },
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -1215,6 +1674,7 @@ data class GuideResolveSheetState(
 class GuideDetailViewModel @Inject constructor(
     private val readingGuideDao: ReadingGuideDao,
     private val resolver: SmartSourceResolver,
+    private val guideCoverResolver: GuideCoverResolver,
 ) : ViewModel() {
 
     private val guideIdFlow = MutableStateFlow<String?>(null)
@@ -1238,6 +1698,9 @@ class GuideDetailViewModel @Inject constructor(
 
     fun load(guideId: String) {
         guideIdFlow.value = guideId
+        viewModelScope.launch {
+            guideCoverResolver.ensureGuideCover(guideId)
+        }
     }
 
     fun toggleCoreOnly() {
@@ -1248,6 +1711,13 @@ class GuideDetailViewModel @Inject constructor(
         viewModelScope.launch {
             readingGuideDao.setItemCompleted(item.id, !item.isCompleted)
             readingGuideDao.recomputeProgress(item.guideId)
+        }
+    }
+
+    fun bindChosenIssue(guideId: String, itemId: String, workId: String, entryId: String, coverUrl: String?) {
+        viewModelScope.launch {
+            readingGuideDao.bindEntry(itemId, entryId)
+            guideCoverResolver.bindCoverFromWorkIfMissing(guideId, workId, fallbackCoverUrl = coverUrl)
         }
     }
 
@@ -1294,7 +1764,8 @@ fun GuideDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(state.guide?.title ?: "Reading Guide", maxLines = 1) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { Text(state.guide?.title ?: "Reading Guide", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -1315,10 +1786,15 @@ fun GuideDetailScreen(
                     item {
                         val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
                         val isDark = LocalKomibusIsDark.current
+                        val hasCover = !guide.coverUrl.isNullOrBlank()
+                        val parts = guide.subtitle.orEmpty().split("\n\nWhy Read It:", limit = 2)
+                        val leadText = parts.firstOrNull()?.trim().orEmpty()
+                        val whyReadText = parts.getOrNull(1)?.trim().orEmpty()
+
                         Card(
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(16.dp),
                             border = if (isHero) {
-                                BorderStroke(1.5.dp, if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922))
+                                BorderStroke(1.6.dp, if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922))
                             } else {
                                 null
                             },
@@ -1326,66 +1802,163 @@ fun GuideDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(16.dp)
-                                .comicPanelFrameShadow(cornerRadius = 14.dp, offsetDp = 3.dp),
+                                .comicPanelFrameShadow(cornerRadius = 16.dp, offsetDp = 4.dp),
                         ) {
                             Box(modifier = Modifier.fillMaxWidth()) {
+                                if (hasCover && isHero) {
+                                    AsyncImage(
+                                        model = guide.coverUrl,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .blur(20.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .matchParentSize()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(
+                                                        Color(0xE8070910),
+                                                        Color(0xF20B0F1A),
+                                                    ),
+                                                ),
+                                            ),
+                                    )
+                                }
                                 HalftoneDotBackdrop(
                                     modifier = Modifier.matchParentSize(),
-                                    dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f),
+                                    dotColor = if (hasCover && isHero) {
+                                        Color.White.copy(alpha = 0.12f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f)
+                                    },
                                     spacingDp = 10f,
                                     fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
                                     maxDotRadiusDp = 1.6f,
                                 )
-                                Column(modifier = Modifier.padding(16.dp)) {
-                        guide.subtitle?.let {
-                            Text(
-                                text = it,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "${guide.completedItems} of ${guide.totalItems} issues read",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            FilterChip(
-                                selected = state.coreOnly,
-                                onClick = viewModel::toggleCoreOnly,
-                                label = { Text("Core Only") },
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { guide.progressFraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                        )
-                        val nextUnread = state.visibleItems.firstOrNull { !it.isCompleted }
-                        if (nextUnread != null) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Button(
-                                onClick = { viewModel.resolveItem(nextUnread) },
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
-                                Text(
-                                    text = if (guide.completedItems == 0) {
-                                        "Start Event: ${nextUnread.canonical.seriesTitle} #${nextUnread.canonical.issueNumber}"
-                                    } else {
-                                        "Continue: ${nextUnread.canonical.seriesTitle} #${nextUnread.canonical.issueNumber}"
-                                    },
-                                    maxLines = 1,
-                                )
-                            }
-                        }
+                                val fg = if (hasCover && isHero) Color.White else MaterialTheme.colorScheme.onSurface
+                                val subFg = if (hasCover && isHero) Color.White.copy(alpha = 0.82f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(86.dp)
+                                                .height(128.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.MenuBook,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(30.dp),
+                                            )
+                                            if (hasCover) {
+                                                AsyncImage(
+                                                    model = guide.coverUrl,
+                                                    contentDescription = guide.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            }
+                                        }
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = guide.title,
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Black,
+                                                color = fg,
+                                            )
+                                            if (leadText.isNotBlank()) {
+                                                Text(
+                                                    text = leadText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = subFg,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (whyReadText.isNotBlank()) {
+                                        Surface(
+                                            color = if (hasCover && isHero) Color.Black.copy(alpha = 0.36f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                            shape = RoundedCornerShape(10.dp),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Text(
+                                                    text = "WHY YOU SHOULD READ IT",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = if (hasCover && isHero) Color(0xFFFFCC00) else MaterialTheme.colorScheme.primary,
+                                                    letterSpacing = 0.7.sp,
+                                                )
+                                                Text(
+                                                    text = whyReadText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = fg,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${guide.completedItems} of ${guide.totalItems} issues read",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = fg,
+                                        )
+                                        FilterChip(
+                                            selected = state.coreOnly,
+                                            onClick = viewModel::toggleCoreOnly,
+                                            label = { Text("Core Only") },
+                                        )
+                                    }
+                                    LinearProgressIndicator(
+                                        progress = { guide.progressFraction },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    val nextUnread = state.visibleItems.firstOrNull { !it.isCompleted }
+                                    if (nextUnread != null) {
+                                        Button(
+                                            onClick = { viewModel.resolveItem(nextUnread) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = if (guide.completedItems == 0) {
+                                                    "Start: ${nextUnread.canonical.seriesTitle} #${nextUnread.canonical.issueNumber}"
+                                                } else {
+                                                    "Continue: ${nextUnread.canonical.seriesTitle} #${nextUnread.canonical.issueNumber}"
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1393,45 +1966,46 @@ fun GuideDetailScreen(
                 }
 
                 items(state.visibleItems, key = { it.id }) { item ->
-                val title = "${item.canonical.seriesTitle} #${item.canonical.issueNumber}"
-                ListItem(
-                    modifier = Modifier.clickable { viewModel.resolveItem(item) },
-                    leadingContent = {
-                        Checkbox(
-                            checked = item.isCompleted,
-                            onCheckedChange = { viewModel.toggleItemCompleted(item) },
-                        )
-                    },
-                    headlineContent = {
-                        Text(
-                            text = "${item.orderIndex}. $title",
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    },
-                    supportingContent = {
-                        Column {
-                            val meta = listOfNotNull(
-                                item.tier.name,
-                                item.canonical.publisher,
-                                item.canonical.startYear?.toString(),
-                            ).joinToString(" • ")
-                            Text(meta, style = MaterialTheme.typography.bodySmall)
-                            item.note?.let {
+                    ListItem(
+                        modifier = Modifier.clickable { viewModel.resolveItem(item) },
+                        leadingContent = {
+                            Checkbox(
+                                checked = item.isCompleted,
+                                onCheckedChange = { viewModel.toggleItemCompleted(item) },
+                            )
+                        },
+                        headlineContent = {
+                            Text(
+                                text = "${item.orderIndex}. ${item.canonical.seriesTitle} #${item.canonical.issueNumber}",
+                                fontWeight = if (item.tier == GuideItemTier.CORE) FontWeight.SemiBold else FontWeight.Normal,
+                            )
+                        },
+                        supportingContent = {
+                            Column {
                                 Text(
-                                    text = it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = listOfNotNull(
+                                        item.tier.name,
+                                        item.canonical.startYear?.toString(),
+                                        item.canonical.publisher,
+                                    ).joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
                                 )
+                                item.note?.let {
+                                    Text(
+                                        text = it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
-                        }
-                    },
-                    trailingContent = {
-                        IconButton(onClick = { viewModel.resolveItem(item) }) {
-                            Icon(Icons.Rounded.Search, contentDescription = "Find across sources")
-                        }
-                    },
-                )
-            }
+                        },
+                        trailingContent = {
+                            IconButton(onClick = { viewModel.resolveItem(item) }) {
+                                Icon(Icons.Rounded.Search, contentDescription = "Find across sources")
+                            }
+                        },
+                    )
+                }
             }
         }
     }
@@ -1471,6 +2045,13 @@ fun GuideDetailScreen(
                                         ?: stableWorkId(candidate.sourceId, candidate.workKey)
                                     val resolvedEntryId = candidate.existingEntryId
                                         ?: stableEntryId(resolvedWorkId, candidate.entryKey)
+                                    viewModel.bindChosenIssue(
+                                        guideId = guideId,
+                                        itemId = activeItem.id,
+                                        workId = resolvedWorkId,
+                                        entryId = resolvedEntryId,
+                                        coverUrl = candidate.coverUrl,
+                                    )
                                     onOpenReader(
                                         candidate.sourceId,
                                         resolvedWorkId,

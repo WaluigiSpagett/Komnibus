@@ -57,4 +57,32 @@ class OnnxYoloPanelPostProcessorTest {
         assertTrue("Expected unletterboxed width > 0.8, got ${result.panels[0].width}", result.panels[0].width > 0.8f)
         assertTrue(result.panels[0].top < result.panels[1].top)
     }
+
+    @Test
+    fun `separates panel and speech bubble classes and sorts tall-left plus stacked-right layouts accurately`() {
+        val transform = LetterboxTransform.compute(sourceWidth = 1000, sourceHeight = 1000, inputSize = 640)
+        // [6, 5] transposed YOLO13n layout:
+        // 0: tall left panel [20..200, 40..600]
+        // 1: top-right wide panel [220..620, 40..280]
+        // 2: bottom-mid panel [220..410, 300..600]
+        // 3: bottom-right panel [430..620, 300..600]
+        // 4: speech bubble (class 1 ONLY!) poking slightly right of tall-left panel [130..215, 60..140]
+        val matrix = arrayOf(
+            floatArrayOf(110f, 420f, 315f, 525f, 172f, 50f, 50f), // cx
+            floatArrayOf(320f, 160f, 450f, 450f, 100f, 50f, 50f), // cy
+            floatArrayOf(180f, 400f, 190f, 190f, 85f, 40f, 40f),  // w
+            floatArrayOf(560f, 240f, 300f, 300f, 80f, 40f, 40f),  // h
+            floatArrayOf(0.95f, 0.94f, 0.92f, 0.91f, 0.02f, 0.01f, 0.01f), // class 0: panel
+            floatArrayOf(0.01f, 0.01f, 0.01f, 0.01f, 0.93f, 0.01f, 0.01f), // class 1: speech_bubble
+        )
+
+        val res = OnnxYoloPanelPostProcessor.decode(matrix, transform, isRtl = false)
+        assertNotNull(res)
+        assertEquals("Speech bubble must not become a 5th panel", 4, res!!.panels.size)
+        // Reading order: 0 = tall-left, 1 = top-right (NOT bottom-mid!), 2 = bottom-mid, 3 = bottom-right
+        assertTrue("Panel 0 must be tall-left", res.panels[0].centerX < 0.30f)
+        assertTrue("Panel 1 must be top-right (above bottom-mid)", res.panels[1].centerY < 0.40f)
+        assertTrue("Panel 2 must be bottom-mid", res.panels[2].centerY > 0.50f && res.panels[2].centerX < res.panels[3].centerX)
+        assertTrue("Panel 3 must be bottom-right", res.panels[3].centerY > 0.50f)
+    }
 }

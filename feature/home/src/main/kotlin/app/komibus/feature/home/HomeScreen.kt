@@ -1,16 +1,21 @@
 package app.komibus.feature.home
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -36,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,7 +49,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,8 +90,10 @@ import app.komibus.core.ui.theme.LocalKomibusStyle
 import app.komibus.core.ui.components.KomibusBrandWordmark
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
+import app.komibus.engine.resolver.GuideCoverResolver
 import app.komibus.source.api.SourceRegistry
 import app.komibus.source.api.WorkStub
+import coil3.compose.AsyncImage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -118,6 +131,7 @@ class HomeViewModel @Inject constructor(
     readingGuideDao: ReadingGuideDao,
     private val preferencesRepository: UserPreferencesRepository,
     private val sourceRegistry: SourceRegistry,
+    private val guideCoverResolver: GuideCoverResolver,
 ) : ViewModel() {
 
     private val discoveredWorks = MutableStateFlow<List<WorkStub>>(emptyList())
@@ -196,6 +210,10 @@ class HomeViewModel @Inject constructor(
 
     fun restoreContinueReading(entryId: String, timestampMs: Long) {
         viewModelScope.launch { entryDao.setLastReadAt(entryId, timestampMs) }
+    }
+
+    fun ensureGuideCover(guideId: String) {
+        viewModelScope.launch { guideCoverResolver.ensureGuideCover(guideId) }
     }
 }
 
@@ -405,8 +423,16 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(state.pinnedGuides, key = { it.id }) { guide ->
+                                LaunchedEffect(guide.id, guide.coverUrl) {
+                                    if (guide.coverUrl.isNullOrBlank()) {
+                                        viewModel.ensureGuideCover(guide.id)
+                                    }
+                                }
                                 val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
                                 val isDark = LocalKomibusIsDark.current
+                                val hasCover = !guide.coverUrl.isNullOrBlank()
+                                val textColor = if (hasCover && isHero) Color.White else MaterialTheme.colorScheme.onSurface
+                                val subColor = if (hasCover && isHero) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
                                 Card(
                                     shape = RoundedCornerShape(12.dp),
                                     border = if (isHero) {
@@ -418,44 +444,103 @@ fun HomeScreen(
                                         null
                                     },
                                     modifier = Modifier
-                                        .width(250.dp)
-                                        .height(116.dp)
+                                        .width(284.dp)
+                                        .height(132.dp)
                                         .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
                                         .clickable { onOpenGuideDetail(guide.id) },
                                 ) {
                                     Box(modifier = Modifier.fillMaxSize()) {
+                                        if (hasCover && isHero) {
+                                            AsyncImage(
+                                                model = guide.coverUrl,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .blur(16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(
+                                                        Brush.horizontalGradient(
+                                                            colors = listOf(
+                                                                Color(0xE8070910),
+                                                                Color(0xD2070910),
+                                                                Color(0xAA070910),
+                                                            ),
+                                                        ),
+                                                    ),
+                                            )
+                                        }
                                         HalftoneDotBackdrop(
                                             modifier = Modifier.fillMaxSize(),
-                                            dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f),
+                                            dotColor = if (hasCover && isHero) {
+                                                Color.White.copy(alpha = 0.11f)
+                                            } else {
+                                                MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.16f else 0.11f)
+                                            },
                                             spacingDp = 10f,
                                             fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
                                             maxDotRadiusDp = 1.6f,
                                         )
-                                        Column(
+                                        Row(
                                             modifier = Modifier
                                                 .fillMaxSize()
-                                                .padding(16.dp),
-                                            verticalArrangement = Arrangement.SpaceBetween,
+                                                .padding(12.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                text = guide.title,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            Column {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .aspectRatio(0.67f)
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Explore,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(26.dp),
+                                                )
+                                                if (hasCover) {
+                                                    AsyncImage(
+                                                        model = guide.coverUrl,
+                                                        contentDescription = guide.title,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                }
+                                            }
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .fillMaxHeight(),
+                                                verticalArrangement = Arrangement.SpaceBetween,
+                                            ) {
                                                 Text(
-                                                    text = "${guide.completedItems} / ${guide.totalItems} issues",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    text = guide.title,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = textColor,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
-                                                LinearProgressIndicator(
-                                                    progress = { guide.progressFraction },
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(top = 8.dp),
-                                                )
+                                                Column {
+                                                    Text(
+                                                        text = "${guide.completedItems} / ${guide.totalItems} issues",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = subColor,
+                                                    )
+                                                    LinearProgressIndicator(
+                                                        progress = { guide.progressFraction },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(top = 6.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }

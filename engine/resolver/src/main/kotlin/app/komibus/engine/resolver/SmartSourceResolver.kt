@@ -25,6 +25,7 @@ data class ResolvedIssueCandidate(
     val isLocalOrLibrary: Boolean,
     val existingWorkId: String? = null,
     val existingEntryId: String? = null,
+    val coverUrl: String? = null,
 )
 
 /**
@@ -66,6 +67,7 @@ class SmartSourceResolver @Inject constructor(
                     isLocalOrLibrary = true,
                     existingWorkId = work.id,
                     existingEntryId = matchedEntry.id,
+                    coverUrl = work.coverUrl,
                 )
             }
         }
@@ -129,6 +131,7 @@ class SmartSourceResolver @Inject constructor(
                 entryTitle = matched.title,
                 confidence = if (isLocal) (sim + 0.10f).coerceAtMost(1f) else sim,
                 isLocalOrLibrary = isLocal,
+                coverUrl = stub.coverUrl,
             )
         }
     }.getOrDefault(emptyList())

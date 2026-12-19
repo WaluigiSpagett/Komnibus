@@ -51,6 +51,9 @@ class DefaultMlPanelDetector @Inject constructor(
     private val modelFile: File
         get() = File(modelDir, "comic_panel_detector.onnx")
 
+    private val bundledModelFile: File
+        get() = File(modelDir, "bundled_yolo13n_v1.onnx")
+
     private val sessionMutex = Mutex()
     private var ortEnv: OrtEnvironment? = null
     private var ortSession: OrtSession? = null
@@ -61,7 +64,24 @@ class DefaultMlPanelDetector @Inject constructor(
     val status: StateFlow<MlModelStatus> = _status.asStateFlow()
 
     override val isModelInstalled: Boolean
-        get() = modelFile.exists() && modelFile.length() > 1024L
+        get() = resolveActiveModelFile() != null
+
+    private fun resolveActiveModelFile(): File? {
+        if (modelFile.exists() && modelFile.length() > 1024L) return modelFile
+        val bundled = bundledModelFile
+        if (bundled.exists() && bundled.length() > 1024L) return bundled
+        return runCatching {
+            val tmp = File(modelDir, "bundled_yolo13n_v1.onnx.tmp")
+            context.assets.open(BUNDLED_ASSET_PATH).use { input ->
+                tmp.outputStream().use { out -> input.copyTo(out) }
+            }
+            if (!tmp.renameTo(bundled)) {
+                tmp.copyTo(bundled, overwrite = true)
+                tmp.delete()
+            }
+            bundled.takeIf { it.exists() && it.length() > 1024L }
+        }.getOrNull()
+    }
 
     fun refreshStatus() {
         _status.value = computeInstalledStatus()
@@ -179,11 +199,12 @@ class DefaultMlPanelDetector @Inject constructor(
         }
 
     private fun createSessionLocked(env: OrtEnvironment): OrtSession {
+        val activeFile = resolveActiveModelFile() ?: error("No ONNX panel detector model available")
         val opts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(2)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
         }
-        val session = env.createSession(modelFile.absolutePath, opts)
+        val session = env.createSession(activeFile.absolutePath, opts)
         ortSession = session
         session.inputInfo.entries.firstOrNull()?.let { (name, info) ->
             cachedInputName = name
@@ -202,23 +223,29 @@ class DefaultMlPanelDetector @Inject constructor(
     }
 
     private fun computeInstalledStatus(): MlModelStatus {
-        val f = modelFile
-        if (!f.exists() || f.length() <= 1024L) return MlModelStatus.NotInstalled
-        return MlModelStatus.Installed(fileSizeBytes = f.length(), sha256Prefix = "local")
+        val f = resolveActiveModelFile() ?: return MlModelStatus.NotInstalled
+        val label = if (f.name == bundledModelFile.name) "bundled-yolo13n" else "custom"
+        return MlModelStatus.Installed(fileSizeBytes = f.length(), sha256Prefix = label)
     }
 
     private fun bitmapToLetterboxNchwFloatBuffer(
         source: Bitmap,
         t: LetterboxTransform,
     ): FloatBuffer {
+        val safeSrc = if (source.config == Bitmap.Config.HARDWARE) {
+            source.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            source
+        }
         val size = t.inputSize
         val letterboxed = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(letterboxed)
         canvas.drawColor(Color.rgb(114, 114, 114))
-        val destW = source.width * t.scale
-        val destH = source.height * t.scale
+        val destW = safeSrc.width * t.scale
+        val destH = safeSrc.height * t.scale
         val dstRect = RectF(t.padX, t.padY, t.padX + destW, t.padY + destH)
-        canvas.drawBitmap(source, null, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+        canvas.drawBitmap(safeSrc, null, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+        if (safeSrc !== source) safeSrc.recycle()
 
         val pixels = IntArray(size * size)
         letterboxed.getPixels(pixels, 0, size, 0, 0, size, size)
@@ -244,5 +271,9 @@ class DefaultMlPanelDetector @Inject constructor(
             else -> null
         }
         else -> null
+    }
+
+    companion object {
+        private const val BUNDLED_ASSET_PATH = "models/comic_panel_detector.onnx"
     }
 }

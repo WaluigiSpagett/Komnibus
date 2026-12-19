@@ -1,51 +1,89 @@
 package app.komibus.engine.smartpanel
 
 import app.komibus.core.model.PanelBox
+import kotlin.math.min
 
 /**
- * Sorts comic panels into natural reading order:
- * - Western LTR: row-band top-to-bottom, left-to-right
- * - Manga RTL: row-band top-to-bottom, right-to-left
+ * Recursive X-Y Layout Tree comic panel reading-order sorter:
+ * - Cuts horizontally into full tiers first (top-to-bottom)
+ * - When a tall panel spans multiple stacked rows (T-junction), cuts vertically into columns
+ *   (left-to-right for Western comics, right-to-left for Manga) and recursively sorts each column!
+ * - Handles overlapping/inset panels inside full-bleed splashes by reading corner anchor + area.
  */
 object PanelOrderSorter {
 
     fun sort(panels: List<PanelBox>, isRtl: Boolean): List<PanelBox> {
         if (panels.size <= 1) return panels.mapIndexed { i, b -> b.copy(orderIndex = i) }
+        return recursiveSort(panels, isRtl).mapIndexed { index, box -> box.copy(orderIndex = index) }
+    }
 
-        // Group into horizontal row bands based on vertical overlap
-        val byTop = panels.sortedBy { it.top }
-        val rows = mutableListOf<MutableList<PanelBox>>()
+    private fun recursiveSort(panels: List<PanelBox>, isRtl: Boolean): List<PanelBox> {
+        if (panels.size <= 1) return panels
 
-        for (panel in byTop) {
-            val matchingRow = rows.firstOrNull { row ->
-                val bandTop = row.minOf { it.top }
-                val bandBottom = row.maxOf { it.bottom }
-                val overlap = minOf(panel.bottom, bandBottom) - maxOf(panel.top, bandTop)
-                val minHeight = minOf(panel.height, bandBottom - bandTop).coerceAtLeast(0.01f)
-                overlap / minHeight >= 0.45f
+        // 1. Try horizontal cut (top-to-bottom full tiers)
+        val ys = panels.flatMap { listOf(it.top, it.bottom) }.distinct().sorted()
+        for (i in 0 until ys.lastIndex) {
+            val yMid = (ys[i] + ys[i + 1]) * 0.5f
+            val above = mutableListOf<PanelBox>()
+            val below = mutableListOf<PanelBox>()
+            var crossing = 0
+            for (p in panels) {
+                val tol = min(0.025f, p.height.coerceAtLeast(0.01f) * 0.18f)
+                when {
+                    p.bottom <= yMid + tol -> above += p
+                    p.top >= yMid - tol -> below += p
+                    else -> crossing++
+                }
             }
-            if (matchingRow != null) {
-                matchingRow += panel
-            } else {
-                rows += mutableListOf(panel)
+            if (crossing == 0 && above.isNotEmpty() && below.isNotEmpty()) {
+                return recursiveSort(above, isRtl) + recursiveSort(below, isRtl)
             }
         }
 
-        val ordered = rows
-            .sortedBy { row -> row.minOf { it.top } }
-            .flatMap { row ->
-                if (isRtl) {
-                    row.sortedByDescending { it.centerX }
-                } else {
-                    row.sortedBy { it.centerX }
+        // 2. Try vertical cut (separates tall left/right panels from stacked adjacent columns!)
+        val xs = panels.flatMap { listOf(it.left, it.right) }.distinct().sorted()
+        for (i in 0 until xs.lastIndex) {
+            val xMid = (xs[i] + xs[i + 1]) * 0.5f
+            val leftGroup = mutableListOf<PanelBox>()
+            val rightGroup = mutableListOf<PanelBox>()
+            var crossing = 0
+            for (p in panels) {
+                val tol = min(0.025f, p.width.coerceAtLeast(0.01f) * 0.18f)
+                when {
+                    p.right <= xMid + tol -> leftGroup += p
+                    p.left >= xMid - tol -> rightGroup += p
+                    else -> crossing++
                 }
             }
+            if (crossing == 0 && leftGroup.isNotEmpty() && rightGroup.isNotEmpty()) {
+                val (first, second) = if (isRtl) rightGroup to leftGroup else leftGroup to rightGroup
+                return recursiveSort(first, isRtl) + recursiveSort(second, isRtl)
+            }
+        }
 
-        return ordered.mapIndexed { index, box -> box.copy(orderIndex = index) }
+        // 3. Fallback for genuinely overlapping / nested inset panels:
+        // Group by coarse top band (6%) then reading corner (3% bucket), placing smaller corner inset before giant splash
+        return if (isRtl) {
+            panels.sortedWith(
+                compareBy<PanelBox>(
+                    { (it.top / 0.06f).toInt() },
+                    { -(it.right / 0.03f).toInt() },
+                    { it.width * it.height },
+                ),
+            )
+        } else {
+            panels.sortedWith(
+                compareBy<PanelBox>(
+                    { (it.top / 0.06f).toInt() },
+                    { (it.left / 0.03f).toInt() },
+                    { it.width * it.height },
+                ),
+            )
+        }
     }
 
     /**
-     * Clean quadrant/strip fallback for borderless full-bleed pages when no ML model is installed.
+     * Clean quadrant/strip fallback for borderless full-bleed pages when neither ML nor CV finds panels.
      */
     fun fallbackQuadrants(isWideSplash: Boolean, isRtl: Boolean): List<PanelBox> {
         val raw = if (isWideSplash) {

@@ -40,7 +40,7 @@ data class UserPreferences(
     val cropBorders: Boolean = false,
     val readerColorFilter: ReaderColorFilter = ReaderColorFilter.NONE,
     val readerBrightnessDim: Float = 0f,
-    val smartPanelMlEnabled: Boolean = false,
+    val smartPanelMlEnabled: Boolean = true,
     val defaultWesternReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val defaultMangaReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_RTL,
     val releaseAlertsEnabled: Boolean = false,
@@ -93,7 +93,7 @@ class UserPreferencesRepository @Inject constructor(
                 ?.let { runCatching { ReaderColorFilter.valueOf(it) }.getOrNull() }
                 ?: ReaderColorFilter.NONE,
             readerBrightnessDim = (prefs[Keys.READER_BRIGHTNESS_DIM] ?: 0f).coerceIn(0f, 0.75f),
-            smartPanelMlEnabled = prefs[Keys.SMART_PANEL_ML_ENABLED] ?: false,
+            smartPanelMlEnabled = prefs[Keys.SMART_PANEL_ML_ENABLED] ?: true,
             defaultWesternReadingMode = prefs[Keys.DEFAULT_WESTERN_MODE]
                 ?.let { runCatching { ReadingMode.valueOf(it) }.getOrNull() }
                 ?: ReadingMode.SINGLE_PAGE_LTR,
@@ -120,7 +120,8 @@ class UserPreferencesRepository @Inject constructor(
         if (raw == null) return DarkThemePalette.CAPED_NOIR
         runCatching { DarkThemePalette.valueOf(raw) }.getOrNull()?.let { return it }
         return when (raw) {
-            "SPIDER_SYMBIOTE", "HELLS_KITCHEN" -> DarkThemePalette.SYMBIOTE_MIDNIGHT
+            "HELLS_KITCHEN" -> DarkThemePalette.HELLS_ALLEY
+            "SPIDER_SYMBIOTE" -> DarkThemePalette.SYMBIOTE_MIDNIGHT
             "EMERALD_LANTERN", "GAMMA_SMASH" -> DarkThemePalette.DONT_MAKE_ME_ANGRY
             "WAKANDA_VIBRANIUM" -> DarkThemePalette.ROYAL_CLAW
             "STARK_ARC_REACTOR" -> DarkThemePalette.BILLIONAIRE_TIN_CAN

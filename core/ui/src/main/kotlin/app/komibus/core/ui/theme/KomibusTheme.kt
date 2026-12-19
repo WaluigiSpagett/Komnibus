@@ -126,6 +126,15 @@ val DarkPaletteSpecs: List<DarkPaletteSpec> = listOf(
         previewSecondary = KomibusSignalIce,
     ),
     DarkPaletteSpec(
+        palette = DarkThemePalette.HELLS_ALLEY,
+        displayName = "Blind Justice Alley",
+        subtitle = "Rooftop Lawyer by Night • Devil Crimson, Streetlamp Amber & Alley Shadow",
+        issueTag = "ALLEY #01",
+        previewBg = Color(0xFF0F0708),
+        previewPrimary = Color(0xFFDC2626),
+        previewSecondary = Color(0xFFF59E0B),
+    ),
+    DarkPaletteSpec(
         palette = DarkThemePalette.SYMBIOTE_MIDNIGHT,
         displayName = "We Are... Gooey",
         subtitle = "Midnight Anti-Hero • Neon Crimson, Bio-Teal & Obsidian",
@@ -344,6 +353,29 @@ private val CapedNoirDarkColors = darkColorScheme(
     outlineVariant = Color(0xFF1A2B47),
 )
 
+private val HellsAlleyDarkColors = darkColorScheme(
+    primary = Color(0xFFDC2626),
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF470D0D),
+    onPrimaryContainer = Color(0xFFFFDAD6),
+    secondary = Color(0xFFF59E0B),
+    onSecondary = Color(0xFF261600),
+    secondaryContainer = Color(0xFF3E2604),
+    onSecondaryContainer = Color(0xFFFFE5B8),
+    tertiary = Color(0xFFEF4444),
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFF521313),
+    onTertiaryContainer = Color(0xFFFFDAD6),
+    background = Color(0xFF0F0708),
+    onBackground = Color(0xFFFCF4F4),
+    surface = Color(0xFF1A0E10),
+    onSurface = Color(0xFFFCF4F4),
+    surfaceVariant = Color(0xFF28171A),
+    onSurfaceVariant = Color(0xFFC9A9AE),
+    outline = Color(0xFF6B2428),
+    outlineVariant = Color(0xFF3D191B),
+)
+
 private val SymbioteMidnightDarkColors = darkColorScheme(
     primary = Color(0xFFFF244C),
     onPrimary = Color.White,
@@ -455,6 +487,7 @@ private val SilverSpecterDarkColors = darkColorScheme(
 
 private fun darkSchemeForPalette(palette: DarkThemePalette): ColorScheme = when (palette) {
     DarkThemePalette.CAPED_NOIR -> CapedNoirDarkColors
+    DarkThemePalette.HELLS_ALLEY -> HellsAlleyDarkColors
     DarkThemePalette.SYMBIOTE_MIDNIGHT -> SymbioteMidnightDarkColors
     DarkThemePalette.DONT_MAKE_ME_ANGRY -> DontMakeMeAngryDarkColors
     DarkThemePalette.ROYAL_CLAW -> RoyalClawDarkColors

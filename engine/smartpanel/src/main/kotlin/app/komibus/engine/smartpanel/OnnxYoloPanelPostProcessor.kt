@@ -39,9 +39,12 @@ data class ScoredBox(
 )
 
 /**
- * Pure-Kotlin YOLO/DETR-compatible ONNX output tensor decoder with Non-Maximum Suppression.
- * Supports both YOLOv8/v11 transposed layout `[channels, numBoxes]` (where channels = 4 + numClasses)
- * and standard row-major layout `[numBoxes, attrs]` (where attrs >= 5: cx, cy, w, h, conf[, ...]).
+ * Pure-Kotlin YOLO/DETR-compatible ONNX output tensor decoder with:
+ * - Class separation (`class 0 = panel`, optional `class 1 = speech_bubble` for bubble-safe expansion)
+ * - Non-Maximum Suppression (NMS)
+ * - Speech-bubble boundary expansion so dialogue poking across gutters is never clipped
+ * - Grid edge squaring & alignment (`ClassicCvPanelDetector.squareAndAlignBoxes`)
+ * - Recursive X-Y reading order sorting (`PanelOrderSorter`)
  */
 object OnnxYoloPanelPostProcessor {
 
@@ -49,30 +52,38 @@ object OnnxYoloPanelPostProcessor {
         matrix: Array<FloatArray>,
         transform: LetterboxTransform,
         isRtl: Boolean,
-        confidenceThreshold: Float = 0.35f,
+        confidenceThreshold: Float = 0.30f,
         iouThreshold: Float = 0.45f,
-        maxPanels: Int = 18,
+        maxPanels: Int = 22,
     ): PanelDetectionResult? {
         if (matrix.isEmpty() || matrix[0].isEmpty()) return null
 
         val rows = matrix.size
         val cols = matrix[0].size
-        val isTransposedYoloV8 = rows in 5..16 && cols > rows
+        val isTransposedYolo = rows in 5..16 && cols > rows
 
-        val candidates = mutableListOf<ScoredBox>()
-        if (isTransposedYoloV8) {
+        val panelCandidates = mutableListOf<ScoredBox>()
+        val bubbleCandidates = mutableListOf<ScoredBox>()
+
+        if (isTransposedYolo) {
+            val hasBubbleClass = rows >= 6
             for (i in 0 until cols) {
-                var bestScore = 0f
-                for (c in 4 until rows) {
-                    val s = matrix[c][i]
-                    if (s > bestScore) bestScore = s
-                }
-                if (bestScore < confidenceThreshold) continue
+                val panelScore = matrix[4][i]
                 val cx = matrix[0][i]
                 val cy = matrix[1][i]
                 val bw = matrix[2][i]
                 val bh = matrix[3][i]
-                unletterbox(cx, cy, bw, bh, bestScore, transform)?.let { candidates += it }
+                if (panelScore >= confidenceThreshold) {
+                    unletterbox(cx, cy, bw, bh, panelScore, transform, minW = 0.045f, minH = 0.038f)
+                        ?.let { panelCandidates += it }
+                }
+                if (hasBubbleClass) {
+                    val bubbleScore = matrix[5][i]
+                    if (bubbleScore >= 0.40f) {
+                        unletterbox(cx, cy, bw, bh, bubbleScore, transform, minW = 0.02f, minH = 0.02f)
+                            ?.let { bubbleCandidates += it }
+                    }
+                }
             }
         } else {
             for (i in 0 until rows) {
@@ -80,28 +91,28 @@ object OnnxYoloPanelPostProcessor {
                 if (row.size < 5) continue
                 val score = if (row.size == 5) {
                     row[4]
+                } else if (row.size == 6) {
+                    // [x1/cx, y1/cy, x2/w, y2/h, conf, clsId] — only keep panel class 0
+                    if (row[5] > 0.5f) 0f else row[4]
                 } else {
-                    // Support [cx, cy, w, h, objConf, cls0, ...] or [x1, y1, x2, y2, conf, clsId]
-                    val obj = row[4]
-                    var maxCls = 1f
-                    if (row.size > 6) {
-                        maxCls = 0f
-                        for (c in 5 until row.size) {
-                            if (row[c] > maxCls) maxCls = row[c]
-                        }
-                    }
-                    obj * maxCls
+                    // [cx, cy, w, h, objConf, cls0_panel, ...]
+                    row[4] * row[5]
                 }
                 if (score < confidenceThreshold) continue
-                unletterbox(row[0], row[1], row[2], row[3], score, transform)?.let { candidates += it }
+                unletterbox(row[0], row[1], row[2], row[3], score, transform, minW = 0.045f, minH = 0.038f)
+                    ?.let { panelCandidates += it }
             }
         }
 
-        if (candidates.isEmpty()) return null
-        val kept = nonMaxSuppression(candidates, iouThreshold).take(maxPanels)
-        if (kept.isEmpty()) return null
+        if (panelCandidates.isEmpty()) return null
+        val keptPanels = nonMaxSuppression(panelCandidates, iouThreshold).take(maxPanels)
+        if (keptPanels.isEmpty()) return null
+        val keptBubbles = nonMaxSuppression(bubbleCandidates, iouThreshold)
 
-        val rawPanels = kept.mapIndexed { idx, box ->
+        // Expand panels slightly to embrace any speech bubble poking past a border (<= 5% of page)
+        val expanded = expandForSpeechBubbles(keptPanels, keptBubbles)
+
+        val rawPanels = expanded.mapIndexed { idx, box ->
             PanelBox(
                 left = box.left,
                 top = box.top,
@@ -111,13 +122,56 @@ object OnnxYoloPanelPostProcessor {
                 confidence = box.score,
             )
         }
-        val ordered = PanelOrderSorter.sort(rawPanels, isRtl)
-        val avgConf = (kept.sumOf { it.score.toDouble() } / kept.size).toFloat().coerceIn(0f, 1f)
+        val squared = ClassicCvPanelDetector.squareAndAlignBoxes(rawPanels)
+        val ordered = PanelOrderSorter.sort(squared, isRtl)
+        val avgConf = (keptPanels.sumOf { it.score.toDouble() } / keptPanels.size).toFloat().coerceIn(0f, 1f)
         return PanelDetectionResult(
             panels = ordered,
             confidence = avgConf,
-            detectorId = "onnx-yolo-v1",
+            detectorId = "onnx-yolo13n-v1",
         )
+    }
+
+    private fun expandForSpeechBubbles(
+        panels: List<ScoredBox>,
+        bubbles: List<ScoredBox>,
+    ): List<ScoredBox> {
+        if (bubbles.isEmpty()) return panels
+        val out = panels.toMutableList()
+        for (b in bubbles) {
+            val bArea = ((b.right - b.left) * (b.bottom - b.top)).coerceAtLeast(1e-6f)
+            var bestIdx = -1
+            var bestOverlap = 0f
+            for (i in out.indices) {
+                val p = out[i]
+                val il = maxOf(b.left, p.left)
+                val it = maxOf(b.top, p.top)
+                val ir = minOf(b.right, p.right)
+                val ib = minOf(b.bottom, p.bottom)
+                val inter = (ir - il).coerceAtLeast(0f) * (ib - it).coerceAtLeast(0f)
+                val frac = inter / bArea
+                if (frac > bestOverlap) {
+                    bestOverlap = frac
+                    bestIdx = i
+                }
+            }
+            if (bestIdx >= 0 && bestOverlap in 0.35f..0.985f) {
+                val p = out[bestIdx]
+                if ((p.left - b.left) <= 0.055f &&
+                    (b.right - p.right) <= 0.055f &&
+                    (p.top - b.top) <= 0.055f &&
+                    (b.bottom - p.bottom) <= 0.055f
+                ) {
+                    out[bestIdx] = p.copy(
+                        left = minOf(p.left, b.left).coerceIn(0f, 1f),
+                        top = minOf(p.top, b.top).coerceIn(0f, 1f),
+                        right = maxOf(p.right, b.right).coerceIn(0f, 1f),
+                        bottom = maxOf(p.bottom, b.bottom).coerceIn(0f, 1f),
+                    )
+                }
+            }
+        }
+        return out
     }
 
     private fun unletterbox(
@@ -127,8 +181,9 @@ object OnnxYoloPanelPostProcessor {
         hRaw: Float,
         score: Float,
         t: LetterboxTransform,
+        minW: Float,
+        minH: Float,
     ): ScoredBox? {
-        // Handle models emitting either pixel-space [0..inputSize] or normalized [0..1]
         val isNormalized = cxRaw <= 1.5f && cyRaw <= 1.5f && wRaw <= 1.5f && hRaw <= 1.5f
         val cx = if (isNormalized) cxRaw * t.inputSize else cxRaw
         val cy = if (isNormalized) cyRaw * t.inputSize else cyRaw
@@ -144,7 +199,7 @@ object OnnxYoloPanelPostProcessor {
         val top = y1.coerceIn(0f, 1f)
         val r = x2.coerceIn(0f, 1f)
         val b = y2.coerceIn(0f, 1f)
-        if (r - l < 0.04f || b - top < 0.04f) return null
+        if (r - l < minW || b - top < minH) return null
         return ScoredBox(l, top, r, b, score)
     }
 

@@ -30,7 +30,11 @@ class BuiltInGuidesAndCalendarTest {
             stableIdSeed = "Marvel/Characters/Spider-Man/Civil War.cbl",
         )
 
-        assertEquals("[Spider-Man] 34 - Civil War", pack.title)
+        assertEquals("Spider-Man: Civil War", pack.title)
+        assertEquals(
+            "Civil War (2006–2007)",
+            CblReadingListParser.cleanDisplayTitle("[2006-2007] Civil War (Marvel Comics)(LoCG).cbl"),
+        )
         assertEquals(2, pack.items.size)
         assertEquals(1, pack.items[0].order)
         assertEquals("Friendly Neighborhood Spider-Man", pack.items[0].canonical.seriesTitle)

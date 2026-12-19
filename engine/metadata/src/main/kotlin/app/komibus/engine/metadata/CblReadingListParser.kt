@@ -113,12 +113,67 @@ object CblReadingListParser {
     }
 
     internal fun cleanDisplayTitle(raw: String): String {
-        return raw
+        var s = raw
             .removeSuffix(".cbl")
             .removeSuffix(".CBL")
             .replace('_', ' ')
-            .replace(Regex("\\s+"), " ")
             .trim()
+
+        // Extract leading year bracket e.g. "[2006-2007] Civil War" -> move cleanly to end "(2006–2007)"
+        var trailingYear: String? = null
+        val leadingYearMatch = Regex("^\\[(\\d{4}(?:\\s*[-–]\\s*\\d{4})?)\\]\\s*").find(s)
+        if (leadingYearMatch != null) {
+            trailingYear = leadingYearMatch.groupValues[1].replace("-", "–").replace(Regex("\\s+"), "")
+            s = s.removeRange(leadingYearMatch.range).trim()
+        }
+
+        // Convert "[Spider-Man] 34 - Civil War" -> "Spider-Man: Civil War"
+        val charPrefixMatch = Regex("^\\[([^\\]]+)\\]\\s*(?:\\d+[a-zA-Z]?\\s*[-–:.]\\s*)?(.+)$").find(s)
+        if (charPrefixMatch != null) {
+            val prefix = charPrefixMatch.groupValues[1].trim()
+            val rest = charPrefixMatch.groupValues[2].trim()
+            val isPublisherNoise = prefix.equals("Marvel", true) ||
+                prefix.equals("DC", true) ||
+                prefix.equals("Image", true) ||
+                prefix.equals("Marvel Comics", true) ||
+                prefix.equals("DC Comics", true)
+            s = if (isPublisherNoise) {
+                rest
+            } else if (rest.startsWith(prefix, ignoreCase = true)) {
+                rest
+            } else {
+                "$prefix: $rest"
+            }
+        }
+
+        // Strip leading publisher/order prefixes like "DC - 2011 - Flashpoint" or "01. Batman"
+        val pubYearPrefix = Regex("^(?:Marvel|DC|Image|Dark Horse|IDW|Valiant)\\s*[-–:]\\s*(\\d{4}(?:[-–]\\d{4})?)\\s*[-–:]\\s*", RegexOption.IGNORE_CASE).find(s)
+        if (pubYearPrefix != null) {
+            if (trailingYear == null) {
+                trailingYear = pubYearPrefix.groupValues[1].replace("-", "–")
+            }
+            s = s.removeRange(pubYearPrefix.range).trim()
+        }
+        s = s.replace(Regex("^(?:Part\\s+)?\\d{1,3}\\s*[.\\-–:]\\s*", RegexOption.IGNORE_CASE), "")
+
+        // Strip clunky source/archive tags like (LoCG), (CBRO), (CMRO), (Marvel Comics), (Complete Reading Order), [Web]
+        val noiseTagRegex = Regex(
+            "\\s*[(\\[](?:LoCG|CBRO|CMRO|CBR|CBH|ComicBookHerald|Comic Book Herald|Web|Complete|Complete Reading Order|Reading Order|Main Event|Core|Marvel Comics|DC Comics|Image Comics|Marvel|DC|v\\d+(?:\\.\\d+)?)[)\\]]",
+            RegexOption.IGNORE_CASE,
+        )
+        var prev: String
+        do {
+            prev = s
+            s = noiseTagRegex.replace(s, "").trim()
+        } while (s != prev)
+
+        s = s.replace(Regex("\\s{2,}"), " ")
+            .trim(' ', '-', '–', ':')
+
+        if (trailingYear != null && !s.contains(trailingYear.take(4))) {
+            s = "$s ($trailingYear)"
+        }
+        return s.ifBlank { raw.removeSuffix(".cbl").trim() }
     }
 
     private fun firstChildText(parent: Element, tagName: String): String? {

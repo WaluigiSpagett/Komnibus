@@ -82,13 +82,11 @@ class HybridSmartPanelEngine @Inject constructor(
     ): List<PanelBox> = withContext(Dispatchers.Default) {
         val cacheKey = if (isRtl) "${entryId}:rtl" else "${entryId}:ltr"
 
-        // 1. SQLite cache hit (auto-ignore legacy cv-v1/cv-v2 cache so cv-v3 squared bounds run fresh)
+        // 1. SQLite cache hit (auto-upgrade pre-YOLO13n legacy cache entries)
         panelCacheDao.getPanels(cacheKey, pageIndex)
             ?.takeIf {
                 it.panels.isNotEmpty() &&
-                    it.detectorVersion != "cv-v1" &&
-                    it.detectorVersion != "cv-v2" &&
-                    it.detectorVersion != "cv-v2-cover"
+                    (it.detectorVersion.startsWith("onnx-yolo13n") || it.detectorVersion == "sidecar-v1")
             }
             ?.let { return@withContext it.panels }
 
@@ -98,7 +96,29 @@ class HybridSmartPanelEngine @Inject constructor(
             return@withContext sidecarPanels
         }
 
-        // 3. Downscale to ~720px max edge and run Fast Classic CV (safe for HARDWARE bitmaps & exceptions)
+        // 3. Primary Neural Comic Panel + Speech-Bubble Detector (bundled Apache-2.0 YOLO13n ONNX, ~45ms on CPU)
+        val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
+        if (mlEnabled && mlDetector.isModelInstalled) {
+            val mlResult = mlDetector.detect(bitmap, isRtl)
+            if (mlResult != null && mlResult.panels.isNotEmpty()) {
+                val isSingleFullSplash = mlResult.panels.size == 1 &&
+                    (mlResult.panels[0].width * mlResult.panels[0].height) >= 0.65f
+                if (mlResult.panels.size >= 2 || pageIndex == 0 || isSingleFullSplash) {
+                    val resultToStore = if (pageIndex == 0 && mlResult.panels.size == 1) {
+                        mlResult.copy(
+                            panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = mlResult.confidence)),
+                            detectorId = "onnx-yolo13n-v1-cover",
+                        )
+                    } else {
+                        mlResult
+                    }
+                    cachePanels(cacheKey, pageIndex, resultToStore.panels, resultToStore.detectorId)
+                    return@withContext resultToStore.panels
+                }
+            }
+        }
+
+        // 4. Fast Pure-Kotlin CV Fallback (cv-v3) if ONNX is disabled or returns no panels
         val softwareBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         } else {
@@ -122,7 +142,6 @@ class HybridSmartPanelEngine @Inject constructor(
             if (scaled !== bitmap) scaled.recycle()
         }
 
-        val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(false)
         val isSplashOrCover = pageIndex == 0 && cvResult.panels.size < 2
         val finalResult = when {
             cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 -> cvResult
@@ -131,14 +150,6 @@ class HybridSmartPanelEngine @Inject constructor(
                 confidence = 0.9f,
                 detectorId = "cv-v3-cover",
             )
-            mlEnabled && mlDetector.isModelInstalled -> {
-                mlDetector.detect(bitmap, isRtl)
-                    ?: PanelDetectionResult(
-                        panels = PanelOrderSorter.fallbackQuadrants(bitmap.width > bitmap.height * 1.15f, isRtl),
-                        confidence = 0.5f,
-                        detectorId = "fallback-quadrant",
-                    )
-            }
             else -> PanelDetectionResult(
                 panels = PanelOrderSorter.fallbackQuadrants(bitmap.width > bitmap.height * 1.15f, isRtl),
                 confidence = 0.5f,
