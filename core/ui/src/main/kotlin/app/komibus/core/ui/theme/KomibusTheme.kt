@@ -18,36 +18,52 @@ import androidx.compose.ui.unit.sp
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.ThemeColorMode
 
+// Light Mode ("Silver Age Print"): punchy comic red on crisp newsprint white
 val KomibusCrimson = Color(0xFFE62429)
-val KomibusCrimsonVibrant = Color(0xFFFF3B3F)
-val KomibusCobalt = Color(0xFF3B82F6)
-val KomibusGold = Color(0xFFF59E0B)
-val KomibusInkBlack = Color(0xFF090A0F)
-val KomibusPanelSurface = Color(0xFF13161E)
-val KomibusPanelElevated = Color(0xFF1B1F2B)
+
+// Dark Mode ("Midnight Variant Cover"): electric action yellow + neon cyan + hot punch magenta on midnight ink
+val KomibusActionYellow = Color(0xFFFFD026)
+val KomibusNeonCyan = Color(0xFF22D3EE)
+val KomibusHotPunch = Color(0xFFFF3358)
+val KomibusMidnightInk = Color(0xFF070913)
+val KomibusMidnightPanel = Color(0xFF111626)
+val KomibusMidnightElevated = Color(0xFF182036)
 
 val LocalKomibusStyle = staticCompositionLocalOf { AppVisualStyle.COMIC_HERO }
+val LocalKomibusIsDark = staticCompositionLocalOf { true }
 
+/**
+ * Distinct "Midnight Variant Cover" Comic Hero Dark Mode:
+ * Electric Action Yellow primary (with pitch-black ink text for unmistakable comic pop),
+ * Neon Cyan secondary highlights, Hot Punch tertiary badges, and crisp bright panel outlines.
+ */
 private val ComicHeroDarkColors = darkColorScheme(
-    primary = KomibusCrimsonVibrant,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF4F0A0D),
-    onPrimaryContainer = Color(0xFFFFDAD6),
-    secondary = KomibusCobalt,
-    onSecondary = Color.White,
-    secondaryContainer = Color(0xFF14284B),
-    onSecondaryContainer = Color(0xFFD6E3FF),
-    tertiary = KomibusGold,
-    onTertiary = Color(0xFF2B1900),
-    background = KomibusInkBlack,
-    onBackground = Color(0xFFF5F7FA),
-    surface = KomibusPanelSurface,
-    onSurface = Color(0xFFF5F7FA),
-    surfaceVariant = KomibusPanelElevated,
-    onSurfaceVariant = Color(0xFFA8B0C2),
-    outline = Color(0xFF2F3647),
+    primary = KomibusActionYellow,
+    onPrimary = Color(0xFF080A12),
+    primaryContainer = Color(0xFF332905),
+    onPrimaryContainer = Color(0xFFFFE98A),
+    secondary = KomibusNeonCyan,
+    onSecondary = Color(0xFF031922),
+    secondaryContainer = Color(0xFF0C2B3B),
+    onSecondaryContainer = Color(0xFFADF2FF),
+    tertiary = KomibusHotPunch,
+    onTertiary = Color.White,
+    tertiaryContainer = Color(0xFF4A0A1B),
+    onTertiaryContainer = Color(0xFFFFD9E0),
+    background = KomibusMidnightInk,
+    onBackground = Color(0xFFF6F8FF),
+    surface = KomibusMidnightPanel,
+    onSurface = Color(0xFFF6F8FF),
+    surfaceVariant = KomibusMidnightElevated,
+    onSurfaceVariant = Color(0xFFB3C0D9),
+    outline = Color(0xFF3B4B72),
+    outlineVariant = Color(0xFF24304C),
 )
 
+/**
+ * Classic "Silver Age Print" Comic Hero Light Mode:
+ * Bright comic book crimson on warm newsprint white with crisp black ink borders.
+ */
 private val ComicHeroLightColors = lightColorScheme(
     primary = KomibusCrimson,
     onPrimary = Color.White,
@@ -59,13 +75,13 @@ private val ComicHeroLightColors = lightColorScheme(
     onSecondaryContainer = Color(0xFF1E3A8A),
     tertiary = Color(0xFFD97706),
     onTertiary = Color.White,
-    background = Color(0xFFF6F5F0), // crisp subtle comic newsprint tint
+    background = Color(0xFFF6F5F0),
     onBackground = Color(0xFF101218),
     surface = Color(0xFFFFFFFF),
     onSurface = Color(0xFF101218),
     surfaceVariant = Color(0xFFEBE9E2),
     onSurfaceVariant = Color(0xFF4B5263),
-    outline = Color(0xFF232733),
+    outline = Color(0xFF181B24),
 )
 
 private val CleanMaterialDarkColors = darkColorScheme(
@@ -122,7 +138,7 @@ private val ComicHeroTypography = Typography(
         letterSpacing = 0.2.sp,
     ),
     labelLarge = TextStyle(
-        fontWeight = FontWeight.Bold,
+        fontWeight = FontWeight.Black,
         fontSize = 13.sp,
         letterSpacing = 0.6.sp,
     ),
@@ -157,7 +173,10 @@ fun KomibusTheme(
         Typography()
     }
 
-    CompositionLocalProvider(LocalKomibusStyle provides visualStyle) {
+    CompositionLocalProvider(
+        LocalKomibusStyle provides visualStyle,
+        LocalKomibusIsDark provides darkTheme,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = typography,

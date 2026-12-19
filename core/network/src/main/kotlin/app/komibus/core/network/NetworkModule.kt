@@ -58,6 +58,6 @@ object NetworkModule {
         .components {
             add(OkHttpNetworkFetcherFactory(callFactory = { okHttpClient }))
         }
-        .crossfade(true)
+        .crossfade(90)
         .build()
 }

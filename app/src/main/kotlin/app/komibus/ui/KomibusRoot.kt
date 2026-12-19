@@ -1,5 +1,8 @@
 package app.komibus.ui
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CollectionsBookmark
@@ -109,6 +112,10 @@ fun KomibusRoot() {
         NavHost(
             navController = navController,
             startDestination = HomeRoute,
+            enterTransition = { fadeIn(animationSpec = tween(130)) },
+            exitTransition = { fadeOut(animationSpec = tween(100)) },
+            popEnterTransition = { fadeIn(animationSpec = tween(120)) },
+            popExitTransition = { fadeOut(animationSpec = tween(100)) },
         ) {
             composable<HomeRoute> {
                 HomeScreen(

@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -36,6 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -44,12 +47,42 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.komibus.core.model.AppVisualStyle
-import app.komibus.core.ui.theme.KomibusCrimsonVibrant
+import app.komibus.core.ui.theme.LocalKomibusIsDark
 import app.komibus.core.ui.theme.LocalKomibusStyle
 import coil3.compose.AsyncImage
+
+/**
+ * Crisp hard-offset comic-panel drop shadow for authentic graphic-novel framing in [AppVisualStyle.COMIC_HERO].
+ * Uses Neon Cyan glow-offset in Midnight Dark mode and Ink Black offset in Silver Age Light mode.
+ */
+@Composable
+fun Modifier.comicPanelFrameShadow(
+    cornerRadius: Dp = 12.dp,
+    offsetDp: Dp = 4.dp,
+): Modifier {
+    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    if (!isHero) return this
+    val isDark = LocalKomibusIsDark.current
+    val shadowColor = if (isDark) {
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
+    } else {
+        Color(0xFF101218).copy(alpha = 0.22f)
+    }
+    return this.drawBehind {
+        val off = offsetDp.toPx()
+        val r = cornerRadius.toPx()
+        drawRoundRect(
+            color = shadowColor,
+            topLeft = Offset(off, off),
+            size = size,
+            cornerRadius = CornerRadius(r, r),
+        )
+    }
+}
 
 /**
  * Subtle procedural comic halftone dot pattern drawn natively on GPU Canvas.
@@ -58,8 +91,12 @@ import coil3.compose.AsyncImage
 @Composable
 fun HalftoneDotBackdrop(
     modifier: Modifier = Modifier,
-    dotColor: Color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-    spacingDp: Float = 14f,
+    dotColor: Color = if (LocalKomibusIsDark.current) {
+        MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+    } else {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    },
+    spacingDp: Float = 13f,
 ) {
     if (LocalKomibusStyle.current != AppVisualStyle.COMIC_HERO) return
     Canvas(modifier = modifier) {
@@ -70,7 +107,7 @@ fun HalftoneDotBackdrop(
             val xOffset = if (row % 2 == 0) 0f else spacing * 0.5f
             var x = xOffset + spacing * 0.5f
             val fade = (1f - (y / size.height.coerceAtLeast(1f))).coerceIn(0.15f, 1f)
-            val radius = (1.8.dp.toPx() * fade).coerceAtLeast(0.7f)
+            val radius = (1.9.dp.toPx() * fade).coerceAtLeast(0.7f)
             while (x < size.width) {
                 drawCircle(
                     color = dotColor.copy(alpha = dotColor.alpha * fade),
@@ -85,24 +122,35 @@ fun HalftoneDotBackdrop(
     }
 }
 
+/**
+ * Iconic comic masthead wordmark:
+ * - Light Mode: Bright comic red badge with crisp white lettering + ink border
+ * - Dark Mode: Electric Action Yellow badge with pitch-black bold lettering + Neon Cyan "NOIR ARCHIVE" tag
+ */
 @Composable
 fun KomibusBrandWordmark(
     modifier: Modifier = Modifier,
 ) {
     val style = LocalKomibusStyle.current
+    val isDark = LocalKomibusIsDark.current
     if (style == AppVisualStyle.COMIC_HERO) {
         Row(
             modifier = modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Surface(
-                color = KomibusCrimsonVibrant,
+                color = MaterialTheme.colorScheme.primary,
                 shape = RoundedCornerShape(4.dp),
+                border = BorderStroke(
+                    width = 1.5.dp,
+                    color = if (isDark) Color(0xFF070913) else Color(0xFF101218),
+                ),
+                modifier = Modifier.comicPanelFrameShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
             ) {
                 Text(
                     text = "KOMIBUS",
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.Black,
                     fontSize = 19.sp,
                     letterSpacing = 1.6.sp,
@@ -110,11 +158,11 @@ fun KomibusBrandWordmark(
                 )
             }
             Text(
-                text = "OPEN ARCHIVE",
+                text = if (isDark) "ISSUE #01" else "OPEN ARCHIVE",
                 style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.Black,
                 letterSpacing = 1.4.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     } else {
@@ -135,6 +183,7 @@ fun SectionHeader(
     onActionClick: (() -> Unit)? = null,
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val isDark = LocalKomibusIsDark.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -150,7 +199,7 @@ fun SectionHeader(
             if (isHero) {
                 Box(
                     modifier = Modifier
-                        .width(4.dp)
+                        .width(5.dp)
                         .height(18.dp)
                         .clip(RoundedCornerShape(2.dp))
                         .background(MaterialTheme.colorScheme.primary),
@@ -160,7 +209,7 @@ fun SectionHeader(
                 text = if (isHero) title.uppercase() else title,
                 style = if (isHero) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                 fontWeight = if (isHero) FontWeight.Black else FontWeight.Bold,
-                letterSpacing = if (isHero) 0.9.sp else 0.sp,
+                letterSpacing = if (isHero) 1.0.sp else 0.sp,
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -170,8 +219,9 @@ fun SectionHeader(
             TextButton(onClick = onActionClick) {
                 Text(
                     text = if (isHero) actionLabel.uppercase() else actionLabel,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = if (isHero) 0.6.sp else 0.sp,
+                    fontWeight = FontWeight.Black,
+                    color = if (isHero && isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                    letterSpacing = if (isHero) 0.7.sp else 0.sp,
                 )
             }
         }
@@ -180,7 +230,7 @@ fun SectionHeader(
 
 /**
  * Marvel/WEBTOON-inspired Hero "Continue Reading" card with GPU-blurred cover backdrop,
- * crisp 2:3 comic poster art, progress bar, and instant Resume pill.
+ * crisp 2:3 comic poster art, progress bar, and instant Resume CTA.
  */
 @Composable
 fun HeroContinueCard(
@@ -193,16 +243,26 @@ fun HeroContinueCard(
     modifier: Modifier = Modifier,
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
-    val shape = RoundedCornerShape(if (isHero) 16.dp else 14.dp)
+    val isDark = LocalKomibusIsDark.current
+    val corner = if (isHero) 14.dp else 14.dp
+    val shape = RoundedCornerShape(corner)
 
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .comicPanelFrameShadow(cornerRadius = corner, offsetDp = 4.dp)
             .clickable(onClick = onClick),
         shape = shape,
-        border = if (isHero) BorderStroke(1.2.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.8f)) else null,
+        border = if (isHero) {
+            BorderStroke(
+                width = 1.6.dp,
+                color = if (isDark) MaterialTheme.colorScheme.primary.copy(alpha = 0.75f) else Color(0xFF14161E),
+            )
+        } else {
+            null
+        },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isHero) 6.dp else 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isHero) 4.dp else 1.dp),
     ) {
         Box(
             modifier = Modifier
@@ -224,16 +284,20 @@ fun HeroContinueCard(
                         .background(
                             Brush.horizontalGradient(
                                 colors = listOf(
-                                    Color(0xE8090A0F),
-                                    Color(0xCC090A0F),
-                                    Color(0x99090A0F),
+                                    Color(0xEB070913),
+                                    Color(0xD2070913),
+                                    Color(0x9E070913),
                                 ),
                             ),
                         ),
                 )
                 HalftoneDotBackdrop(
                     modifier = Modifier.fillMaxSize(),
-                    dotColor = Color.White.copy(alpha = 0.08f),
+                    dotColor = if (isDark) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    } else {
+                        Color.White.copy(alpha = 0.10f)
+                    },
                 )
             } else if (isHero) {
                 Box(
@@ -242,7 +306,7 @@ fun HeroContinueCard(
                         .background(
                             Brush.linearGradient(
                                 colors = listOf(
-                                    MaterialTheme.colorScheme.primaryContainer,
+                                    MaterialTheme.colorScheme.surfaceVariant,
                                     MaterialTheme.colorScheme.surface,
                                 ),
                             ),
@@ -258,12 +322,11 @@ fun HeroContinueCard(
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Crisp 2:3 comic poster thumbnail
                 Box(
                     modifier = Modifier
                         .height(if (isHero) 160.dp else 118.dp)
                         .aspectRatio(0.67f)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -289,10 +352,16 @@ fun HeroContinueCard(
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     val primaryTextColor = if (isHero) Color.White else MaterialTheme.colorScheme.onSurface
-                    val secondaryTextColor = if (isHero) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    val secondaryTextColor = if (isHero) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
 
                     Surface(
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = if (isHero) 0.92f else 0.14f),
+                        color = if (isHero && isDark) {
+                            MaterialTheme.colorScheme.tertiary
+                        } else if (isHero) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        },
                         shape = RoundedCornerShape(4.dp),
                     ) {
                         Text(
@@ -330,25 +399,25 @@ fun HeroContinueCard(
                             .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = if (isHero) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant,
+                        trackColor = if (isHero) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
                         onClick = onClick,
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(6.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = Color.White,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
                         ),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = if (isHero) "RESUME ISSUE" else "Resume",
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = FontWeight.Black,
                         )
                     }
                 }
@@ -370,14 +439,25 @@ fun ComicPosterCard(
     modifier: Modifier = Modifier,
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
-    val shape = RoundedCornerShape(if (isHero) 12.dp else 10.dp)
+    val isDark = LocalKomibusIsDark.current
+    val corner = if (isHero) 10.dp else 10.dp
+    val shape = RoundedCornerShape(corner)
 
     Card(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier
+            .comicPanelFrameShadow(cornerRadius = corner, offsetDp = 3.dp)
+            .clickable(onClick = onClick),
         shape = shape,
-        border = if (isHero) BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)) else null,
+        border = if (isHero) {
+            BorderStroke(
+                width = 1.5.dp,
+                color = if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
+            )
+        } else {
+            null
+        },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isHero) 4.dp else 1.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isHero) 3.dp else 1.dp),
     ) {
         Column {
             Box(
@@ -416,7 +496,6 @@ fun ComicPosterCard(
                     }
                 }
 
-                // Bottom vignette for legibility in Comic Hero mode
                 if (isHero) {
                     Box(
                         modifier = Modifier
@@ -432,16 +511,26 @@ fun ComicPosterCard(
                 }
 
                 if (!badge.isNullOrBlank()) {
+                    val badgeBg = when {
+                        isHero && isDark -> MaterialTheme.colorScheme.primary
+                        isHero -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.secondaryContainer
+                    }
+                    val badgeFg = when {
+                        isHero -> MaterialTheme.colorScheme.onPrimary
+                        else -> MaterialTheme.colorScheme.onSecondaryContainer
+                    }
                     Surface(
-                        color = if (isHero) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer,
+                        color = badgeBg,
                         shape = RoundedCornerShape(4.dp),
+                        border = if (isHero) BorderStroke(1.dp, Color(0xFF070913)) else null,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(8.dp),
                     ) {
                         Text(
                             text = if (isHero) badge.uppercase() else badge,
-                            color = if (isHero) Color.White else MaterialTheme.colorScheme.onSecondaryContainer,
+                            color = badgeFg,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Black,
                             fontSize = 10.sp,
@@ -464,7 +553,12 @@ fun ComicPosterCard(
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isHero && isDark) {
+                            MaterialTheme.colorScheme.secondary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        fontWeight = if (isHero) FontWeight.Bold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
@@ -485,21 +579,40 @@ fun KomibusEmptyStateCard(
     onCtaClick: (() -> Unit)? = null,
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val isDark = LocalKomibusIsDark.current
+    val corner = if (isHero) 14.dp else 14.dp
+
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(if (isHero) 16.dp else 14.dp),
-        border = if (isHero) BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)) else null,
+            .padding(horizontal = 16.dp)
+            .comicPanelFrameShadow(cornerRadius = corner, offsetDp = 3.dp),
+        shape = RoundedCornerShape(corner),
+        border = if (isHero) {
+            BorderStroke(
+                width = 1.5.dp,
+                color = if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF181B24),
+            )
+        } else {
+            null
+        },
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isHero) 0.55f else 0.65f),
+            containerColor = if (isHero) {
+                MaterialTheme.colorScheme.surface
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+            },
         ),
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
             if (isHero) {
                 HalftoneDotBackdrop(
                     modifier = Modifier.matchParentSize(),
-                    dotColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                    dotColor = if (isDark) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.12f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+                    },
                 )
             }
             Column(
@@ -509,8 +622,17 @@ fun KomibusEmptyStateCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Surface(
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = if (isHero && isDark) {
+                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    },
+                    shape = RoundedCornerShape(10.dp),
+                    border = if (isHero && isDark) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+                    } else {
+                        null
+                    },
                 ) {
                     Icon(
                         imageVector = icon,
@@ -518,14 +640,15 @@ fun KomibusEmptyStateCard(
                         modifier = Modifier
                             .padding(12.dp)
                             .size(30.dp),
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = if (isHero && isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                     )
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
-                    text = title,
+                    text = if (isHero) title.uppercase() else title,
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (isHero) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    fontWeight = if (isHero) FontWeight.Black else FontWeight.SemiBold,
+                    letterSpacing = if (isHero) 0.5.sp else 0.sp,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
@@ -539,11 +662,15 @@ fun KomibusEmptyStateCard(
                     Spacer(modifier = Modifier.height(16.dp))
                     Button(
                         onClick = onCtaClick,
-                        shape = RoundedCornerShape(if (isHero) 8.dp else 20.dp),
+                        shape = RoundedCornerShape(if (isHero) 6.dp else 20.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                        ),
                     ) {
                         Text(
                             text = if (isHero) ctaLabel.uppercase() else ctaLabel,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.Black,
                         )
                     }
                 }

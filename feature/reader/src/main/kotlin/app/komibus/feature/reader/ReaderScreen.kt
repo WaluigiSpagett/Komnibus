@@ -464,8 +464,8 @@ fun ReaderScreen(
         // Top HUD (dark scrim extends cleanly behind the status bar)
         AnimatedVisibility(
             visible = showHud,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(90)),
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Surface(
@@ -507,8 +507,8 @@ fun ReaderScreen(
         // Bottom Scrubber HUD
         AnimatedVisibility(
             visible = showHud && state.pages.isNotEmpty(),
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(90)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             Surface(
@@ -686,7 +686,7 @@ private fun PagedSpreadReader(
         val next = spreads.getOrNull(currentSpreadIdx + 1) ?: return
         if (pageCurlEnabled) {
             scope.launch {
-                curlProgress.animateTo(1f, animationSpec = tween(260))
+                curlProgress.animateTo(1f, animationSpec = tween(145))
                 onPageSelected(next.primaryPageIndex)
                 curlProgress.snapTo(0f)
             }
@@ -751,11 +751,11 @@ private fun PagedSpreadReader(
                                     scope.launch { curlProgress.snapTo(0f) }
                                     goPrev()
                                 }
-                                else -> scope.launch { curlProgress.animateTo(0f, tween(180)) }
+                                else -> scope.launch { curlProgress.animateTo(0f, tween(95)) }
                             }
                         },
                         onDragCancel = {
-                            scope.launch { curlProgress.animateTo(0f, tween(180)) }
+                            scope.launch { curlProgress.animateTo(0f, tween(95)) }
                         },
                     )
                 }
@@ -982,7 +982,7 @@ private fun SmartPanelGuidedReader(
             0f
         }
 
-        val animSpec = spring<Float>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+        val animSpec = spring<Float>(dampingRatio = 0.90f, stiffness = Spring.StiffnessHigh)
         val scale by animateFloatAsState(targetScale, animSpec, label = "panelScale")
         val tx by animateFloatAsState(targetTx, animSpec, label = "panelTx")
         val ty by animateFloatAsState(targetTy, animSpec, label = "panelTy")
