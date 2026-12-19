@@ -58,7 +58,7 @@ class LocalSourceDriver @Inject constructor(
     private val foldersKey = stringPreferencesKey("local_folders_json")
 
     override val driverId: String = DRIVER_ID
-    override val displayName: String = "Local Storage (CBZ / PDF / Folders)"
+    override val displayName: String = "Local Storage (CBZ / CBR / CB7 / PDF)"
 
     val configuredFolders: StateFlow<List<LocalFolderConfig>> = dataStore.data
         .map { prefs ->
@@ -183,27 +183,26 @@ class LocalFolderComicSource(
         return children.mapNotNull { file ->
             when {
                 file.isDirectory -> {
-                    val firstCbz = file.listFiles()
-                        ?.filter { it.isFile && it.extension.lowercase() in setOf("cbz", "zip") }
+                    val firstArchive = file.listFiles()
+                        ?.filter { it.isFile && LocalFileRules.isSupportedArchive(it.name) }
                         ?.sortedWith(compareBy(NaturalOrderComparator) { it.name })
                         ?.firstOrNull()
-                    val meta = firstCbz?.let { CbzArchiveReader.readComicInfo(it) }
+                    val meta = firstArchive?.let(::readComicInfoForArchive)
                     WorkStub(
                         sourceId = id,
                         sourceKey = "fs:${file.absolutePath}",
                         title = meta?.series ?: file.name,
-                        coverUrl = firstCbz?.let { extractCachedCoverUri(it) },
+                        coverUrl = firstArchive?.let(::extractCachedCoverUri),
                         formatHint = meta?.formatHint ?: ComicFormat.WESTERN_COMIC,
                     )
                 }
                 LocalFileRules.isSupportedArchive(file.name) -> {
-                    val isZip = file.extension.lowercase() in setOf("cbz", "zip")
-                    val meta = if (isZip) CbzArchiveReader.readComicInfo(file) else null
+                    val meta = readComicInfoForArchive(file)
                     WorkStub(
                         sourceId = id,
                         sourceKey = "fs:${file.absolutePath}",
                         title = meta?.series ?: meta?.title ?: file.nameWithoutExtension,
-                        coverUrl = if (isZip) extractCachedCoverUri(file) else null,
+                        coverUrl = extractCachedCoverUri(file),
                         formatHint = meta?.formatHint ?: ComicFormat.WESTERN_COMIC,
                     )
                 }
@@ -236,17 +235,8 @@ class LocalFolderComicSource(
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
         val entries = getEntries(workKey)
         val firstArchive = entries.firstOrNull()?.sourceKey?.let { resolveLocalFile(it) }
-        val isZipArchive = firstArchive?.extension?.lowercase() in setOf("cbz", "zip")
-        val meta = if (isZipArchive && firstArchive != null) {
-            CbzArchiveReader.readComicInfo(firstArchive)
-        } else {
-            null
-        }
-        val coverUri = if (isZipArchive && firstArchive != null) {
-            extractCachedCoverUri(firstArchive)
-        } else {
-            null
-        }
+        val meta = firstArchive?.let(::readComicInfoForArchive)
+        val coverUri = firstArchive?.let(::extractCachedCoverUri)
 
         val fallbackTitle = workKey.removePrefix("fs:").removePrefix("saf:")
             .substringAfterLast('/')
@@ -270,15 +260,35 @@ class LocalFolderComicSource(
         )
     }
 
+    private fun readComicInfoForArchive(archiveFile: File): ComicInfoMetadata? = when (archiveFile.extension.lowercase()) {
+        "cbz", "zip" -> CbzArchiveReader.readComicInfo(archiveFile)
+        "cbr", "rar" -> CbrArchiveReader.readComicInfo(archiveFile)
+        "cb7", "7z" -> Cb7ArchiveReader.readComicInfo(archiveFile)
+        else -> null
+    }
+
     private fun extractCachedCoverUri(archiveFile: File): String? = runCatching {
-        val firstPage = CbzArchiveReader.listPages(archiveFile).firstOrNull() ?: return null
+        val extLower = archiveFile.extension.lowercase()
+        val firstPage = when (extLower) {
+            "cbz", "zip" -> CbzArchiveReader.listPages(archiveFile).firstOrNull()
+            "cbr", "rar" -> CbrArchiveReader.listPages(archiveFile).firstOrNull()
+            "cb7", "7z" -> Cb7ArchiveReader.listPages(archiveFile).firstOrNull()
+            else -> null
+        } ?: return null
         val entryPath = firstPage.archiveEntryPath ?: return null
-        val entryName = entryPath.substringAfter("::")
+        val inner = entryPath.substringAfter("::")
+        val entryName = inner.removePrefix("cbr:").removePrefix("cb7:")
         val ext = entryName.substringAfterLast('.', "jpg").lowercase()
         val coverDir = File(context.cacheDir, "local_covers").apply { mkdirs() }
         val coverFile = File(coverDir, "${archiveFile.absolutePath.sha1Short()}.$ext")
         if (!coverFile.exists() || coverFile.length() == 0L) {
-            CbzArchiveReader.openPageStream(archiveFile, entryName).use { img ->
+            val stream = when (extLower) {
+                "cbz", "zip" -> CbzArchiveReader.openPageStream(archiveFile, entryName)
+                "cbr", "rar" -> CbrArchiveReader.openPageStream(archiveFile, entryName)
+                "cb7", "7z" -> Cb7ArchiveReader.openPageStream(archiveFile, entryName)
+                else -> return null
+            }
+            stream.use { img ->
                 coverFile.outputStream().use { out -> img.stream.copyTo(out) }
             }
         }
@@ -380,6 +390,8 @@ class LocalFolderComicSource(
         val archiveFile = resolveLocalFile(entryKey) ?: return@withContext emptyList()
         when (archiveFile.extension.lowercase()) {
             "cbz", "zip" -> CbzArchiveReader.listPages(archiveFile)
+            "cbr", "rar" -> CbrArchiveReader.listPages(archiveFile)
+            "cb7", "7z" -> Cb7ArchiveReader.listPages(archiveFile)
             "pdf" -> PdfPageStreamProvider.listPages(archiveFile)
             else -> emptyList()
         }
@@ -401,10 +413,11 @@ class LocalFolderComicSource(
         val filePath = spec.substring(0, sep)
         val inner = spec.substring(sep + 2)
         val file = File(filePath)
-        if (inner.startsWith("pdf:")) {
-            PdfPageStreamProvider.renderPage(file, inner.removePrefix("pdf:").toInt())
-        } else {
-            CbzArchiveReader.openPageStream(file, inner)
+        when {
+            inner.startsWith("pdf:") -> PdfPageStreamProvider.renderPage(file, inner.removePrefix("pdf:").toInt())
+            inner.startsWith("cbr:") -> CbrArchiveReader.openPageStream(file, inner.removePrefix("cbr:"))
+            inner.startsWith("cb7:") -> Cb7ArchiveReader.openPageStream(file, inner.removePrefix("cb7:"))
+            else -> CbzArchiveReader.openPageStream(file, inner)
         }
     }
 

@@ -3,6 +3,7 @@ package app.komibus
 import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
+import app.komibus.engine.sync.KomibusPeriodicSyncWorker
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -22,6 +23,11 @@ class KomibusApplication : Application(), SingletonImageLoader.Factory, Configur
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
             .build()
+
+    override fun onCreate() {
+        super.onCreate()
+        KomibusPeriodicSyncWorker.schedule(this)
+    }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader
 }

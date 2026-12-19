@@ -32,7 +32,7 @@ object NaturalOrderComparator : Comparator<String> {
 
 internal object LocalFileRules {
     private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "avif", "gif", "bmp")
-    private val archiveExtensions = setOf("cbz", "zip", "pdf")
+    private val archiveExtensions = setOf("cbz", "zip", "cbr", "rar", "cb7", "7z", "pdf")
 
     fun isSupportedImage(name: String): Boolean {
         val lower = name.lowercase()

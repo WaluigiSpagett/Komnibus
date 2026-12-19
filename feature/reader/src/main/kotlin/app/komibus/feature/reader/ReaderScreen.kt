@@ -1,5 +1,7 @@
 package app.komibus.feature.reader
 
+import android.app.Activity
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -11,7 +13,18 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -73,8 +86,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.komibus.core.database.dao.EntryDao
 import app.komibus.core.database.dao.WorkDao
+import app.komibus.core.database.entity.toDomain
 import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.Entry
 import app.komibus.core.model.PanelBox
 import app.komibus.core.model.ReadingMode
 import app.komibus.engine.downloader.KomibusDownloadManager
@@ -111,6 +126,8 @@ import kotlin.math.roundToInt
 data class ReaderUiState(
     val isLoading: Boolean = true,
     val error: String? = null,
+    val sourceId: String = "",
+    val workId: String = "",
     val title: String = "",
     val pages: List<PageSource> = emptyList(),
     val currentPageIndex: Int = 0,
@@ -119,6 +136,10 @@ data class ReaderUiState(
     val readingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val pageCurlEnabled: Boolean = true,
     val autoDetectSpreads: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val volumeKeyNavigation: Boolean = false,
+    val previousEntry: Entry? = null,
+    val nextEntry: Entry? = null,
     val dimensionsByPage: Map<Int, PageDimensions> = emptyMap(),
 ) {
     val spreads: List<ReaderSpread>
@@ -162,7 +183,7 @@ class ReaderViewModel @Inject constructor(
         pipeline = null
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, title = title) }
+            _uiState.update { it.copy(isLoading = true, error = null, sourceId = sourceId, workId = workId, title = title) }
             val offlineArchive = downloadManager.getOfflineArchive(workId, entryId)
             val source: ComicSource? = if (offlineArchive != null) {
                 OfflineCbzSource(offlineArchive)
@@ -177,6 +198,11 @@ class ReaderViewModel @Inject constructor(
             runCatching {
                 val prefs = preferencesRepository.preferences.first()
                 val work = workDao.observeWork(workId).firstOrNull()
+                val siblings = entryDao.observeEntriesForWork(workId).first().map { it.toDomain() }
+                val siblingIdx = siblings.indexOfFirst { it.id == entryId }
+                val prevEntry = if (siblingIdx > 0) siblings[siblingIdx - 1] else null
+                val nextEntry = if (siblingIdx >= 0 && siblingIdx + 1 < siblings.size) siblings[siblingIdx + 1] else null
+
                 val savedEntry = entryDao.getById(entryId)
                 val mode = work?.readingModeOverride ?: prefs.defaultWesternReadingMode
                 val pageList = source.getPageList(entryKey)
@@ -197,6 +223,10 @@ class ReaderViewModel @Inject constructor(
                         readingMode = mode,
                         pageCurlEnabled = prefs.pageCurlEnabled,
                         autoDetectSpreads = prefs.autoDetectSpreads,
+                        keepScreenOn = prefs.keepScreenOn,
+                        volumeKeyNavigation = prefs.volumeKeyNavigation,
+                        previousEntry = prevEntry,
+                        nextEntry = nextEntry,
                     )
                 }
                 if (pageList.isNotEmpty()) {
@@ -288,6 +318,27 @@ class ReaderViewModel @Inject constructor(
         _uiState.update { it.copy(autoDetectSpreads = enabled) }
     }
 
+    fun setKeepScreenOn(enabled: Boolean) {
+        _uiState.update { it.copy(keepScreenOn = enabled) }
+        viewModelScope.launch { preferencesRepository.setKeepScreenOn(enabled) }
+    }
+
+    fun setVolumeKeyNavigation(enabled: Boolean) {
+        _uiState.update { it.copy(volumeKeyNavigation = enabled) }
+        viewModelScope.launch { preferencesRepository.setVolumeKeyNavigation(enabled) }
+    }
+
+    fun openSibling(entry: Entry) {
+        val st = _uiState.value
+        open(
+            sourceId = st.sourceId,
+            workId = st.workId,
+            entryId = entry.id,
+            entryKey = entry.sourceKey,
+            title = entry.title,
+        )
+    }
+
     override fun onCleared() {
         pipeline?.clear()
         super.onCleared()
@@ -313,10 +364,49 @@ fun ReaderScreen(
     var showHud by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
 
+    val view = LocalView.current
+    DisposableEffect(state.keepScreenOn, view) {
+        val window = (view.context as? Activity)?.window
+        if (state.keepScreenOn) {
+            window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(state.volumeKeyNavigation) {
+        if (state.volumeKeyNavigation) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black),
+            .background(Color.Black)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (state.volumeKeyNavigation && keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.VolumeDown -> {
+                            viewModel.onPageSelected(state.currentPageIndex + 1)
+                            true
+                        }
+                        Key.VolumeUp -> {
+                            viewModel.onPageSelected(state.currentPageIndex - 1)
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            },
     ) {
         when {
             state.isLoading -> {
@@ -461,6 +551,29 @@ fun ReaderScreen(
                         onValueChange = { viewModel.onPageSelected(it.roundToInt()) },
                         valueRange = 0f..(state.pages.lastIndex.coerceAtLeast(1)).toFloat(),
                     )
+                    if (state.previousEntry != null || state.nextEntry != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (state.previousEntry != null) {
+                                IconButton(onClick = { viewModel.openSibling(state.previousEntry!!) }) {
+                                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous Issue", tint = Color.White)
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.height(1.dp))
+                            }
+                            if (state.nextEntry != null) {
+                                androidx.compose.material3.TextButton(
+                                    onClick = { viewModel.openSibling(state.nextEntry!!) },
+                                ) {
+                                    Text("Next: ${state.nextEntry!!.title}", maxLines = 1, color = Color.White)
+                                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next Issue", tint = Color.White)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -517,6 +630,30 @@ fun ReaderScreen(
                     Switch(
                         checked = state.autoDetectSpreads,
                         onCheckedChange = viewModel::setAutoDetectSpreads,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Keep Screen Awake While Reading")
+                    Switch(
+                        checked = state.keepScreenOn,
+                        onCheckedChange = viewModel::setKeepScreenOn,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Volume Keys Turn Pages")
+                    Switch(
+                        checked = state.volumeKeyNavigation,
+                        onCheckedChange = viewModel::setVolumeKeyNavigation,
                     )
                 }
                 Spacer(modifier = Modifier.height(20.dp))

@@ -1,0 +1,78 @@
+package app.komibus.source.local
+
+import app.komibus.source.api.ImageStream
+import app.komibus.source.api.PageSource
+import org.apache.commons.compress.archivers.sevenz.SevenZFile
+import java.io.ByteArrayInputStream
+import java.io.File
+
+/**
+ * Streams pages and ComicInfo.xml from `.cb7` / `.7z` comic archives.
+ */
+object Cb7ArchiveReader {
+
+    fun listPages(archiveFile: File): List<PageSource> {
+        SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+            val names = mutableListOf<String>()
+            var entry = sevenZ.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory) {
+                    val normalized = entry.name.replace('\\', '/')
+                    if (LocalFileRules.isSupportedImage(normalized)) {
+                        names += normalized
+                    }
+                }
+                entry = sevenZ.nextEntry
+            }
+            return names.sortedWith(NaturalOrderComparator).mapIndexed { idx, entryName ->
+                PageSource(
+                    index = idx,
+                    archiveEntryPath = "${archiveFile.absolutePath}::cb7:$entryName",
+                )
+            }
+        }
+    }
+
+    fun readComicInfo(archiveFile: File): ComicInfoMetadata? = runCatching {
+        SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+            var entry = sevenZ.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && entry.name.replace('\\', '/').substringAfterLast('/').equals("ComicInfo.xml", ignoreCase = true)) {
+                    val bytes = readCurrentEntryBytes(sevenZ, entry.size.toInt().coerceAtLeast(0))
+                    return ComicInfoParser.parse(ByteArrayInputStream(bytes))
+                }
+                entry = sevenZ.nextEntry
+            }
+            null
+        }
+    }.getOrNull()
+
+    fun openPageStream(archiveFile: File, entryName: String): ImageStream {
+        SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+            var entry = sevenZ.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && entry.name.replace('\\', '/') == entryName) {
+                    val bytes = readCurrentEntryBytes(sevenZ, entry.size.toInt().coerceAtLeast(0))
+                    return ImageStream(
+                        stream = ByteArrayInputStream(bytes),
+                        mimeType = LocalFileRules.mimeTypeForFileName(entryName),
+                        contentLength = bytes.size.toLong(),
+                    )
+                }
+                entry = sevenZ.nextEntry
+            }
+            throw IllegalArgumentException("Entry '$entryName' not found in ${archiveFile.name}")
+        }
+    }
+
+    private fun readCurrentEntryBytes(sevenZ: SevenZFile, expectedSize: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream(expectedSize.coerceAtLeast(4096))
+        val buffer = ByteArray(8192)
+        while (true) {
+            val read = sevenZ.read(buffer)
+            if (read <= 0) break
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+}

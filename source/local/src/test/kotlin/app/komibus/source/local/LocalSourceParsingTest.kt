@@ -87,4 +87,37 @@ class LocalSourceParsingTest {
             assertEquals(3, stream.stream.readBytes().size)
         }
     }
+
+    @Test
+    fun `cb7 archive reader lists pages in natural order and parses ComicInfo xml`() {
+        val cb7 = tempFolder.newFile("manga_01.cb7")
+        org.apache.commons.compress.archivers.sevenz.SevenZOutputFile(cb7).use { out ->
+            fun addEntry(name: String, bytes: ByteArray) {
+                val entry = org.apache.commons.compress.archivers.sevenz.SevenZArchiveEntry().apply {
+                    this.name = name
+                    this.size = bytes.size.toLong()
+                }
+                out.putArchiveEntry(entry)
+                out.write(bytes)
+                out.closeArchiveEntry()
+            }
+            addEntry("010.png", byteArrayOf(10, 20))
+            addEntry("002.png", byteArrayOf(1, 2, 3, 4))
+            addEntry("ComicInfo.xml", "<ComicInfo><Series>Vagabond</Series><Manga>Yes</Manga></ComicInfo>".toByteArray())
+        }
+
+        val pages = Cb7ArchiveReader.listPages(cb7)
+        assertEquals(2, pages.size)
+        assertEquals("${cb7.absolutePath}::cb7:002.png", pages[0].archiveEntryPath)
+        assertEquals("${cb7.absolutePath}::cb7:010.png", pages[1].archiveEntryPath)
+
+        val meta = Cb7ArchiveReader.readComicInfo(cb7)
+        assertEquals("Vagabond", meta?.series)
+        assertEquals(ComicFormat.MANGA, meta?.formatHint)
+
+        Cb7ArchiveReader.openPageStream(cb7, "002.png").use { img ->
+            assertEquals("image/png", img.mimeType)
+            assertEquals(4, img.stream.readBytes().size)
+        }
+    }
 }

@@ -28,6 +28,8 @@ data class UserPreferences(
     val useDynamicColor: Boolean = false,
     val pageCurlEnabled: Boolean = true,
     val autoDetectSpreads: Boolean = true,
+    val keepScreenOn: Boolean = true,
+    val volumeKeyNavigation: Boolean = false,
     val smartPanelMlEnabled: Boolean = false,
     val defaultWesternReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val defaultMangaReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_RTL,
@@ -43,6 +45,8 @@ class UserPreferencesRepository @Inject constructor(
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val PAGE_CURL_ENABLED = booleanPreferencesKey("page_curl_enabled")
         val AUTO_DETECT_SPREADS = booleanPreferencesKey("auto_detect_spreads")
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val VOLUME_KEY_NAV = booleanPreferencesKey("volume_key_nav")
         val SMART_PANEL_ML_ENABLED = booleanPreferencesKey("smart_panel_ml_enabled")
         val DEFAULT_WESTERN_MODE = stringPreferencesKey("default_western_mode")
         val DEFAULT_MANGA_MODE = stringPreferencesKey("default_manga_mode")
@@ -59,6 +63,8 @@ class UserPreferencesRepository @Inject constructor(
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             pageCurlEnabled = prefs[Keys.PAGE_CURL_ENABLED] ?: true,
             autoDetectSpreads = prefs[Keys.AUTO_DETECT_SPREADS] ?: true,
+            keepScreenOn = prefs[Keys.KEEP_SCREEN_ON] ?: true,
+            volumeKeyNavigation = prefs[Keys.VOLUME_KEY_NAV] ?: false,
             smartPanelMlEnabled = prefs[Keys.SMART_PANEL_ML_ENABLED] ?: false,
             defaultWesternReadingMode = prefs[Keys.DEFAULT_WESTERN_MODE]
                 ?.let { runCatching { ReadingMode.valueOf(it) }.getOrNull() }
@@ -83,6 +89,14 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setPageCurlEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.PAGE_CURL_ENABLED] = enabled }
+    }
+
+    suspend fun setKeepScreenOn(enabled: Boolean) {
+        dataStore.edit { it[Keys.KEEP_SCREEN_ON] = enabled }
+    }
+
+    suspend fun setVolumeKeyNavigation(enabled: Boolean) {
+        dataStore.edit { it[Keys.VOLUME_KEY_NAV] = enabled }
     }
 }
 
