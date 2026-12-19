@@ -73,7 +73,11 @@ data class MihonRepoV2SourceDto(
  * 2. Modern Mihon v2 `index.json` (`{ "name": ..., "extensionList": { "extensions": [...] } }`)
  */
 object MihonRepoIndexParser {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        explicitNulls = false
+    }
 
     /**
      * Normalizes user-pasted Mihon repository URLs:
@@ -106,14 +110,17 @@ object MihonRepoIndexParser {
     }
 
     fun parse(rawJson: String, indexUrl: String): List<ExtensionPackage> {
-        val trimmed = rawJson.trim()
+        val trimmed = rawJson.trimStart('\uFEFF').trim()
         if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("<")) {
+            error("Received HTML instead of a Mihon JSON index from $indexUrl")
+        }
         val baseRepoUrl = indexUrl.substringBeforeLast('/', indexUrl)
 
-        return if (trimmed.startsWith("{")) {
-            parseV2Object(trimmed, baseRepoUrl)
-        } else {
-            parseV1Array(trimmed, baseRepoUrl)
+        return when {
+            trimmed.startsWith("{") -> parseV2Object(trimmed, baseRepoUrl)
+            trimmed.startsWith("[") -> parseV1Array(trimmed, baseRepoUrl)
+            else -> error("Unrecognized Mihon index format at $indexUrl (expected JSON object or array)")
         }
     }
 

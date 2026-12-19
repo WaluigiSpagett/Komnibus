@@ -34,7 +34,9 @@ import app.komibus.feature.guides.GuideDetailScreen
 import app.komibus.feature.guides.GuidesScreen
 import app.komibus.feature.home.GlobalSearchScreen
 import app.komibus.feature.home.HomeScreen
+import app.komibus.feature.library.LibraryMigrationHubScreen
 import app.komibus.feature.library.LibraryScreen
+import app.komibus.feature.library.MigrateSingleWorkScreen
 import app.komibus.feature.pulllist.PullListScreen
 import app.komibus.feature.reader.ReaderScreen
 import app.komibus.feature.workdetail.WorkDetailScreen
@@ -46,6 +48,12 @@ import kotlinx.serialization.Serializable
 @Serializable data object GuidesRoute
 @Serializable data object ExtensionsRoute
 @Serializable data object GlobalSearchRoute
+@Serializable data object LibraryMigrationHubRoute
+
+@Serializable
+data class MigrateWorkRoute(
+    val workId: String,
+)
 
 @Serializable
 data class SourceBrowseRoute(
@@ -103,7 +111,9 @@ fun KomibusRoot() {
         currentDestination?.hasRoute<GuideDetailRoute>() == true ||
         currentDestination?.hasRoute<SourceBrowseRoute>() == true ||
         currentDestination?.hasRoute<WebViewSessionRoute>() == true ||
-        currentDestination?.hasRoute<GlobalSearchRoute>() == true
+        currentDestination?.hasRoute<GlobalSearchRoute>() == true ||
+        currentDestination?.hasRoute<LibraryMigrationHubRoute>() == true ||
+        currentDestination?.hasRoute<MigrateWorkRoute>() == true
 
     fun navigateTopLevel(route: Any) {
         navController.navigate(route) {
@@ -158,6 +168,31 @@ fun KomibusRoot() {
                     onOpenWorkDetail = { sourceId, workKey ->
                         navController.navigate(WorkDetailRoute(sourceId, workKey))
                     },
+                    onOpenMigrationHub = {
+                        navController.navigate(LibraryMigrationHubRoute)
+                    },
+                )
+            }
+            composable<LibraryMigrationHubRoute> {
+                LibraryMigrationHubScreen(
+                    onBack = { navController.popBackStack() },
+                    onMigrateWork = { workId ->
+                        navController.navigate(MigrateWorkRoute(workId))
+                    },
+                    onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
+                )
+            }
+            composable<MigrateWorkRoute> { entry ->
+                val args = entry.toRoute<MigrateWorkRoute>()
+                MigrateSingleWorkScreen(
+                    workId = args.workId,
+                    onBack = { navController.popBackStack() },
+                    onMigrated = { newSourceId, newWorkKey ->
+                        navController.navigate(WorkDetailRoute(newSourceId, newWorkKey)) {
+                            popUpTo<MigrateWorkRoute> { inclusive = true }
+                        }
+                    },
+                    onOpenExtensions = { navigateTopLevel(ExtensionsRoute) },
                 )
             }
             composable<PullListRoute> {
@@ -236,6 +271,9 @@ fun KomibusRoot() {
                     sourceId = args.sourceId,
                     workKey = args.workKey,
                     onBack = { navController.popBackStack() },
+                    onMigrateWork = { workId ->
+                        navController.navigate(MigrateWorkRoute(workId))
+                    },
                     onOpenReader = { sourceId, workId, entryId, entryKey, title ->
                         navController.navigate(
                             ReaderRoute(

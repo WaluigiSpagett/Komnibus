@@ -35,6 +35,7 @@ dependencies {
     implementation(project(":engine:metadata"))
     implementation(project(":engine:resolver"))
 
+    implementation(libs.coil.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.hilt.android)

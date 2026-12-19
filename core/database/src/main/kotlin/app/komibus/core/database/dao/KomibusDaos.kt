@@ -47,6 +47,9 @@ interface WorkDao {
 
     @Query("UPDATE works SET readingModeOverride = :mode WHERE id = :workId")
     suspend fun updateReadingModeOverride(workId: String, mode: ReadingMode?)
+
+    @Query("DELETE FROM works WHERE id = :workId")
+    suspend fun deleteById(workId: String)
 }
 
 @Dao
@@ -135,6 +138,12 @@ interface ReadingGuideDao {
     @Query("UPDATE reading_guide_items SET boundEntryId = :entryId WHERE id = :itemId")
     suspend fun bindEntry(itemId: String, entryId: String?)
 
+    @Query("UPDATE reading_guide_items SET boundEntryId = :newEntryId WHERE boundEntryId = :oldEntryId")
+    suspend fun rebindEntry(oldEntryId: String, newEntryId: String)
+
+    @Query("DELETE FROM reading_guides WHERE id = :guideId")
+    suspend fun deleteGuide(guideId: String)
+
     @Query(
         """
         UPDATE reading_guides
@@ -162,6 +171,9 @@ interface PullListDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertReleases(releases: List<PullReleaseItemEntity>)
+
+    @Query("DELETE FROM pull_release_items WHERE releaseDateIso < :cutoffDateIso")
+    suspend fun deleteReleasesBefore(cutoffDateIso: String)
 }
 
 @Dao

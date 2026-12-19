@@ -68,6 +68,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import app.komibus.core.ui.components.HalftoneDotBackdrop
@@ -252,6 +253,7 @@ fun WorkDetailScreen(
     workKey: String,
     onBack: () -> Unit,
     onOpenReader: (sourceId: String, workId: String, entryId: String, entryKey: String, title: String) -> Unit,
+    onMigrateWork: (workId: String) -> Unit = {},
     viewModel: WorkDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(sourceId, workKey) {
@@ -267,6 +269,17 @@ fun WorkDetailScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    val activeWork = state.work
+                    if (activeWork != null) {
+                        IconButton(onClick = { onMigrateWork(activeWork.id) }) {
+                            Icon(
+                                Icons.Rounded.SwapHoriz,
+                                contentDescription = "Migrate to another source",
+                            )
+                        }
                     }
                 },
             )
@@ -330,6 +343,12 @@ fun WorkDetailScreen(
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    val activeWork = state.work
+                                    if (activeWork != null) {
+                                        TextButton(onClick = { onMigrateWork(activeWork.id) }) {
+                                            Text("Migrate")
+                                        }
+                                    }
                                     TextButton(onClick = { viewModel.retry(sourceId, workKey) }) {
                                         Text("Retry")
                                     }

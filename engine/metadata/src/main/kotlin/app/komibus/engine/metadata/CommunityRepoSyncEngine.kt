@@ -28,6 +28,7 @@ class CommunityRepoSyncEngine @Inject constructor(
     private val repoDao: SubscribedRepoDao,
     private val pullListDao: PullListDao,
     private val readingGuideDao: ReadingGuideDao,
+    private val builtInCalendarFetcher: BuiltInCalendarFetcher,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -55,10 +56,39 @@ class CommunityRepoSyncEngine @Inject constructor(
     }
 
     suspend fun syncMetadataRepos(): Int = withContext(Dispatchers.IO) {
-        val repos = repoDao.observeByKind(RepoKind.COMMUNITY_METADATA).first().filter { it.enabled }
         val rules = pullListDao.observeRules().first().map { it.toDomain() }
         var totalImported = 0
 
+        // 1. Prune expired releases older than 30 days so the live calendar stays crisp
+        runCatching {
+            val cutoff = java.time.LocalDate.now().minusDays(30).toString()
+            pullListDao.deleteReleasesBefore(cutoff)
+        }
+
+        // 2. Built-in live calendar (League of Comic Geeks NCBD + AniList Releasing Manga/Manhwa)
+        runCatching {
+            val liveReleases = builtInCalendarFetcher.fetchLiveReleases()
+            if (liveReleases.isNotEmpty()) {
+                val entities = liveReleases.map { dto ->
+                    val item = PullRuleMatcher.toPullReleaseItem(dto, rules)
+                    PullReleaseItemEntity(
+                        id = item.id,
+                        canonical = item.canonical,
+                        title = item.title,
+                        coverUrl = item.coverUrl,
+                        releaseDateIso = item.releaseDateIso,
+                        matchedRuleId = item.matchedRuleId,
+                        resolvedEntryId = item.resolvedEntryId,
+                        isRead = item.isRead,
+                    )
+                }
+                pullListDao.upsertReleases(entities)
+                totalImported += entities.size
+            }
+        }
+
+        // 3. Any additional user-subscribed custom Community Metadata repos
+        val repos = repoDao.observeByKind(RepoKind.COMMUNITY_METADATA).first().filter { it.enabled }
         for (repo in repos) {
             runCatching {
                 val raw = fetchString(repo.indexUrl)
@@ -106,6 +136,10 @@ class CommunityRepoSyncEngine @Inject constructor(
             packs.forEach { persistGuidePack(it, repoId = repoId) }
             packs.size
         }
+    }
+
+    suspend fun importGuidePack(pack: ReadingGuidePackDto, repoId: String = "builtin") = withContext(Dispatchers.IO) {
+        persistGuidePack(pack, repoId = repoId)
     }
 
     internal fun parseReadingGuidesJson(rawJson: String): List<ReadingGuidePackDto> {

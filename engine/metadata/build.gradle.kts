@@ -30,6 +30,7 @@ dependencies {
     implementation(project(":core:network"))
 
     implementation(libs.okhttp)
+    implementation(libs.jsoup)
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.kotlinx.coroutines.core)

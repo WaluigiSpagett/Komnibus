@@ -70,14 +70,22 @@ class SmartSourceResolver @Inject constructor(
             }
         }
 
-        // 2. Search installed ComicSources (local first, then self-hosted & extensions)
-        val sortedSources = sourceRegistry.sources.value.sortedByDescending { source ->
-            if (SourceCapability.OFFLINE_LOCAL in source.capabilities) 1 else 0
-        }
+        // 2. Search installed ComicSources (local first, then EN/all self-hosted & extensions)
+        val allSources = sourceRegistry.sources.value
+        val prioritized = allSources.filter {
+            SourceCapability.OFFLINE_LOCAL in it.capabilities ||
+                it.language.equals("en", ignoreCase = true) ||
+                it.language.equals("all", ignoreCase = true)
+        }.ifEmpty { allSources }
+        val sortedSources = prioritized
+            .sortedByDescending { source ->
+                if (SourceCapability.OFFLINE_LOCAL in source.capabilities) 1 else 0
+            }
+            .take(18)
 
         val sourceMatches = sortedSources.map { source ->
             async {
-                withTimeoutOrNull(10_000L) {
+                withTimeoutOrNull(7_000L) {
                     searchSingleSource(source, ref, minTitleSimilarity)
                 }.orEmpty()
             }
