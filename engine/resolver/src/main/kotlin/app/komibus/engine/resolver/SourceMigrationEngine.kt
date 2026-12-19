@@ -56,6 +56,31 @@ data class MigrationResult(
     val guideBindingsUpdated: Int,
 )
 
+data class BatchMigrationProgress(
+    val completedCount: Int,
+    val totalCount: Int,
+    val currentTitle: String,
+    val succeededCount: Int,
+    val skippedCount: Int,
+)
+
+data class BatchMigrationItemOutcome(
+    val workId: String,
+    val title: String,
+    val succeeded: Boolean,
+    val targetSourceName: String? = null,
+    val readTransferred: Int = 0,
+    val reason: String? = null,
+)
+
+data class BatchMigrationSummary(
+    val totalCount: Int,
+    val succeededCount: Int,
+    val skippedCount: Int,
+    val totalReadTransferred: Int,
+    val outcomes: List<BatchMigrationItemOutcome>,
+)
+
 /**
  * Pure deterministic matcher that maps old library entries to a target source's entry list
  * by chapter/issue number first and normalized title fallback second.
@@ -357,6 +382,118 @@ class SourceMigrationEngine @Inject constructor(
             matchedEntriesCount = matchedByTargetKey.size,
             readEntriesTransferred = readTransferred,
             guideBindingsUpdated = if (options.rebindReadingGuides) guideRebinds.size else 0,
+        )
+    }
+
+    /**
+     * Migrates multiple saved library works in sequence, auto-matching each comic to the highest-confidence
+     * candidate on the chosen target source(s) and preserving read progress, reading mode, and guide links.
+     */
+    suspend fun batchMigrateWorks(
+        workIds: List<String>,
+        targetSourceIds: Set<String> = emptySet(),
+        minSimilarity: Float = 0.65f,
+        options: MigrationOptions = MigrationOptions(),
+        onProgress: (BatchMigrationProgress) -> Unit = {},
+    ): BatchMigrationSummary {
+        val uniqueIds = workIds.distinct()
+        val outcomes = mutableListOf<BatchMigrationItemOutcome>()
+        var succeeded = 0
+        var skipped = 0
+        var totalReadTransferred = 0
+
+        for ((index, workId) in uniqueIds.withIndex()) {
+            val work = workDao.observeWork(workId).firstOrNull()?.toDomain()
+            if (work == null) {
+                skipped++
+                outcomes += BatchMigrationItemOutcome(
+                    workId = workId,
+                    title = workId,
+                    succeeded = false,
+                    reason = "Not found in library",
+                )
+                continue
+            }
+
+            onProgress(
+                BatchMigrationProgress(
+                    completedCount = index,
+                    totalCount = uniqueIds.size,
+                    currentTitle = work.title,
+                    succeededCount = succeeded,
+                    skippedCount = skipped,
+                ),
+            )
+
+            val cleanQuery = work.title
+                .replace(Regex("\\s*\\((?:19|20)\\d{2}(?:-\\d{0,4})?\\)\\s*$"), "")
+                .trim()
+                .ifEmpty { work.title }
+
+            val candidates = searchCandidates(
+                sourceWork = work,
+                customQuery = cleanQuery,
+                targetSourceIds = targetSourceIds.ifEmpty { null },
+            ).filter { candidate ->
+                // When auto-matching across all sources, prefer moving to a DIFFERENT source
+                if (targetSourceIds.isEmpty()) candidate.sourceId != work.sourceId else true
+            }
+
+            val best = candidates.firstOrNull { it.similarity >= minSimilarity }
+            if (best == null) {
+                skipped++
+                outcomes += BatchMigrationItemOutcome(
+                    workId = work.id,
+                    title = work.title,
+                    succeeded = false,
+                    reason = "No confident match found",
+                )
+                continue
+            }
+
+            val migrated = migrateWork(
+                sourceWorkId = work.id,
+                target = best,
+                options = options,
+            )
+            if (migrated.isSuccess) {
+                val res = migrated.getOrThrow()
+                succeeded++
+                totalReadTransferred += res.readEntriesTransferred
+                outcomes += BatchMigrationItemOutcome(
+                    workId = res.newWorkId,
+                    title = work.title,
+                    succeeded = true,
+                    targetSourceName = best.sourceName,
+                    readTransferred = res.readEntriesTransferred,
+                )
+            } else {
+                skipped++
+                outcomes += BatchMigrationItemOutcome(
+                    workId = work.id,
+                    title = work.title,
+                    succeeded = false,
+                    reason = migrated.exceptionOrNull()?.message ?: "Migration error",
+                )
+            }
+        }
+
+        onProgress(
+            BatchMigrationProgress(
+                completedCount = uniqueIds.size,
+                totalCount = uniqueIds.size,
+                currentTitle = "Done",
+                succeededCount = succeeded,
+                skippedCount = skipped,
+            ),
+        )
+
+        return BatchMigrationSummary(
+            totalCount = uniqueIds.size,
+            succeededCount = succeeded,
+            skippedCount = skipped,
+            totalReadTransferred = totalReadTransferred,
+            outcomes = outcomes,
         )
     }
 }

@@ -48,6 +48,9 @@ interface WorkDao {
     @Query("UPDATE works SET readingModeOverride = :mode WHERE id = :workId")
     suspend fun updateReadingModeOverride(workId: String, mode: ReadingMode?)
 
+    @Query("UPDATE works SET format = :format WHERE id = :workId")
+    suspend fun updateFormat(workId: String, format: ComicFormat)
+
     @Query("DELETE FROM works WHERE id = :workId")
     suspend fun deleteById(workId: String)
 }

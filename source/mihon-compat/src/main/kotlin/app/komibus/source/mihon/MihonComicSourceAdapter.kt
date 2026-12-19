@@ -1,6 +1,7 @@
 package app.komibus.source.mihon
 
 import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.ComicFormatClassifier
 import app.komibus.core.model.EntryType
 import app.komibus.core.model.PublicationStatus
 import app.komibus.source.api.ComicSource
@@ -155,12 +156,12 @@ class MihonComicSourceAdapter(
                 SManga.CANCELLED -> PublicationStatus.CANCELLED
                 else -> PublicationStatus.UNKNOWN
             },
-            formatHint = when (details.readingMode) {
-                SManga.ReadingMode.LongStrip -> ComicFormat.WEBTOON
-                SManga.ReadingMode.LeftToRight -> ComicFormat.WESTERN_COMIC
-                SManga.ReadingMode.RightToLeft -> ComicFormat.MANGA
-                null -> inferFormat(genres)
-            },
+            formatHint = inferFormat(
+                title = details.title,
+                genres = genres,
+                summary = details.description,
+                readingMode = details.readingMode,
+            ),
         )
     }
 
@@ -236,23 +237,37 @@ class MihonComicSourceAdapter(
         sourceKey = url,
         title = title,
         coverUrl = thumbnail_url,
-        formatHint = when (readingMode) {
-            SManga.ReadingMode.LongStrip -> ComicFormat.WEBTOON
-            SManga.ReadingMode.LeftToRight -> ComicFormat.WESTERN_COMIC
-            SManga.ReadingMode.RightToLeft -> ComicFormat.MANGA
-            null -> inferFormat(getGenres().ifEmpty { genre.splitCsv() })
-        },
+        formatHint = inferFormat(
+            title = title,
+            genres = getGenres().ifEmpty { genre.splitCsv() },
+            summary = description,
+            readingMode = readingMode,
+        ),
     )
 
     private fun String?.splitCsv(): List<String> =
         this?.split(',', ';')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 
-    private fun inferFormat(genres: List<String>): ComicFormat {
-        val lower = genres.map { it.lowercase() }
-        return when {
-            lower.any { it.contains("webtoon") || it.contains("long strip") || it.contains("manhwa") } -> ComicFormat.WEBTOON
-            lower.any { it.contains("comic") || it.contains("superhero") || it.contains("marvel") || it.contains("dc") } -> ComicFormat.WESTERN_COMIC
-            else -> ComicFormat.MANGA
+    private fun inferFormat(
+        title: String?,
+        genres: List<String>,
+        summary: String? = null,
+        readingMode: SManga.ReadingMode? = null,
+    ): ComicFormat {
+        val explicit = when (readingMode) {
+            SManga.ReadingMode.LongStrip -> ComicFormat.WEBTOON
+            SManga.ReadingMode.LeftToRight -> ComicFormat.WESTERN_COMIC
+            SManga.ReadingMode.RightToLeft -> ComicFormat.MANGA
+            null -> null
         }
+        val baseUrl = (delegate as? HttpSource)?.baseUrl
+        return ComicFormatClassifier.classify(
+            sourceName = delegate.name,
+            sourceUrl = baseUrl,
+            title = title,
+            genres = genres,
+            summary = summary,
+            explicitHint = explicit,
+        )
     }
 }

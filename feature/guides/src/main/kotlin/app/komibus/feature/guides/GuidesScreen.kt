@@ -3,6 +3,7 @@ package app.komibus.feature.guides
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -67,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,12 +80,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.komibus.core.database.dao.ReadingGuideDao
 import app.komibus.core.database.entity.toDomain
+import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.GuideItemTier
 import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.ReadingGuideItem
 import app.komibus.core.model.stableEntryId
 import app.komibus.core.model.stableWorkId
+import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.KomibusEmptyStateCard
+import app.komibus.core.ui.components.KomibusPageTitleBadge
+import app.komibus.core.ui.components.comicPanelFrameShadow
+import app.komibus.core.ui.theme.LocalKomibusIsDark
+import app.komibus.core.ui.theme.LocalKomibusStyle
 import app.komibus.engine.metadata.BuiltInGuidesDirectory
 import app.komibus.engine.metadata.CommunityRepoSyncEngine
 import app.komibus.engine.metadata.GuideDirectoryEntry
@@ -355,7 +364,8 @@ fun GuidesScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Reading Guides", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { KomibusPageTitleBadge(title = "Guides", tag = "1,700+") },
                 actions = {
                     IconButton(onClick = viewModel::syncRepos, enabled = !isSyncing) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh guides catalog")
@@ -364,16 +374,26 @@ fun GuidesScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showImportDialog = true }) {
+            FloatingActionButton(
+                onClick = { showImportDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Import .cbl or JSON reading guide")
             }
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
             // Top segmented tab chips: My Guides vs Browse 1,700+ Catalog
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
@@ -437,9 +457,21 @@ fun GuidesScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(guides, key = { it.id }) { guide ->
+                                val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+                                val isDark = LocalKomibusIsDark.current
                                 Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = if (isHero) {
+                                        BorderStroke(
+                                            width = 1.5.dp,
+                                            color = if (isDark) MaterialTheme.colorScheme.outline else Color(0xFF161922),
+                                        )
+                                    } else {
+                                        null
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
                                         .clickable { onOpenGuideDetail(guide.id) },
                                 ) {
                                     Column(modifier = Modifier.padding(16.dp)) {
@@ -654,6 +686,7 @@ fun GuidesScreen(
                     }
                 }
             }
+        }
         }
     }
 

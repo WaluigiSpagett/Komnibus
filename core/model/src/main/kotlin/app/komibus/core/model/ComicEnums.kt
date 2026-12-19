@@ -90,6 +90,15 @@ enum class ThemeColorMode {
 }
 
 @Serializable
+enum class DarkThemePalette {
+    GOTHAM_NOIR,
+    SPIDER_SYMBIOTE,
+    EMERALD_LANTERN,
+    WAKANDA_VIBRANIUM,
+    HELLS_KITCHEN,
+}
+
+@Serializable
 enum class ReaderColorFilter {
     NONE,
     WARM_SEPIA,

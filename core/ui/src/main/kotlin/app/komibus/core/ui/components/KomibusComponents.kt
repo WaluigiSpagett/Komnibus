@@ -53,8 +53,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.komibus.core.model.AppVisualStyle
+import app.komibus.core.ui.theme.LocalKomibusDarkPalette
 import app.komibus.core.ui.theme.LocalKomibusIsDark
 import app.komibus.core.ui.theme.LocalKomibusStyle
+import app.komibus.core.ui.theme.spec
 import coil3.compose.AsyncImage
 
 /**
@@ -133,6 +135,26 @@ fun HalftoneDotBackdrop(
 fun KomibusBrandWordmark(
     modifier: Modifier = Modifier,
 ) {
+    val darkPalette = LocalKomibusDarkPalette.current
+    val isDark = LocalKomibusIsDark.current
+    KomibusPageTitleBadge(
+        title = "Komibus",
+        tag = if (isDark) darkPalette.spec().issueTag else "ISSUE #01",
+        modifier = modifier,
+    )
+}
+
+/**
+ * Consistent comic-book masthead badge used across ALL top-level screens in [AppVisualStyle.COMIC_HERO]
+ * (Marvel Red + Action Yellow + Ink Black in Light Mode; Character Dark Primary + Secondary in Dark Mode),
+ * gracefully falling back to clean Material typography in [AppVisualStyle.CLEAN_MATERIAL].
+ */
+@Composable
+fun KomibusPageTitleBadge(
+    title: String,
+    tag: String? = null,
+    modifier: Modifier = Modifier,
+) {
     val style = LocalKomibusStyle.current
     val isDark = LocalKomibusIsDark.current
     if (style == AppVisualStyle.COMIC_HERO) {
@@ -151,38 +173,42 @@ fun KomibusBrandWordmark(
                 modifier = Modifier.comicPanelFrameShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
             ) {
                 Text(
-                    text = "KOMIBUS",
+                    text = title.uppercase(),
                     color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.Black,
-                    fontSize = 19.sp,
-                    letterSpacing = 1.6.sp,
+                    fontSize = 18.sp,
+                    letterSpacing = 1.4.sp,
+                    maxLines = 1,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 )
             }
-            Surface(
-                color = if (isDark) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondary,
-                shape = RoundedCornerShape(4.dp),
-                border = BorderStroke(
-                    width = 1.2.dp,
-                    color = if (isDark) MaterialTheme.colorScheme.primary else Color(0xFF101218),
-                ),
-            ) {
-                Text(
-                    text = if (isDark) "NOIR #01" else "ISSUE #01",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 10.sp,
-                    letterSpacing = 1.1.sp,
-                    color = if (isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSecondary,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                )
+            if (!tag.isNullOrBlank()) {
+                Surface(
+                    color = if (isDark) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondary,
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(
+                        width = 1.2.dp,
+                        color = if (isDark) MaterialTheme.colorScheme.primary else Color(0xFF101218),
+                    ),
+                ) {
+                    Text(
+                        text = tag.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 10.sp,
+                        letterSpacing = 1.0.sp,
+                        color = if (isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSecondary,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                    )
+                }
             }
         }
     } else {
         Text(
-            text = "Komibus",
-            style = MaterialTheme.typography.headlineSmall,
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
+            maxLines = 1,
             modifier = modifier,
         )
     }

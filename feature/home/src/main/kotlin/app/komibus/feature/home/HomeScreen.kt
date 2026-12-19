@@ -52,6 +52,7 @@ import app.komibus.core.datastore.UserPreferences
 import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.DarkThemePalette
 import app.komibus.core.model.Entry
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.ReadingGuide
@@ -161,6 +162,10 @@ class HomeViewModel @Inject constructor(
 
     fun setThemeColorMode(mode: ThemeColorMode) {
         viewModelScope.launch { preferencesRepository.setThemeColorMode(mode) }
+    }
+
+    fun setDarkThemePalette(palette: DarkThemePalette) {
+        viewModelScope.launch { preferencesRepository.setDarkThemePalette(palette) }
     }
 
     fun setUseDynamicColor(enabled: Boolean) {
@@ -395,9 +400,11 @@ fun HomeScreen(
         AppearanceBottomSheet(
             visualStyle = state.preferences.visualStyle,
             themeColorMode = state.preferences.themeColorMode,
+            darkThemePalette = state.preferences.darkThemePalette,
             useDynamicColor = state.preferences.useDynamicColor,
             onSelectVisualStyle = viewModel::setVisualStyle,
             onSelectColorMode = viewModel::setThemeColorMode,
+            onSelectDarkPalette = viewModel::setDarkThemePalette,
             onToggleDynamicColor = viewModel::setUseDynamicColor,
             onDismiss = { showAppearanceSheet = false },
         )

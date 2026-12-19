@@ -58,6 +58,7 @@ class MainActivity : ComponentActivity() {
             KomibusTheme(
                 visualStyle = prefs.visualStyle,
                 themeColorMode = prefs.themeColorMode,
+                darkThemePalette = prefs.darkThemePalette,
                 dynamicColor = prefs.useDynamicColor,
             ) {
                 KomibusRoot()

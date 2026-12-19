@@ -8,12 +8,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -59,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.Alignment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -67,6 +70,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -79,7 +83,9 @@ import app.komibus.core.database.entity.toDomain
 import app.komibus.core.database.entity.toEntity
 import app.komibus.core.model.RepoKind
 import app.komibus.core.model.SubscribedRepo
+import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.KomibusEmptyStateCard
+import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.core.ui.components.SectionHeader
 import app.komibus.engine.sync.GoogleDriveConfig
 import app.komibus.engine.sync.KomibusSyncManager
@@ -214,8 +220,29 @@ class ExtensionsViewModel @Inject constructor(
 
     fun canRemoveSource(source: ComicSource): Boolean = when (source.driverId) {
         LocalSourceDriver.DRIVER_ID -> source.id != "local:default"
-        SelfHostedSourceDriver.DRIVER_ID, QuickJsSourceDriver.DRIVER_ID -> true
+        SelfHostedSourceDriver.DRIVER_ID, QuickJsSourceDriver.DRIVER_ID, MihonSourceDriver.DRIVER_ID -> true
         else -> false
+    }
+
+    fun getMihonPackageName(source: ComicSource): String? =
+        mihonSourceDriver.getPackageNameForSource(source.id)
+
+    fun hideMihonSource(source: ComicSource) {
+        viewModelScope.launch {
+            if (mihonSourceDriver.revokeTrustForSource(source.id)) {
+                _snackbarMessage.value = "Hidden ${source.name} from Active Sources"
+            } else {
+                _snackbarMessage.value = "Unable to hide ${source.name}"
+            }
+        }
+    }
+
+    fun uninstallMihonSource(source: ComicSource) {
+        viewModelScope.launch {
+            mihonSourceDriver.uninstallSourceApk(source.id)
+                .onSuccess { _snackbarMessage.value = "Launching uninstall for ${source.name}" }
+                .onFailure { err -> _snackbarMessage.value = "Uninstall failed: ${err.message}" }
+        }
     }
 
     fun removeSource(source: ComicSource) {
@@ -225,6 +252,7 @@ class ExtensionsViewModel @Inject constructor(
                     LocalSourceDriver.DRIVER_ID -> localSourceDriver.removeFolder(source.id.removePrefix("local:"))
                     SelfHostedSourceDriver.DRIVER_ID -> selfHostedSourceDriver.removeServer(source.id.substringAfterLast(":"))
                     QuickJsSourceDriver.DRIVER_ID -> quickJsSourceDriver.uninstallExtension(source.id).getOrThrow()
+                    MihonSourceDriver.DRIVER_ID -> mihonSourceDriver.uninstallSourceApk(source.id).getOrThrow()
                 }
             }.onSuccess {
                 _snackbarMessage.value = "Removed ${source.name}"
@@ -417,6 +445,7 @@ fun ExtensionsScreen(
     var showAddRepoDialog by remember { mutableStateOf(false) }
     var showAddServerDialog by remember { mutableStateOf(false) }
     var showSyncSheet by remember { mutableStateOf(false) }
+    var pendingRemoveSource by remember { mutableStateOf<ComicSource?>(null) }
     var extensionSearchQuery by remember { mutableStateOf("") }
     var englishOnlyExtensions by remember { mutableStateOf(true) }
     var hideNsfwExtensions by remember { mutableStateOf(true) }
@@ -474,7 +503,8 @@ fun ExtensionsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Sources & Repos", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { KomibusPageTitleBadge(title = "Sources", tag = "HUB") },
                 actions = {
                     IconButton(onClick = { showSyncSheet = true }) {
                         Icon(Icons.Rounded.CloudSync, contentDescription = "Sync and Backups")
@@ -486,18 +516,28 @@ fun ExtensionsScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddRepoDialog = true }) {
+            FloatingActionButton(
+                onClick = { showAddRepoDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Add Repo URL")
             }
         },
     ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 88.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentPadding = PaddingValues(bottom = 88.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
             item {
                 Row(
                     modifier = Modifier
@@ -610,7 +650,7 @@ fun ExtensionsScreen(
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (viewModel.canRemoveSource(source)) {
-                                IconButton(onClick = { viewModel.removeSource(source) }) {
+                                IconButton(onClick = { pendingRemoveSource = source }) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${source.name}")
                                 }
                             }
@@ -737,6 +777,61 @@ fun ExtensionsScreen(
                 )
             }
         }
+        }
+    }
+
+    pendingRemoveSource?.let { sourceToRemove ->
+        val isMihon = sourceToRemove.driverId == MihonSourceDriver.DRIVER_ID
+        val mihonPkg = if (isMihon) viewModel.getMihonPackageName(sourceToRemove) else null
+        AlertDialog(
+            onDismissRequest = { pendingRemoveSource = null },
+            title = { Text(if (isMihon) "Remove ${sourceToRemove.name}?" else "Remove Source?") },
+            text = {
+                Text(
+                    if (isMihon) {
+                        "Choose whether to hide this extension inside Komibus (revokes trust without uninstalling from Android) or completely uninstall its Android APK${mihonPkg?.let { " ($it)" }.orEmpty()}."
+                    } else {
+                        "Remove \"${sourceToRemove.name}\" from your active sources? Comics already saved in your Library stay safe and can be migrated to another source anytime."
+                    },
+                )
+            },
+            confirmButton = {
+                if (isMihon) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                viewModel.hideMihonSource(sourceToRemove)
+                                pendingRemoveSource = null
+                            },
+                        ) {
+                            Text("Hide")
+                        }
+                        TextButton(
+                            onClick = {
+                                viewModel.uninstallMihonSource(sourceToRemove)
+                                pendingRemoveSource = null
+                            },
+                        ) {
+                            Text("Uninstall APK", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                } else {
+                    TextButton(
+                        onClick = {
+                            viewModel.removeSource(sourceToRemove)
+                            pendingRemoveSource = null
+                        },
+                    ) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveSource = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (showAddServerDialog) {

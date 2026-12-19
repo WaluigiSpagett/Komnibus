@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import app.komibus.core.model.AppVisualStyle
+import app.komibus.core.model.DarkThemePalette
 import app.komibus.core.model.ReaderColorFilter
 import app.komibus.core.model.ReadingMode
 import app.komibus.core.model.ThemeColorMode
@@ -27,6 +28,7 @@ private val Context.komibusPreferences: DataStore<Preferences> by preferencesDat
 data class UserPreferences(
     val visualStyle: AppVisualStyle = AppVisualStyle.COMIC_HERO,
     val themeColorMode: ThemeColorMode = ThemeColorMode.DARK,
+    val darkThemePalette: DarkThemePalette = DarkThemePalette.GOTHAM_NOIR,
     val useDynamicColor: Boolean = false,
     val pageCurlEnabled: Boolean = true,
     val autoDetectSpreads: Boolean = true,
@@ -47,6 +49,7 @@ class UserPreferencesRepository @Inject constructor(
     private object Keys {
         val VISUAL_STYLE = stringPreferencesKey("visual_style")
         val THEME_COLOR_MODE = stringPreferencesKey("theme_color_mode")
+        val DARK_THEME_PALETTE = stringPreferencesKey("dark_theme_palette")
         val USE_DYNAMIC_COLOR = booleanPreferencesKey("use_dynamic_color")
         val PAGE_CURL_ENABLED = booleanPreferencesKey("page_curl_enabled")
         val AUTO_DETECT_SPREADS = booleanPreferencesKey("auto_detect_spreads")
@@ -68,6 +71,9 @@ class UserPreferencesRepository @Inject constructor(
             themeColorMode = prefs[Keys.THEME_COLOR_MODE]
                 ?.let { runCatching { ThemeColorMode.valueOf(it) }.getOrNull() }
                 ?: ThemeColorMode.DARK,
+            darkThemePalette = prefs[Keys.DARK_THEME_PALETTE]
+                ?.let { runCatching { DarkThemePalette.valueOf(it) }.getOrNull() }
+                ?: DarkThemePalette.GOTHAM_NOIR,
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,
             pageCurlEnabled = prefs[Keys.PAGE_CURL_ENABLED] ?: true,
             autoDetectSpreads = prefs[Keys.AUTO_DETECT_SPREADS] ?: true,
@@ -94,6 +100,10 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setThemeColorMode(mode: ThemeColorMode) {
         dataStore.edit { it[Keys.THEME_COLOR_MODE] = mode.name }
+    }
+
+    suspend fun setDarkThemePalette(palette: DarkThemePalette) {
+        dataStore.edit { it[Keys.DARK_THEME_PALETTE] = palette.name }
     }
 
     suspend fun setUseDynamicColor(enabled: Boolean) {

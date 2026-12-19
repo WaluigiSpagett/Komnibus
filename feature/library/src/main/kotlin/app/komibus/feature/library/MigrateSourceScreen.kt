@@ -17,28 +17,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Checklist
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -46,6 +53,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +79,8 @@ import app.komibus.core.database.entity.toDomain
 import app.komibus.core.model.Work
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
+import app.komibus.engine.resolver.BatchMigrationProgress
+import app.komibus.engine.resolver.BatchMigrationSummary
 import app.komibus.engine.resolver.MigrationCandidate
 import app.komibus.engine.resolver.MigrationOptions
 import app.komibus.engine.resolver.MigrationResult
@@ -93,7 +103,7 @@ import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 // =============================================================================
-// 1. Library Migration Hub (Grouped by Source — highlights missing sources!)
+// 1. Library Migration Hub (Single + Batch Multi-Select Migration!)
 // =============================================================================
 
 data class MigrationSourceGroup(
@@ -105,31 +115,58 @@ data class MigrationSourceGroup(
 
 data class LibraryMigrationHubUiState(
     val groups: List<MigrationSourceGroup> = emptyList(),
-    val installedSourceCount: Int = 0,
+    val installedSources: List<ComicSource> = emptyList(),
     val selectedSourceId: String? = null,
+    val selectedWorkIds: Set<String> = emptySet(),
+    val isBatchRunning: Boolean = false,
+    val batchProgress: BatchMigrationProgress? = null,
+    val batchSummary: BatchMigrationSummary? = null,
 ) {
+    val installedSourceCount: Int get() = installedSources.size
+    val isSelectionMode: Boolean get() = selectedWorkIds.isNotEmpty()
+    val visibleGroups: List<MigrationSourceGroup>
+        get() = if (selectedSourceId == null) groups else groups.filter { it.sourceId == selectedSourceId }
     val visibleWorks: List<Work>
-        get() = if (selectedSourceId == null) {
-            groups.flatMap { it.works }
-        } else {
-            groups.firstOrNull { it.sourceId == selectedSourceId }?.works.orEmpty()
-        }
+        get() = visibleGroups.flatMap { it.works }
 }
 
 @HiltViewModel
 class LibraryMigrationHubViewModel @Inject constructor(
     workDao: WorkDao,
     sourceRegistry: SourceRegistry,
+    private val migrationEngine: SourceMigrationEngine,
 ) : ViewModel() {
     private val selectedSourceId = MutableStateFlow<String?>(null)
+    private val selectedWorkIds = MutableStateFlow<Set<String>>(emptySet())
+    private val isBatchRunning = MutableStateFlow(false)
+    private val batchProgress = MutableStateFlow<BatchMigrationProgress?>(null)
+    private val batchSummary = MutableStateFlow<BatchMigrationSummary?>(null)
+
+    private val batchMetaFlow = combine(
+        selectedWorkIds,
+        isBatchRunning,
+        batchProgress,
+        batchSummary,
+    ) { sel, running, progress, summary ->
+        BatchStateHolder(sel, running, progress, summary)
+    }
+
+    private data class BatchStateHolder(
+        val selectedIds: Set<String>,
+        val isRunning: Boolean,
+        val progress: BatchMigrationProgress?,
+        val summary: BatchMigrationSummary?,
+    )
 
     val uiState: StateFlow<LibraryMigrationHubUiState> = combine(
         workDao.observeLibrary(),
         sourceRegistry.sources,
         selectedSourceId,
-    ) { workEntities, installedSources, selectedId ->
+        batchMetaFlow,
+    ) { workEntities, installedSources, selectedId, batch ->
         val sourceMap = installedSources.associateBy { it.id }
         val works = workEntities.map { it.toDomain() }
+        val validIds = works.map { it.id }.toSet()
         val groups = works.groupBy { it.sourceId }.map { (srcId, groupWorks) ->
             val installed = sourceMap[srcId]
             MigrationSourceGroup(
@@ -139,20 +176,72 @@ class LibraryMigrationHubViewModel @Inject constructor(
                 works = groupWorks.sortedBy { it.title.lowercase() },
             )
         }.sortedWith(
-            // Put missing/uninstalled sources (e.g. from .tachibk backups) first!
             compareBy<MigrationSourceGroup> { it.isInstalled }
                 .thenByDescending { it.works.size }
                 .thenBy { it.sourceName.lowercase() },
         )
         LibraryMigrationHubUiState(
             groups = groups,
-            installedSourceCount = installedSources.size,
+            installedSources = installedSources,
             selectedSourceId = selectedId,
+            selectedWorkIds = batch.selectedIds.intersect(validIds),
+            isBatchRunning = batch.isRunning,
+            batchProgress = batch.progress,
+            batchSummary = batch.summary,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryMigrationHubUiState())
 
     fun selectSource(sourceId: String?) {
         selectedSourceId.value = sourceId
+    }
+
+    fun toggleSelectWork(workId: String) {
+        selectedWorkIds.update { current ->
+            if (workId in current) current - workId else current + workId
+        }
+    }
+
+    fun selectAllVisible() {
+        val visible = uiState.value.visibleWorks.map { it.id }.toSet()
+        selectedWorkIds.value = visible
+    }
+
+    fun selectAllMissingSources() {
+        val missing = uiState.value.groups.filter { !it.isInstalled }.flatMap { it.works }.map { it.id }.toSet()
+        if (missing.isNotEmpty()) {
+            selectedWorkIds.value = missing
+        }
+    }
+
+    fun clearSelection() {
+        selectedWorkIds.value = emptySet()
+    }
+
+    fun dismissBatchSummary() {
+        batchSummary.value = null
+    }
+
+    fun runBatchMigration(
+        targetSourceIds: Set<String>,
+        options: MigrationOptions,
+    ) {
+        val ids = uiState.value.selectedWorkIds.toList()
+        if (ids.isEmpty() || isBatchRunning.value) return
+        viewModelScope.launch {
+            isBatchRunning.value = true
+            batchSummary.value = null
+            batchProgress.value = BatchMigrationProgress(0, ids.size, "Starting...", 0, 0)
+            val summary = migrationEngine.batchMigrateWorks(
+                workIds = ids,
+                targetSourceIds = targetSourceIds,
+                options = options,
+                onProgress = { prog -> batchProgress.value = prog },
+            )
+            isBatchRunning.value = false
+            batchProgress.value = null
+            selectedWorkIds.value = emptySet()
+            batchSummary.value = summary
+        }
     }
 }
 
@@ -165,17 +254,76 @@ fun LibraryMigrationHubScreen(
     viewModel: LibraryMigrationHubViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var showBatchConfigSheet by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Migrate Library Sources", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = if (state.isSelectionMode) {
+                            "${state.selectedWorkIds.size} Selected"
+                        } else {
+                            "Migrate Library Sources"
+                        },
+                        fontWeight = FontWeight.Bold,
+                    )
+                },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    IconButton(
+                        onClick = {
+                            if (state.isSelectionMode) viewModel.clearSelection() else onBack()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (state.isSelectionMode) Icons.Rounded.Close else Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = if (state.isSelectionMode) "Clear selection" else "Back",
+                        )
+                    }
+                },
+                actions = {
+                    if (state.groups.isNotEmpty() && !state.isBatchRunning) {
+                        if (state.isSelectionMode) {
+                            TextButton(onClick = viewModel::selectAllVisible) {
+                                Text("Select All")
+                            }
+                        } else {
+                            IconButton(onClick = viewModel::selectAllVisible) {
+                                Icon(Icons.Rounded.Checklist, contentDescription = "Batch select comics")
+                            }
+                        }
                     }
                 },
             )
+        },
+        bottomBar = {
+            if (state.isSelectionMode && !state.isBatchRunning) {
+                Surface(
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedButton(onClick = viewModel::clearSelection) {
+                            Text("Clear")
+                        }
+                        Button(
+                            onClick = { showBatchConfigSheet = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Batch Migrate (${state.selectedWorkIds.size})")
+                        }
+                    }
+                }
+            }
         },
     ) { innerPadding ->
         if (state.groups.isEmpty()) {
@@ -194,36 +342,138 @@ fun LibraryMigrationHubScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                contentPadding = PaddingValues(bottom = 32.dp),
+                contentPadding = PaddingValues(bottom = 96.dp),
             ) {
+                if (state.isBatchRunning && state.batchProgress != null) {
+                    val prog = state.batchProgress!!
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Batch Migrating (${prog.completedCount} / ${prog.totalCount})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                )
+                                Text(
+                                    text = "Matching: ${prog.currentTitle}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                LinearProgressIndicator(
+                                    progress = {
+                                        if (prog.totalCount > 0) prog.completedCount.toFloat() / prog.totalCount else 0f
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                state.batchSummary?.let { summary ->
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "Batch Migration Complete",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    TextButton(onClick = viewModel::dismissBatchSummary) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                                Text(
+                                    text = "${summary.succeededCount} migrated • ${summary.skippedCount} skipped • ${summary.totalReadTransferred} read chapters carried over.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                val skipped = summary.outcomes.filter { !it.succeeded }
+                                if (skipped.isNotEmpty()) {
+                                    Text(
+                                        text = "Needs manual match: ${skipped.take(4).joinToString(", ") { it.title }}${if (skipped.size > 4) "…" else ""}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 item {
                     Surface(
-                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 8.dp),
                     ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Text(
-                                text = "Transfer any saved comic to another source",
+                                text = "Transfer one comic or batch-migrate your entire library",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                             )
                             Text(
-                                text = "Read history, page bookmarks, reading modes, and Reading Guide links move automatically. ${state.installedSourceCount} active source(s) available.",
+                                text = "Check multiple comics (or tap Select All) to migrate many at once, or tap Migrate on any single comic for manual search. ${state.installedSourceCount} active source(s) available.",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(top = 4.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilledTonalButton(
+                                    onClick = viewModel::selectAllVisible,
+                                    enabled = !state.isBatchRunning,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Select All (${state.visibleWorks.size})")
+                                }
+                                val missingCount = state.groups.filter { !it.isInstalled }.sumOf { it.works.size }
+                                if (missingCount > 0) {
+                                    OutlinedButton(
+                                        onClick = viewModel::selectAllMissingSources,
+                                        enabled = !state.isBatchRunning,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Text("Select Missing ($missingCount)")
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
                 item {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         item {
@@ -252,13 +502,7 @@ fun LibraryMigrationHubScreen(
                     }
                 }
 
-                val visibleGroups = if (state.selectedSourceId == null) {
-                    state.groups
-                } else {
-                    state.groups.filter { it.sourceId == state.selectedSourceId }
-                }
-
-                visibleGroups.forEach { group ->
+                state.visibleGroups.forEach { group ->
                     item(key = "header_${group.sourceId}") {
                         SectionHeader(
                             title = if (group.isInstalled) {
@@ -269,10 +513,27 @@ fun LibraryMigrationHubScreen(
                         )
                     }
                     items(group.works, key = { it.id }) { work ->
+                        val isChecked = work.id in state.selectedWorkIds
                         ListItem(
-                            modifier = Modifier.clickable { onMigrateWork(work.id) },
+                            modifier = Modifier.clickable {
+                                if (state.isSelectionMode) {
+                                    viewModel.toggleSelectWork(work.id)
+                                } else {
+                                    onMigrateWork(work.id)
+                                }
+                            },
                             leadingContent = {
-                                WorkThumb(coverUrl = work.coverUrl, title = work.title)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Checkbox(
+                                        checked = isChecked,
+                                        onCheckedChange = { viewModel.toggleSelectWork(work.id) },
+                                        enabled = !state.isBatchRunning,
+                                    )
+                                    WorkThumb(coverUrl = work.coverUrl, title = work.title)
+                                }
                             },
                             headlineContent = {
                                 Text(
@@ -311,22 +572,117 @@ fun LibraryMigrationHubScreen(
                                 }
                             },
                             trailingContent = {
-                                FilledTonalButton(
-                                    onClick = { onMigrateWork(work.id) },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Rounded.SwapHoriz,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Migrate")
+                                if (!state.isSelectionMode) {
+                                    FilledTonalButton(
+                                        onClick = { onMigrateWork(work.id) },
+                                        enabled = !state.isBatchRunning,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.SwapHoriz,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Migrate")
+                                    }
                                 }
                             },
                         )
                     }
                 }
+            }
+        }
+    }
+
+    if (showBatchConfigSheet) {
+        val preferredSources = remember(state.installedSources) {
+            state.installedSources.filter {
+                it.language.equals("en", ignoreCase = true) || it.language.equals("all", ignoreCase = true)
+            }.ifEmpty { state.installedSources }.take(24)
+        }
+        var selectedTargetId by remember { mutableStateOf<String?>(null) }
+        var copyProgress by remember { mutableStateOf(true) }
+        var copyReadingMode by remember { mutableStateOf(true) }
+        var rebindGuides by remember { mutableStateOf(true) }
+        var removeOld by remember { mutableStateOf(true) }
+
+        ModalBottomSheet(onDismissRequest = { showBatchConfigSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Batch Migrate ${state.selectedWorkIds.size} Comics",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = "Choose a target source (or auto-match across all active English/All sources):",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(
+                            selected = selectedTargetId == null,
+                            onClick = { selectedTargetId = null },
+                            label = { Text("Auto-Match Best Source") },
+                        )
+                    }
+                    items(preferredSources, key = { it.id }) { src ->
+                        FilterChip(
+                            selected = selectedTargetId == src.id,
+                            onClick = { selectedTargetId = src.id },
+                            label = { Text(src.name) },
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                MigrationOptionRow(
+                    label = "Transfer read history & page bookmarks",
+                    checked = copyProgress,
+                    onCheckedChange = { copyProgress = it },
+                )
+                MigrationOptionRow(
+                    label = "Keep per-series reading mode override",
+                    checked = copyReadingMode,
+                    onCheckedChange = { copyReadingMode = it },
+                )
+                MigrationOptionRow(
+                    label = "Update Reading Guide issue links",
+                    checked = rebindGuides,
+                    onCheckedChange = { rebindGuides = it },
+                )
+                MigrationOptionRow(
+                    label = "Remove old source copies after transfer",
+                    checked = removeOld,
+                    onCheckedChange = { removeOld = it },
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Button(
+                    onClick = {
+                        showBatchConfigSheet = false
+                        viewModel.runBatchMigration(
+                            targetSourceIds = selectedTargetId?.let { setOf(it) } ?: emptySet(),
+                            options = MigrationOptions(
+                                copyReadProgress = copyProgress,
+                                copyReadingMode = copyReadingMode,
+                                rebindReadingGuides = rebindGuides,
+                                removeOldWork = removeOld,
+                            ),
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.CheckCircle, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Start Batch Migration (${state.selectedWorkIds.size})")
+                }
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }

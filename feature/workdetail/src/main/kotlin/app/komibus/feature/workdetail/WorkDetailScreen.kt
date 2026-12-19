@@ -34,6 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,6 +61,8 @@ import app.komibus.core.database.dao.WorkDao
 import app.komibus.core.database.entity.toDomain
 import app.komibus.core.database.entity.toEntity
 import app.komibus.core.model.AppVisualStyle
+import app.komibus.core.model.ComicFormat
+import app.komibus.core.model.ComicFormatClassifier
 import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
 import app.komibus.core.model.Work
@@ -151,12 +154,26 @@ class WorkDetailViewModel @Inject constructor(
 
                 val details = source.getWorkDetails(workKey)
                 val now = System.currentTimeMillis()
+                val classifiedFormat = ComicFormatClassifier.classify(
+                    sourceName = source.name,
+                    title = details.title.ifBlank { existingWork?.title ?: workKey },
+                    publisher = details.publisher ?: existingWork?.publisher,
+                    genres = details.genres.ifEmpty { existingWork?.genres ?: emptyList() },
+                    summary = details.summary ?: existingWork?.summary,
+                    explicitHint = details.formatHint.takeIf { it != ComicFormat.MANGA },
+                )
+                // Upgrade previously misclassified default-MANGA entries automatically while keeping explicit non-MANGA choices
+                val resolvedFormat = when {
+                    existingWork == null -> classifiedFormat
+                    existingWork.format == ComicFormat.MANGA && classifiedFormat != ComicFormat.MANGA -> classifiedFormat
+                    else -> existingWork.format
+                }
                 val mergedWork = Work(
                     id = workId,
                     sourceId = sourceId,
                     sourceKey = workKey,
                     title = details.title.ifBlank { existingWork?.title ?: workKey },
-                    format = existingWork?.format ?: details.formatHint,
+                    format = resolvedFormat,
                     coverUrl = details.coverUrl?.takeIf { it.isNotBlank() } ?: existingWork?.coverUrl,
                     summary = details.summary?.takeIf { it.isNotBlank() } ?: existingWork?.summary,
                     publisher = details.publisher?.takeIf { it.isNotBlank() } ?: existingWork?.publisher,
@@ -223,6 +240,14 @@ class WorkDetailViewModel @Inject constructor(
                     updatedAtEpochMs = System.currentTimeMillis(),
                 ).toEntity(),
             )
+        }
+    }
+
+    fun updateFormat(format: ComicFormat) {
+        val current = _uiState.value.work ?: return
+        if (current.format == format) return
+        viewModelScope.launch {
+            workDao.updateFormat(current.id, format)
         }
     }
 
@@ -487,6 +512,33 @@ fun WorkDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                 )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Format:",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                listOf(
+                                    ComicFormat.WESTERN_COMIC to "Comic",
+                                    ComicFormat.MANGA to "Manga",
+                                    ComicFormat.WEBTOON to "Webtoon",
+                                ).forEach { (fmt, label) ->
+                                    FilterChip(
+                                        selected = work.format == fmt,
+                                        onClick = { viewModel.updateFormat(fmt) },
+                                        label = { Text(label) },
+                                    )
+                                }
                             }
                         }
 

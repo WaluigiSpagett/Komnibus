@@ -38,6 +38,7 @@ import okhttp3.Request
 import uy.kohesive.injekt.Injekt
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -79,6 +80,8 @@ class MihonSourceDriver @Inject constructor(
 
     private val _lastRepoError = MutableStateFlow<String?>(null)
     val lastRepoError: StateFlow<String?> = _lastRepoError.asStateFlow()
+
+    private val sourceIdToPackageName = ConcurrentHashMap<String, String>()
 
     init {
         Injekt.register(NetworkHelper::class.java, NetworkHelper(okHttpClient))
@@ -155,6 +158,29 @@ class MihonSourceDriver @Inject constructor(
             prefs[trustedKey] = current + "$packageName:$signatureSha256"
         }
         scanInstalledApks()
+    }
+
+    fun getPackageNameForSource(sourceId: String): String? = sourceIdToPackageName[sourceId]
+
+    suspend fun revokeTrustForPackage(packageName: String) {
+        dataStore.edit { prefs ->
+            val current = prefs[trustedKey] ?: emptySet()
+            prefs[trustedKey] = current.filterNot { it.startsWith("$packageName:") }.toSet()
+        }
+        scanInstalledApks()
+    }
+
+    suspend fun revokeTrustForSource(sourceId: String): Boolean {
+        val pkg = sourceIdToPackageName[sourceId] ?: return false
+        revokeTrustForPackage(pkg)
+        return true
+    }
+
+    suspend fun uninstallSourceApk(sourceId: String): Result<Unit> {
+        val pkg = sourceIdToPackageName[sourceId]
+            ?: return Result.failure(IllegalStateException("Extension package not found for source."))
+        revokeTrustForPackage(pkg)
+        return uninstallExtension(pkg)
     }
 
     override suspend fun refreshRepos() = withContext(Dispatchers.IO) {
@@ -239,13 +265,15 @@ class MihonSourceDriver @Inject constructor(
             }
             runCatching {
                 val clazz = Class.forName(fullClassName, false, classLoader)
-                when (val instance = clazz.getDeclaredConstructor().newInstance()) {
+                val loaded = when (val instance = clazz.getDeclaredConstructor().newInstance()) {
                     is CatalogueSource -> listOf(MihonComicSourceAdapter(instance, okHttpClient))
                     is SourceFactory -> instance.createSources()
                         .filterIsInstance<CatalogueSource>()
                         .map { MihonComicSourceAdapter(it, okHttpClient) }
                     else -> emptyList()
                 }
+                loaded.forEach { adapter -> sourceIdToPackageName[adapter.id] = pkgInfo.packageName }
+                loaded
             }.onFailure { err ->
                 Log.e("MihonSourceDriver", "Failed to load extension ${pkgInfo.packageName} ($fullClassName)", err)
                 _lastRepoError.value = "Extension ${pkgInfo.packageName} failed to load: ${err.javaClass.simpleName}: ${err.message}"

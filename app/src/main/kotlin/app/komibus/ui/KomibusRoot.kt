@@ -11,12 +11,19 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffoldDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteType
+import app.komibus.core.model.AppVisualStyle
+import app.komibus.core.ui.theme.LocalKomibusIsDark
+import app.komibus.core.ui.theme.LocalKomibusStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -309,20 +316,51 @@ fun KomibusRoot() {
         NavigationSuiteScaffoldDefaults.calculateFromAdaptiveInfo(currentWindowAdaptiveInfo())
     }
 
+    val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
+    val isDark = LocalKomibusIsDark.current
+    val navItemColors = NavigationSuiteDefaults.itemColors(
+        navigationBarItemColors = NavigationBarItemDefaults.colors(
+            selectedIconColor = if (isHero && !isDark) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+            indicatorColor = if (isHero && !isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+        navigationRailItemColors = NavigationRailItemDefaults.colors(
+            selectedIconColor = if (isHero && !isDark) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTextColor = MaterialTheme.colorScheme.primary,
+            indicatorColor = if (isHero && !isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        ),
+        navigationDrawerItemColors = NavigationDrawerItemDefaults.colors(
+            selectedContainerColor = if (isHero && !isDark) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
+            selectedIconColor = if (isHero && !isDark) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+            selectedTextColor = if (isHero && !isDark) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+        ),
+    )
+    val navSuiteColors = NavigationSuiteDefaults.colors(
+        navigationBarContainerColor = MaterialTheme.colorScheme.surface,
+        navigationRailContainerColor = MaterialTheme.colorScheme.surface,
+        navigationDrawerContainerColor = MaterialTheme.colorScheme.surface,
+    )
+
     NavigationSuiteScaffold(
         layoutType = adaptiveLayoutType,
+        navigationSuiteColors = navSuiteColors,
         navigationSuiteItems = {
             TopLevelDestination.entries.forEach { dest ->
                 val selected = currentDestination?.hasRoute(dest.route::class) == true
                 item(
                     selected = selected,
                     onClick = { navigateTopLevel(dest.route) },
+                    colors = navItemColors,
                     icon = { Icon(dest.icon, contentDescription = dest.label) },
                     label = {
                         Text(
-                            text = dest.label,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = if (isHero) dest.label.uppercase() else dest.label,
+                            fontWeight = if (selected || isHero) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1,
                         )
                     },
                 )

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,6 +47,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,7 +72,9 @@ import app.komibus.core.database.entity.toEntity
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.PullRule
 import app.komibus.core.model.PullRuleKind
+import app.komibus.core.ui.components.HalftoneDotBackdrop
 import app.komibus.core.ui.components.KomibusEmptyStateCard
+import app.komibus.core.ui.components.KomibusPageTitleBadge
 import app.komibus.core.ui.components.SectionHeader
 import app.komibus.engine.metadata.BuiltInCalendarFetcher
 import app.komibus.engine.metadata.CommunityRepoSyncEngine
@@ -329,7 +334,8 @@ fun PullListScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Pull List", fontWeight = FontWeight.Bold) },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                title = { KomibusPageTitleBadge(title = "Pull List", tag = "NCBD") },
                 actions = {
                     IconButton(onClick = { viewModel.syncMetadataRepos(silentIfEmpty = false) }, enabled = !state.isSyncing) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh upcoming calendar")
@@ -338,16 +344,26 @@ fun PullListScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showAddRuleDialog = true }) {
+            FloatingActionButton(
+                onClick = { showAddRuleDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Follow series, character, or creator")
             }
         },
     ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding),
-        ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            HalftoneDotBackdrop(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(200.dp),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -562,6 +578,7 @@ fun PullListScreen(
                     }
                 }
             }
+        }
         }
     }
 
