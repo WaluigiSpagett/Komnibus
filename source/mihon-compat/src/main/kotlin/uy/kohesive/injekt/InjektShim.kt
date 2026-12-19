@@ -13,7 +13,6 @@ import java.util.concurrent.ConcurrentHashMap
  * Clean-room binary-compatible Injekt ABI bridge so compiled Mihon/Tachiyomi extensions
  * calling `InjektKt.getInjekt().get(FullTypeReference)` or `injectLazy<T>()` resolve cleanly.
  */
-@JvmField
 val Injekt: InjektScope = DefaultInjektScope()
 
 class DefaultInjektScope : InjektScope {

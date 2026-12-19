@@ -33,6 +33,8 @@ dependencies {
     implementation(project(":core:datastore"))
 
     api(libs.okhttp)
+    api(libs.okhttp.brotli)
+    api(libs.okhttp.zstd)
     api(libs.jsoup)
     api(libs.rxjava1)
     api(libs.androidx.preference.ktx)
@@ -44,6 +46,8 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.kotlinx.serialization.json.okio)
+    implementation(libs.kotlinx.serialization.protobuf)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

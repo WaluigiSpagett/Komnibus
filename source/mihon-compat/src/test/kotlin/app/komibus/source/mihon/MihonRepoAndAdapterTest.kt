@@ -205,5 +205,22 @@ class MihonRepoAndAdapterTest {
 
         val page = Page(0, "https://example.org/p/0", "https://cdn.example.org/0.jpg", null)
         assertEquals("https://cdn.example.org/0.jpg", page.imageUrl)
+
+        // Extensions-lib 1.6 ABI verification
+        manga.contentRating = SManga.ContentRating.valueOf("Everyone")
+        manga.readingMode = SManga.ReadingMode.valueOf("LeftToRight")
+        manga.setGenres(listOf("Sci-Fi", "Comic"))
+        assertEquals(listOf("Sci-Fi", "Comic"), manga.getGenres())
+
+        val update = eu.kanade.tachiyomi.source.model.SMangaUpdate(manga, listOf(chapter))
+        assertNotNull(update.mangaProvider)
+        assertNotNull(update.chaptersProvider)
+
+        val compInterceptor = okhttp3.CompressionInterceptor(
+            okhttp3.Gzip,
+            okhttp3.brotli.Brotli,
+            okhttp3.zstd.Zstd,
+        )
+        assertNotNull(compInterceptor)
     }
 }

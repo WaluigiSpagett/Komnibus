@@ -1,11 +1,12 @@
 package eu.kanade.tachiyomi.source.model
 
 import android.net.Uri
+import kotlinx.serialization.json.JsonObject
 import java.net.URI
 
 /**
  * Clean-room API-compatible Mihon/Tachiyomi extension data contracts.
- * Binary-compatible with extensions compiled against `extensions-lib` 1.4/1.5.
+ * Binary-compatible with extensions compiled against `extensions-lib` 1.4, 1.5, and 1.6 (Keiyoushi).
  */
 interface SManga {
     var url: String
@@ -19,6 +20,13 @@ interface SManga {
     var update_strategy: UpdateStrategy
     var initialized: Boolean
 
+    // Extensions-lib 1.6 properties
+    var banner: String?
+    var contentRating: ContentRating?
+    var readingMode: ReadingMode?
+    var trackers: Map<Tracker, String>
+    var memo: JsonObject
+
     fun setUrlWithoutDomain(url: String) {
         this.url = getUrlWithoutDomain(url)
     }
@@ -29,13 +37,23 @@ interface SManga {
         if (other.description != null) description = other.description
         if (other.genre != null) genre = other.genre
         if (other.thumbnail_url != null) thumbnail_url = other.thumbnail_url
+        if (other.banner != null) banner = other.banner
+        if (other.contentRating != null) contentRating = other.contentRating
+        if (other.readingMode != null) readingMode = other.readingMode
+        if (other.trackers.isNotEmpty()) trackers = other.trackers
+        if (other.memo.isNotEmpty()) memo = other.memo
         status = other.status
         if (!initialized) initialized = other.initialized
     }
 
-    fun getGenres(): List<String>? {
-        if (genre.isNullOrBlank()) return null
-        return genre?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct()
+    fun getGenres(): List<String> {
+        if (genre.isNullOrBlank()) return emptyList()
+        return genre?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct().orEmpty()
+    }
+
+    fun setGenres(genres: List<String>?) {
+        genre = genres?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()?.joinToString(", ")
+            ?.takeIf { it.isNotEmpty() }
     }
 
     fun copy(): SManga = create().also {
@@ -49,6 +67,38 @@ interface SManga {
         it.thumbnail_url = thumbnail_url
         it.update_strategy = update_strategy
         it.initialized = initialized
+        it.banner = banner
+        it.contentRating = contentRating
+        it.readingMode = readingMode
+        it.trackers = trackers
+        it.memo = memo
+    }
+
+    enum class ContentRating {
+        Everyone,
+        Teen,
+        Mature,
+        Adults,
+    }
+
+    enum class ReadingMode {
+        RightToLeft,
+        LeftToRight,
+        LongStrip,
+    }
+
+    enum class Tracker {
+        AniList,
+        AnimePlanet,
+        Bangumi,
+        Comick,
+        Hikka,
+        Kitsu,
+        MangaBaka,
+        MangaUpdates,
+        MyAnimeList,
+        NovelUpdates,
+        Shikimori,
     }
 
     companion object {
@@ -84,6 +134,11 @@ class SMangaImpl : SManga {
     override var thumbnail_url: String? = null
     override var update_strategy: UpdateStrategy = UpdateStrategy.ALWAYS_UPDATE
     override var initialized: Boolean = false
+    override var banner: String? = null
+    override var contentRating: SManga.ContentRating? = null
+    override var readingMode: SManga.ReadingMode? = null
+    override var trackers: Map<SManga.Tracker, String> = emptyMap()
+    override var memo: JsonObject = JsonObject(emptyMap())
 }
 
 enum class UpdateStrategy {
@@ -98,6 +153,21 @@ interface SChapter {
     var chapter_number: Float
     var scanlator: String?
 
+    // Extensions-lib 1.6 properties
+    var thumbnail: Thumbnail?
+    var hasMusic: Boolean
+    var memo: JsonObject
+
+    fun getScanlators(): List<String> {
+        if (scanlator.isNullOrBlank()) return emptyList()
+        return scanlator?.split(", ")?.map { it.trim() }?.filterNot { it.isBlank() }?.distinct().orEmpty()
+    }
+
+    fun setScanlators(scanlators: List<String>?) {
+        scanlator = scanlators?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct()?.joinToString(", ")
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     fun setUrlWithoutDomain(url: String) {
         this.url = SManga.getUrlWithoutDomain(url)
     }
@@ -108,7 +178,15 @@ interface SChapter {
         date_upload = other.date_upload
         chapter_number = other.chapter_number
         scanlator = other.scanlator
+        thumbnail = other.thumbnail
+        hasMusic = other.hasMusic
+        memo = other.memo
     }
+
+    data class Thumbnail(
+        val url: String,
+        val aspectRatio: Double = 0.0,
+    )
 
     companion object {
         fun create(): SChapter = SChapterImpl()
@@ -121,6 +199,25 @@ class SChapterImpl : SChapter {
     override var date_upload: Long = 0L
     override var chapter_number: Float = -1f
     override var scanlator: String? = null
+    override var thumbnail: SChapter.Thumbnail? = null
+    override var hasMusic: Boolean = false
+    override var memo: JsonObject = JsonObject(emptyMap())
+}
+
+/**
+ * Extensions-lib 1.6 combined details + chapters update payload.
+ * Supports both eager `(SManga?, List<SChapter>?)` and lazy `(suspend () -> SManga?, suspend () -> List<SChapter>?, suspend () -> List<SManga>?)` forms.
+ */
+class SMangaUpdate(
+    val mangaProvider: (suspend () -> SManga?)? = null,
+    val chaptersProvider: (suspend () -> List<SChapter>?)? = null,
+    val relatedProvider: (suspend () -> List<SManga>?)? = null,
+) {
+    constructor(manga: SManga?, chapters: List<SChapter>?) : this(
+        mangaProvider = manga?.let { m -> { m } },
+        chaptersProvider = chapters?.let { c -> { c } },
+        relatedProvider = null,
+    )
 }
 
 data class MangasPage(
@@ -135,6 +232,7 @@ open class Page @JvmOverloads constructor(
     var uri: Uri? = null,
 ) {
     val number: Int get() = index + 1
+    var musicKey: String? = null
 
     @Transient
     @Volatile

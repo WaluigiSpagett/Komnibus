@@ -420,6 +420,7 @@ fun ExtensionsScreen(
     var extensionSearchQuery by remember { mutableStateOf("") }
     var englishOnlyExtensions by remember { mutableStateOf(true) }
     var hideNsfwExtensions by remember { mutableStateOf(true) }
+    var englishOnlyActiveSources by remember { mutableStateOf(true) }
 
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.rescanInstalledApks()
@@ -523,38 +524,6 @@ fun ExtensionsScreen(
                 }
             }
 
-            item {
-                SectionHeader(title = "Active Sources (${state.sources.size})")
-            }
-
-            items(state.sources, key = { it.id }) { source ->
-                ListItem(
-                    modifier = Modifier.clickable { onOpenSourceBrowse(source.id) },
-                    leadingContent = {
-                        Icon(
-                            imageVector = when (source.driverId) {
-                                LocalSourceDriver.DRIVER_ID -> Icons.Rounded.Folder
-                                SelfHostedSourceDriver.DRIVER_ID -> Icons.Rounded.Cloud
-                                else -> Icons.Rounded.Extension
-                            },
-                            contentDescription = null,
-                        )
-                    },
-                    headlineContent = { Text(source.name, fontWeight = FontWeight.SemiBold) },
-                    supportingContent = { Text("${source.driverId.uppercase()} • Tap to browse catalog") },
-                    trailingContent = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            if (viewModel.canRemoveSource(source)) {
-                                IconButton(onClick = { viewModel.removeSource(source) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${source.name}")
-                                }
-                            }
-                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Browse")
-                        }
-                    },
-                )
-            }
-
             if (mihonRepoError != null) {
                 item {
                     Text(
@@ -586,6 +555,69 @@ fun ExtensionsScreen(
                         },
                     )
                 }
+            }
+
+            val visibleActiveSources = if (englishOnlyActiveSources && state.sources.size > 8) {
+                state.sources.filter {
+                    it.language.equals("en", ignoreCase = true) ||
+                        it.language.equals("all", ignoreCase = true) ||
+                        it.driverId != MihonSourceDriver.DRIVER_ID
+                }
+            } else {
+                state.sources
+            }
+
+            item {
+                SectionHeader(title = "Active Sources (${visibleActiveSources.size})")
+                if (state.sources.size > 8) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = englishOnlyActiveSources,
+                                onClick = { englishOnlyActiveSources = true },
+                                label = { Text("English & All") },
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = !englishOnlyActiveSources,
+                                onClick = { englishOnlyActiveSources = false },
+                                label = { Text("All Languages (${state.sources.size})") },
+                            )
+                        }
+                    }
+                }
+            }
+
+            items(visibleActiveSources, key = { it.id }) { source ->
+                ListItem(
+                    modifier = Modifier.clickable { onOpenSourceBrowse(source.id) },
+                    leadingContent = {
+                        Icon(
+                            imageVector = when (source.driverId) {
+                                LocalSourceDriver.DRIVER_ID -> Icons.Rounded.Folder
+                                SelfHostedSourceDriver.DRIVER_ID -> Icons.Rounded.Cloud
+                                else -> Icons.Rounded.Extension
+                            },
+                            contentDescription = null,
+                        )
+                    },
+                    headlineContent = { Text(source.name, fontWeight = FontWeight.SemiBold) },
+                    supportingContent = { Text("${source.driverId.uppercase()} • Tap to browse catalog") },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (viewModel.canRemoveSource(source)) {
+                                IconButton(onClick = { viewModel.removeSource(source) }) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove ${source.name}")
+                                }
+                            }
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Browse")
+                        }
+                    },
+                )
             }
 
             if (state.availableQuickJsPlugins.isNotEmpty()) {

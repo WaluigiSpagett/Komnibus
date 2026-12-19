@@ -9,15 +9,18 @@
 -keep class app.komibus.core.model.** { *; }
 
 # 2. Clean-room Mihon / Tachiyomi runtime ABI
-# External extension APKs loaded via PathClassLoader bind reflectively to these types.
+# External extension APKs loaded via PathClassLoader bind reflectively to these host runtime types.
 -keep class eu.kanade.tachiyomi.** { *; }
 -keep class uy.kohesive.injekt.** { *; }
+-keep class kotlin.** { *; }
+-keep class kotlinx.coroutines.** { *; }
+-keep class kotlinx.serialization.** { *; }
 -keep class rx.** { *; }
 -keep class org.jsoup.** { *; }
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
+-keep class com.squareup.zstd.** { *; }
 -keep class androidx.preference.** { *; }
--keep class kotlinx.serialization.** { *; }
 
 # 3. Kotlinx Serialization (Navigation routes, Community Repos, Sync Snapshots, Sidecars)
 -keepattributes RuntimeVisibleAnnotations, AnnotationDefault

@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.model.SMangaUpdate
 import eu.kanade.tachiyomi.util.asJsoup
 import okhttp3.Headers
 import okhttp3.OkHttpClient
@@ -26,6 +27,7 @@ abstract class HttpSource : CatalogueSource {
 
     abstract val baseUrl: String
     open val versionId: Int = 1
+    open val supportsRelatedMangas: Boolean = false
 
     override val id: Long by lazy {
         val key = "${name.lowercase()}/$lang/$versionId"
@@ -44,20 +46,20 @@ abstract class HttpSource : CatalogueSource {
     override fun fetchPopularManga(page: Int): Observable<MangasPage> =
         client.newCall(popularMangaRequest(page)).asObservableSuccess().map { popularMangaParse(it) }
 
-    protected abstract fun popularMangaRequest(page: Int): Request
-    protected abstract fun popularMangaParse(response: Response): MangasPage
+    protected open fun popularMangaRequest(page: Int): Request = throw UnsupportedOperationException("popularMangaRequest not implemented")
+    protected open fun popularMangaParse(response: Response): MangasPage = throw UnsupportedOperationException("popularMangaParse not implemented")
 
     override fun fetchSearchManga(page: Int, query: String, filters: FilterList): Observable<MangasPage> =
         client.newCall(searchMangaRequest(page, query, filters)).asObservableSuccess().map { searchMangaParse(it) }
 
-    protected abstract fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request
-    protected abstract fun searchMangaParse(response: Response): MangasPage
+    protected open fun searchMangaRequest(page: Int, query: String, filters: FilterList): Request = throw UnsupportedOperationException("searchMangaRequest not implemented")
+    protected open fun searchMangaParse(response: Response): MangasPage = throw UnsupportedOperationException("searchMangaParse not implemented")
 
     override fun fetchLatestUpdates(page: Int): Observable<MangasPage> =
         client.newCall(latestUpdatesRequest(page)).asObservableSuccess().map { latestUpdatesParse(it) }
 
-    protected abstract fun latestUpdatesRequest(page: Int): Request
-    protected abstract fun latestUpdatesParse(response: Response): MangasPage
+    protected open fun latestUpdatesRequest(page: Int): Request = throw UnsupportedOperationException("latestUpdatesRequest not implemented")
+    protected open fun latestUpdatesParse(response: Response): MangasPage = throw UnsupportedOperationException("latestUpdatesParse not implemented")
 
     override fun fetchMangaDetails(manga: SManga): Observable<SManga> =
         client.newCall(mangaDetailsRequest(manga)).asObservableSuccess().map { response ->
@@ -66,22 +68,38 @@ abstract class HttpSource : CatalogueSource {
 
     open fun getMangaUrl(manga: SManga): String = mangaDetailsRequest(manga).url.toString()
     protected open fun mangaDetailsRequest(manga: SManga): Request = GET(baseUrl + manga.url, headers)
-    protected abstract fun mangaDetailsParse(response: Response): SManga
+    protected open fun mangaDetailsParse(response: Response): SManga = throw UnsupportedOperationException("mangaDetailsParse not implemented")
 
     override fun fetchChapterList(manga: SManga): Observable<List<SChapter>> =
         client.newCall(chapterListRequest(manga)).asObservableSuccess().map { chapterListParse(it) }
 
     open fun getChapterUrl(chapter: SChapter): String = pageListRequest(chapter).url.toString()
     protected open fun chapterListRequest(manga: SManga): Request = GET(baseUrl + manga.url, headers)
-    protected abstract fun chapterListParse(response: Response): List<SChapter>
+    protected open fun chapterListParse(response: Response): List<SChapter> = throw UnsupportedOperationException("chapterListParse not implemented")
 
     open fun prepareNewChapter(chapter: SChapter, manga: SManga) {}
+
+    /**
+     * Extensions-lib 1.6 unified details + chapters fetch entry point.
+     * Classic 1.4/1.5 extensions inherit this default implementation which delegates to `getMangaDetails` / `getChapterList`.
+     */
+    open suspend fun getMangaUpdate(
+        manga: SManga,
+        chapters: List<SChapter> = emptyList(),
+        fetchDetails: Boolean = true,
+        fetchChapters: Boolean = true,
+    ): SMangaUpdate = SMangaUpdate(
+        manga = if (fetchDetails) getMangaDetails(manga) else null,
+        chapters = if (fetchChapters) getChapterList(manga) else null,
+    )
+
+    open suspend fun fetchRelatedMangaList(manga: SManga): List<SManga> = emptyList()
 
     override fun fetchPageList(chapter: SChapter): Observable<List<Page>> =
         client.newCall(pageListRequest(chapter)).asObservableSuccess().map { pageListParse(it) }
 
     protected open fun pageListRequest(chapter: SChapter): Request = GET(baseUrl + chapter.url, headers)
-    protected abstract fun pageListParse(response: Response): List<Page>
+    protected open fun pageListParse(response: Response): List<Page> = throw UnsupportedOperationException("pageListParse not implemented")
 
     open fun fetchImageUrl(page: Page): Observable<String> =
         client.newCall(imageUrlRequest(page)).asObservableSuccess().map { imageUrlParse(it) }
@@ -89,7 +107,7 @@ abstract class HttpSource : CatalogueSource {
     open suspend fun getImageUrl(page: Page): String = fetchImageUrl(page).toBlocking().first()
 
     protected open fun imageUrlRequest(page: Page): Request = GET(page.url, headers)
-    protected abstract fun imageUrlParse(response: Response): String
+    protected open fun imageUrlParse(response: Response): String = throw UnsupportedOperationException("imageUrlParse not implemented")
 
     open fun fetchImage(page: Page): Observable<Response> =
         client.newCall(imageRequest(page)).asObservableSuccess()
@@ -97,6 +115,8 @@ abstract class HttpSource : CatalogueSource {
     open suspend fun getImage(page: Page): Response = fetchImage(page).toBlocking().first()
 
     open fun imageRequest(page: Page): Request = GET(page.imageUrl!!, headers)
+
+    open suspend fun musicRequest(page: Page): Request = GET(page.musicKey.orEmpty(), headers)
 }
 
 abstract class ParsedHttpSource : HttpSource() {

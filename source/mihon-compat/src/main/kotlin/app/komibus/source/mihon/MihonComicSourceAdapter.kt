@@ -18,10 +18,13 @@ import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 import eu.kanade.tachiyomi.source.model.FilterList as MihonFilterList
 
 /**
@@ -32,9 +35,25 @@ class MihonComicSourceAdapter(
     private val okHttpClient: OkHttpClient,
 ) : ComicSource {
 
+    private data class CachedMangaUpdate(
+        val fetchedAtMs: Long,
+        val details: SManga,
+        val chapters: List<SChapter>,
+    )
+
+    private val workMutexes = ConcurrentHashMap<String, Mutex>()
+    private val updateCache = ConcurrentHashMap<String, CachedMangaUpdate>()
+    private val mangaByUrl = ConcurrentHashMap<String, SManga>()
+    private val chapterByUrl = ConcurrentHashMap<String, SChapter>()
+    private val pageByKey = ConcurrentHashMap<String, Page>()
+
     override val id: String = "${MihonSourceDriver.DRIVER_ID}:${delegate.id}"
     override val driverId: String = MihonSourceDriver.DRIVER_ID
-    override val name: String = delegate.name
+    override val name: String = if (delegate.lang.isNotBlank() && !delegate.lang.equals("all", ignoreCase = true)) {
+        "${delegate.name} (${delegate.lang.uppercase()})"
+    } else {
+        delegate.name
+    }
     override val language: String = delegate.lang
     override val formatHints: Set<ComicFormat> = setOf(
         ComicFormat.MANGA,
@@ -50,6 +69,7 @@ class MihonComicSourceAdapter(
 
     override suspend fun getPopular(page: Int): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
         val result = delegate.getPopularManga(page)
+        result.mangas.forEach { if (it.url.isNotBlank()) mangaByUrl[it.url] = it }
         PagedResult(
             items = result.mangas.map { it.toWorkStub(id) },
             hasNextPage = result.hasNextPage,
@@ -62,6 +82,7 @@ class MihonComicSourceAdapter(
         } else {
             delegate.getPopularManga(page)
         }
+        result.mangas.forEach { if (it.url.isNotBlank()) mangaByUrl[it.url] = it }
         PagedResult(
             items = result.mangas.map { it.toWorkStub(id) },
             hasNextPage = result.hasNextPage,
@@ -71,15 +92,53 @@ class MihonComicSourceAdapter(
     override suspend fun search(query: String, filters: FilterList, page: Int): PagedResult<WorkStub> =
         withContext(Dispatchers.IO) {
             val result = delegate.getSearchManga(page, query, MihonFilterList())
+            result.mangas.forEach { if (it.url.isNotBlank()) mangaByUrl[it.url] = it }
             PagedResult(
                 items = result.mangas.map { it.toWorkStub(id) },
                 hasNextPage = result.hasNextPage,
             )
         }
 
+    private suspend fun fetchSerializedMangaUpdate(workKey: String): CachedMangaUpdate {
+        val mutex = workMutexes.computeIfAbsent(workKey) { Mutex() }
+        return mutex.withLock {
+            val now = System.currentTimeMillis()
+            val cached = updateCache[workKey]
+            if (cached != null && now - cached.fetchedAtMs < 4_000L) {
+                return@withLock cached
+            }
+            val stub = mangaByUrl[workKey]?.copy() ?: SManga.create().apply { url = workKey }
+            val result = if (delegate is HttpSource) {
+                val update = delegate.getMangaUpdate(
+                    manga = stub,
+                    chapters = emptyList(),
+                    fetchDetails = true,
+                    fetchChapters = true,
+                )
+                val details = update.mangaProvider?.invoke() ?: stub
+                val chapters = update.chaptersProvider?.invoke() ?: emptyList()
+                if (details.url.isNotBlank()) mangaByUrl[details.url] = details
+                chapters.forEach { if (it.url.isNotBlank()) chapterByUrl[it.url] = it }
+                CachedMangaUpdate(System.currentTimeMillis(), details, chapters)
+            } else {
+                val details = delegate.getMangaDetails(stub)
+                val chapters = delegate.getChapterList(stub)
+                if (details.url.isNotBlank()) mangaByUrl[details.url] = details
+                chapters.forEach { if (it.url.isNotBlank()) chapterByUrl[it.url] = it }
+                CachedMangaUpdate(
+                    fetchedAtMs = System.currentTimeMillis(),
+                    details = details,
+                    chapters = chapters,
+                )
+            }
+            updateCache[workKey] = result
+            result
+        }
+    }
+
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {
-        val stub = SManga.create().apply { url = workKey }
-        val details = delegate.getMangaDetails(stub)
+        val details = fetchSerializedMangaUpdate(workKey).details
+        val genres = details.getGenres().ifEmpty { details.genre.splitCsv() }
         WorkDetails(
             sourceId = id,
             sourceKey = details.url.ifBlank { workKey },
@@ -88,7 +147,7 @@ class MihonComicSourceAdapter(
             summary = details.description,
             authors = details.author.splitCsv(),
             artists = details.artist.splitCsv(),
-            genres = details.genre.splitCsv(),
+            genres = genres,
             status = when (details.status) {
                 SManga.ONGOING -> PublicationStatus.ONGOING
                 SManga.COMPLETED, SManga.PUBLISHING_FINISHED -> PublicationStatus.COMPLETED
@@ -96,37 +155,44 @@ class MihonComicSourceAdapter(
                 SManga.CANCELLED -> PublicationStatus.CANCELLED
                 else -> PublicationStatus.UNKNOWN
             },
-            formatHint = inferFormat(details.genre.splitCsv()),
+            formatHint = when (details.readingMode) {
+                SManga.ReadingMode.LongStrip -> ComicFormat.WEBTOON
+                SManga.ReadingMode.LeftToRight -> ComicFormat.WESTERN_COMIC
+                SManga.ReadingMode.RightToLeft -> ComicFormat.MANGA
+                null -> inferFormat(genres)
+            },
         )
     }
 
     override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
-        val stub = SManga.create().apply { url = workKey }
-        val chapters = delegate.getChapterList(stub)
+        val chapters = fetchSerializedMangaUpdate(workKey).chapters
         chapters.map { ch ->
             EntryStub(
                 sourceKey = ch.url,
                 title = ch.name,
                 number = ch.chapter_number.takeIf { it >= 0f },
                 type = EntryType.CHAPTER,
-                scanlatorOrImprint = ch.scanlator?.takeIf { it.isNotBlank() },
+                scanlatorOrImprint = ch.getScanlators().joinToString(", ").takeIf { it.isNotBlank() }
+                    ?: ch.scanlator?.takeIf { it.isNotBlank() },
                 publishedAtEpochMs = ch.date_upload.takeIf { it > 0L },
             )
         }
     }
 
     override suspend fun getPageList(entryKey: String): List<PageSource> = withContext(Dispatchers.IO) {
-        val chapter = SChapter.create().apply { url = entryKey }
+        val chapter = chapterByUrl[entryKey] ?: SChapter.create().apply { url = entryKey }
         val pages = delegate.getPageList(chapter)
         val httpSource = delegate as? HttpSource
         val defaultHeaders = httpSource?.headers?.toMultimap()?.mapValues { it.value.joinToString(", ") }.orEmpty()
 
         // Store page.url lazily in archiveEntryPath when imageUrl is not yet populated (avoids upfront HTTP flood)
         pages.map { page ->
+            val cacheKey = "$entryKey#${page.index}"
+            pageByKey[cacheKey] = page
             PageSource(
                 index = page.index,
                 imageUrl = page.imageUrl,
-                archiveEntryPath = if (page.imageUrl.isNullOrBlank()) page.url else null,
+                archiveEntryPath = if (page.imageUrl.isNullOrBlank()) page.url else cacheKey,
                 headers = defaultHeaders,
             )
         }
@@ -134,16 +200,20 @@ class MihonComicSourceAdapter(
 
     override suspend fun fetchPageStream(page: PageSource): ImageStream = withContext(Dispatchers.IO) {
         val httpSource = delegate as? HttpSource
+        val cachedPage = page.archiveEntryPath?.let { pageByKey[it] }
         val resolvedImageUrl = page.imageUrl?.takeIf { it.isNotBlank() }
+            ?: cachedPage?.imageUrl?.takeIf { it.isNotBlank() }
             ?: httpSource?.let { src ->
-                val lazyPageUrl = page.archiveEntryPath.orEmpty()
-                if (lazyPageUrl.isNotBlank()) src.getImageUrl(Page(page.index, url = lazyPageUrl)) else null
+                val targetPage = cachedPage ?: Page(page.index, url = page.archiveEntryPath.orEmpty())
+                if (targetPage.url.isNotBlank()) src.getImageUrl(targetPage) else null
             }
-            ?: page.archiveEntryPath
+            ?: page.archiveEntryPath?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: throw IllegalArgumentException("Mihon page missing imageUrl")
 
         val request = if (httpSource != null) {
-            httpSource.imageRequest(Page(page.index, url = page.archiveEntryPath.orEmpty(), imageUrl = resolvedImageUrl))
+            val reqPage = cachedPage?.also { if (it.imageUrl.isNullOrBlank()) it.imageUrl = resolvedImageUrl }
+                ?: Page(page.index, url = page.archiveEntryPath.orEmpty(), imageUrl = resolvedImageUrl)
+            httpSource.imageRequest(reqPage)
         } else {
             Request.Builder().url(resolvedImageUrl).apply {
                 page.headers.forEach { (k, v) -> header(k, v) }
@@ -166,7 +236,12 @@ class MihonComicSourceAdapter(
         sourceKey = url,
         title = title,
         coverUrl = thumbnail_url,
-        formatHint = inferFormat(genre.splitCsv()),
+        formatHint = when (readingMode) {
+            SManga.ReadingMode.LongStrip -> ComicFormat.WEBTOON
+            SManga.ReadingMode.LeftToRight -> ComicFormat.WESTERN_COMIC
+            SManga.ReadingMode.RightToLeft -> ComicFormat.MANGA
+            null -> inferFormat(getGenres().ifEmpty { genre.splitCsv() })
+        },
     )
 
     private fun String?.splitCsv(): List<String> =

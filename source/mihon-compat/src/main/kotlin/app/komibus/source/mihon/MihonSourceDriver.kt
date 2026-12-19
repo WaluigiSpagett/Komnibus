@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.util.Log
 import androidx.core.content.FileProvider
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -29,7 +30,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.protobuf.ProtoBuf
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import uy.kohesive.injekt.Injekt
@@ -87,9 +90,12 @@ class MihonSourceDriver @Inject constructor(
                 isLenient = true
             },
         )
+        @OptIn(ExperimentalSerializationApi::class)
+        Injekt.register(ProtoBuf::class.java, ProtoBuf { })
         (context.applicationContext as? Application)?.let {
             Injekt.register(Application::class.java, it)
         }
+        Injekt.register(Context::class.java, context.applicationContext)
         appScope.launch {
             scanInstalledApks()
             refreshRepos()
@@ -126,8 +132,21 @@ class MihonSourceDriver @Inject constructor(
             loadedSources += loadTrustedApkSources(pkgInfo, extClasses)
         }
 
-        _untrustedApks.value = untrusted
+        _untrustedApks.value = untrusted.sortedBy { it.label.lowercase() }
         _installedSources.value = loadedSources
+            .distinctBy { it.id }
+            .sortedWith(
+                compareBy<ComicSource>(
+                    {
+                        when {
+                            it.language.equals("en", ignoreCase = true) -> 0
+                            it.language.equals("all", ignoreCase = true) -> 1
+                            else -> 2
+                        }
+                    },
+                    { it.name.lowercase() },
+                ),
+            )
     }
 
     suspend fun trustApk(packageName: String, signatureSha256: String) {
@@ -228,6 +247,7 @@ class MihonSourceDriver @Inject constructor(
                     else -> emptyList()
                 }
             }.onFailure { err ->
+                Log.e("MihonSourceDriver", "Failed to load extension ${pkgInfo.packageName} ($fullClassName)", err)
                 _lastRepoError.value = "Extension ${pkgInfo.packageName} failed to load: ${err.javaClass.simpleName}: ${err.message}"
             }.getOrDefault(emptyList())
         }
