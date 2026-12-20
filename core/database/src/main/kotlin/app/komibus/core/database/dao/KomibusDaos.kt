@@ -51,6 +51,9 @@ interface WorkDao {
     @Query("UPDATE works SET format = :format WHERE id = :workId")
     suspend fun updateFormat(workId: String, format: ComicFormat)
 
+    @Query("UPDATE works SET coverUrl = :coverUrl WHERE id = :workId")
+    suspend fun updateCoverUrl(workId: String, coverUrl: String?)
+
     @Query("DELETE FROM works WHERE id = :workId")
     suspend fun deleteById(workId: String)
 }
@@ -122,6 +125,9 @@ interface ReadingGuideDao {
 
     @Query("SELECT * FROM reading_guide_items WHERE guideId = :guideId ORDER BY orderIndex ASC")
     fun observeGuideItems(guideId: String): Flow<List<ReadingGuideItemEntity>>
+
+    @Query("SELECT * FROM reading_guide_items WHERE boundEntryId IS NOT NULL")
+    fun observeBoundGuideItems(): Flow<List<ReadingGuideItemEntity>>
 
     @Query("SELECT * FROM reading_guides")
     suspend fun getAllGuides(): List<ReadingGuideEntity>

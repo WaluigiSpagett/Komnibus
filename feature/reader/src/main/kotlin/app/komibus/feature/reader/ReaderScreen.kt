@@ -113,6 +113,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -144,6 +145,7 @@ import app.komibus.engine.reader.PageDimensions
 import app.komibus.engine.reader.PageSpreadPlanner
 import app.komibus.engine.reader.ReaderSpread
 import app.komibus.engine.reader.pageCurlEffect
+import app.komibus.engine.resolver.GuideCoverResolver
 import app.komibus.engine.resolver.ResolvedIssueCandidate
 import app.komibus.engine.resolver.SmartSourceResolver
 import app.komibus.engine.smartpanel.HybridSmartPanelEngine
@@ -236,6 +238,7 @@ class ReaderViewModel @Inject constructor(
     private val entryDao: EntryDao,
     private val readingGuideDao: ReadingGuideDao,
     private val smartSourceResolver: SmartSourceResolver,
+    private val guideCoverResolver: GuideCoverResolver,
     private val preferencesRepository: UserPreferencesRepository,
     private val downloadManager: KomibusDownloadManager,
     private val smartPanelEngine: HybridSmartPanelEngine,
@@ -261,6 +264,9 @@ class ReaderViewModel @Inject constructor(
         title: String,
         guideId: String? = null,
         guideItemId: String? = null,
+        workKey: String? = null,
+        workTitle: String? = null,
+        coverUrl: String? = null,
     ) {
         if (activeEntryId == entryId && pipeline != null && _uiState.value.guideContext?.currentItem?.id == guideItemId) return
         openJob?.cancel()
@@ -298,38 +304,87 @@ class ReaderViewModel @Inject constructor(
 
             runCatching {
                 val prefs = preferencesRepository.preferences.first()
+                val guideCtx = if (guideId != null && guideItemId != null) {
+                    loadGuideEventContext(guideId, guideItemId, entryId)
+                } else {
+                    null
+                }
                 var work = workDao.observeWork(workId).firstOrNull()
+                val preferredWorkTitle = workTitle?.takeIf { it.isNotBlank() } ?: title.ifBlank { "Untitled Issue" }
+                val preferredWorkKey = workKey?.takeIf { it.isNotBlank() } ?: entryKey
+                val localDetails = if (work == null && SourceCapability.OFFLINE_LOCAL in source.capabilities) {
+                    runCatching { source.getWorkDetails(preferredWorkKey) }.getOrNull()
+                } else {
+                    null
+                }
+                val preferredCover = coverUrl?.takeIf { it.isNotBlank() }
+                    ?: localDetails?.coverUrl?.takeIf { it.isNotBlank() }
+                val inferredPublisher = localDetails?.publisher
+                    ?: guideCtx?.currentItem?.canonical?.publisher
                 if (work == null) {
                     val now = System.currentTimeMillis()
-                    val defaultFormat = ComicFormatClassifier.classify(
+                    val defaultFormat = localDetails?.formatHint ?: ComicFormatClassifier.classify(
                         sourceName = source.name,
-                        title = title,
+                        title = "$preferredWorkTitle $title",
+                        publisher = inferredPublisher,
+                        genres = localDetails?.genres.orEmpty(),
+                        summary = localDetails?.summary,
                     )
                     val stubWork = Work(
                         id = workId,
                         sourceId = sourceId,
-                        sourceKey = entryKey,
-                        title = title.ifBlank { "Untitled Issue" },
+                        sourceKey = preferredWorkKey,
+                        title = localDetails?.title?.takeIf { it.isNotBlank() } ?: preferredWorkTitle,
+                        coverUrl = preferredCover,
+                        publisher = inferredPublisher,
                         format = defaultFormat,
-                        status = PublicationStatus.UNKNOWN,
+                        status = localDetails?.status ?: PublicationStatus.UNKNOWN,
                         inLibrary = false,
                         addedAtEpochMs = now,
                         updatedAtEpochMs = now,
                     ).toEntity()
                     workDao.insertIfMissing(stubWork)
                     work = workDao.observeWork(workId).firstOrNull() ?: stubWork
-                } else if (work.format == ComicFormat.MANGA && work.readingModeOverride == null) {
-                    // Auto-correct legacy default-MANGA records so Western comics & Webtoons swipe the right way
-                    val reclassified = ComicFormatClassifier.classify(
-                        sourceName = source.name,
-                        title = work.title,
-                        publisher = work.publisher,
-                        genres = work.genres,
-                        summary = work.summary,
-                    )
-                    if (reclassified != ComicFormat.MANGA) {
-                        workDao.updateFormat(work.id, reclassified)
-                        work = work.copy(format = reclassified)
+                } else {
+                    if (work.coverUrl.isNullOrBlank() && preferredCover != null) {
+                        runCatching { workDao.updateCoverUrl(work.id, preferredCover) }
+                        work = work.copy(coverUrl = preferredCover)
+                    }
+                    if (work.format == ComicFormat.MANGA && work.readingModeOverride == null) {
+                        // Auto-correct legacy default-MANGA records so Western comics & Webtoons swipe the right way
+                        val reclassified = ComicFormatClassifier.classify(
+                            sourceName = source.name,
+                            title = "${work.title} $title",
+                            publisher = work.publisher ?: inferredPublisher,
+                            genres = work.genres,
+                            summary = work.summary,
+                        )
+                        if (reclassified != ComicFormat.MANGA) {
+                            workDao.updateFormat(work.id, reclassified)
+                            work = work.copy(format = reclassified)
+                        }
+                    }
+                }
+                if (work.coverUrl.isNullOrBlank()) {
+                    val targetWorkId = work.id
+                    val targetTitle = work.title
+                    viewModelScope.launch {
+                        val fallback = guideId?.let { runCatching { guideCoverResolver.ensureGuideCover(it) }.getOrNull() }
+                            ?.takeIf { it.isNotBlank() }
+                            ?: runCatching { guideCoverResolver.resolveCoverForSeries(targetTitle) }.getOrNull()
+                                ?.takeIf { it.isNotBlank() }
+                        if (!fallback.isNullOrBlank()) {
+                            runCatching { workDao.updateCoverUrl(targetWorkId, fallback) }
+                            if (guideId != null) {
+                                runCatching { guideCoverResolver.bindCoverFromWorkIfMissing(guideId, targetWorkId, fallback) }
+                            }
+                        }
+                    }
+                } else if (guideId != null) {
+                    val effectiveCover = work.coverUrl
+                    val targetWorkId = work.id
+                    viewModelScope.launch {
+                        runCatching { guideCoverResolver.bindCoverFromWorkIfMissing(guideId, targetWorkId, effectiveCover) }
                     }
                 }
                 if (entryDao.getById(entryId) == null) {
@@ -349,12 +404,6 @@ class ReaderViewModel @Inject constructor(
                 val siblingIdx = siblings.indexOfFirst { it.id == entryId }
                 val prevEntry = if (siblingIdx > 0) siblings[siblingIdx - 1] else null
                 val nextEntry = if (siblingIdx >= 0 && siblingIdx + 1 < siblings.size) siblings[siblingIdx + 1] else null
-
-                val guideCtx = if (guideId != null && guideItemId != null) {
-                    loadGuideEventContext(guideId, guideItemId, entryId)
-                } else {
-                    null
-                }
 
                 val savedEntry = entryDao.getById(entryId)
                 val mode = work.readingModeOverride ?: when (work.format) {
@@ -514,6 +563,9 @@ class ReaderViewModel @Inject constructor(
             title = candidate.entryTitle,
             guideId = ctx.guideId,
             guideItemId = nextItem.id,
+            workKey = candidate.workKey,
+            workTitle = candidate.workTitle,
+            coverUrl = candidate.coverUrl,
         )
     }
 
@@ -789,11 +841,25 @@ fun ReaderScreen(
     title: String,
     guideId: String? = null,
     guideItemId: String? = null,
+    workKey: String? = null,
+    workTitle: String? = null,
+    coverUrl: String? = null,
     onBack: () -> Unit,
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
-    LaunchedEffect(sourceId, workId, entryId, entryKey, guideId, guideItemId) {
-        viewModel.open(sourceId, workId, entryId, entryKey, title, guideId, guideItemId)
+    LaunchedEffect(sourceId, workId, entryId, entryKey, guideId, guideItemId, workKey, workTitle, coverUrl) {
+        viewModel.open(
+            sourceId = sourceId,
+            workId = workId,
+            entryId = entryId,
+            entryKey = entryKey,
+            title = title,
+            guideId = guideId,
+            guideItemId = guideItemId,
+            workKey = workKey,
+            workTitle = workTitle,
+            coverUrl = coverUrl,
+        )
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -885,6 +951,7 @@ fun ReaderScreen(
                     isRtl = state.readingMode.isRtl,
                     cropGeneration = state.cropGeneration,
                     colorFilter = state.colorFilter.toComposeColorFilter(),
+                    showFloatingPill = !showHud && !state.showEndOfIssueBanner,
                     loadPage = viewModel::loadDecodedPage,
                     loadPanels = viewModel::loadPanelsForPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
@@ -937,13 +1004,19 @@ fun ReaderScreen(
                     ),
                 title = {
                     Column {
-                        Text(state.title, maxLines = 1, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = state.title,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium,
+                        )
                         val subtitle = state.guideContext?.let { ctx ->
                             "EVENT ${ctx.currentStepNumber}/${ctx.totalSteps} • ${ctx.guideTitle}"
                         } ?: state.readingMode.displayLabel()
                         Text(
                             text = subtitle,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (state.guideContext != null) {
                                 ReaderHudAccent
@@ -1016,107 +1089,132 @@ fun ReaderScreen(
             }
         }
 
-        // "Next in Event" / End-of-Issue Cross-Series Transition Overlay
-        AnimatedVisibility(
-            visible = state.showEndOfIssueBanner && (state.guideContext != null || state.nextEntry != null),
-            enter = fadeIn(tween(130)),
-            exit = fadeOut(tween(90)),
+        // Stacked Bottom Controls: End-of-Issue Transition Card cleanly above Bottom Scrubber HUD
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(
-                    start = 16.dp,
-                    end = 16.dp,
-                    bottom = if (showHud) 224.dp else 32.dp,
-                )
-                .navigationBarsPadding(),
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            EndOfIssueTransitionCard(
-                guideContext = state.guideContext,
-                nextEntry = state.nextEntry,
-                onOpenNextInEvent = viewModel::openNextInEvent,
-                onRetryResolve = { viewModel.resolveNextGuideStep(force = true) },
-                onOpenNextSibling = { entry -> viewModel.openSibling(entry) },
-                onBackToGuide = onBack,
-                onDismiss = viewModel::dismissEndOfIssueBanner,
-            )
-        }
-
-        // Bottom Scrubber HUD
-        AnimatedVisibility(
-            visible = showHud && state.pages.isNotEmpty(),
-            enter = fadeIn(tween(110)),
-            exit = fadeOut(tween(90)),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            Surface(
-                color = Color.Black.copy(alpha = 0.82f),
-                contentColor = Color.White,
+            AnimatedVisibility(
+                visible = state.showEndOfIssueBanner && (state.guideContext != null || state.nextEntry != null),
+                enter = fadeIn(tween(130)),
+                exit = fadeOut(tween(90)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding(),
+                    .padding(horizontal = 16.dp)
+                    .then(
+                        if (showHud && state.pages.isNotEmpty()) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .navigationBarsPadding()
+                                .padding(bottom = 24.dp)
+                        },
+                    ),
             ) {
-                Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (state.readingMode.isSmartPanel && state.activePagePanelCount > 0) {
-                                "Page ${state.currentPageIndex + 1} / ${state.pages.size}  •  Panel ${state.currentPanelIndex + 1} / ${state.activePagePanelCount}"
-                            } else {
-                                "Page ${state.currentPageIndex + 1} / ${state.pages.size}"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        if (state.readingMode.isSmartPanel) {
-                            Text(
-                                text = "Smart Panel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ReaderHudAccent,
-                            )
-                        } else if (state.pageCurlEnabled && !state.readingMode.isVertical) {
-                            Text(
-                                text = "AGSL Curl Active",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ReaderHudAccent,
-                            )
-                        }
-                    }
-                    PageThumbnailScrubberStrip(
-                        entryId = state.activeEntryId,
-                        cropGeneration = state.cropGeneration,
-                        pageCount = state.pages.size,
-                        currentPageIndex = state.currentPageIndex,
-                        loadThumbnail = viewModel::loadThumbnail,
-                        onSelectPage = { page -> viewModel.onPageSelected(page, fromExternalControl = true) },
-                    )
-                    if (state.pages.size > 1) {
-                        Slider(
-                            value = state.currentPageIndex.toFloat(),
-                            onValueChange = { viewModel.onPageSelected(it.roundToInt(), fromExternalControl = true) },
-                            valueRange = 0f..state.pages.lastIndex.toFloat(),
-                        )
-                    }
-                    if (state.previousEntry != null || state.nextEntry != null) {
+                EndOfIssueTransitionCard(
+                    guideContext = state.guideContext,
+                    nextEntry = state.nextEntry,
+                    onOpenNextInEvent = viewModel::openNextInEvent,
+                    onRetryResolve = { viewModel.resolveNextGuideStep(force = true) },
+                    onOpenNextSibling = { entry -> viewModel.openSibling(entry) },
+                    onBackToGuide = onBack,
+                    onDismiss = viewModel::dismissEndOfIssueBanner,
+                )
+            }
+
+            AnimatedVisibility(
+                visible = showHud && state.pages.isNotEmpty(),
+                enter = fadeIn(tween(110)),
+                exit = fadeOut(tween(90)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.82f),
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding(),
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (state.previousEntry != null) {
-                                IconButton(onClick = { viewModel.openSibling(state.previousEntry!!) }) {
-                                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous Issue", tint = Color.White)
-                                }
-                            } else {
-                                Spacer(modifier = Modifier.height(1.dp))
+                            Text(
+                                text = if (state.readingMode.isSmartPanel && state.activePagePanelCount > 0) {
+                                    "Page ${state.currentPageIndex + 1} / ${state.pages.size}  •  Panel ${state.currentPanelIndex + 1} / ${state.activePagePanelCount}"
+                                } else {
+                                    "Page ${state.currentPageIndex + 1} / ${state.pages.size}"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (state.readingMode.isSmartPanel) {
+                                Text(
+                                    text = "Smart Panel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReaderHudAccent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            } else if (state.pageCurlEnabled && !state.readingMode.isVertical) {
+                                Text(
+                                    text = "AGSL Curl Active",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ReaderHudAccent,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
                             }
-                            if (state.nextEntry != null) {
-                                androidx.compose.material3.TextButton(
-                                    onClick = { viewModel.openSibling(state.nextEntry!!) },
-                                ) {
-                                    Text("Next: ${state.nextEntry!!.title}", maxLines = 1, color = Color.White)
-                                    Icon(Icons.Rounded.SkipNext, contentDescription = "Next Issue", tint = Color.White)
+                        }
+                        PageThumbnailScrubberStrip(
+                            entryId = state.activeEntryId,
+                            cropGeneration = state.cropGeneration,
+                            pageCount = state.pages.size,
+                            currentPageIndex = state.currentPageIndex,
+                            loadThumbnail = viewModel::loadThumbnail,
+                            onSelectPage = { page -> viewModel.onPageSelected(page, fromExternalControl = true) },
+                        )
+                        if (state.pages.size > 1) {
+                            Slider(
+                                value = state.currentPageIndex.toFloat(),
+                                onValueChange = { viewModel.onPageSelected(it.roundToInt(), fromExternalControl = true) },
+                                valueRange = 0f..state.pages.lastIndex.toFloat(),
+                            )
+                        }
+                        if (state.previousEntry != null || state.nextEntry != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (state.previousEntry != null) {
+                                    IconButton(onClick = { viewModel.openSibling(state.previousEntry!!) }) {
+                                        Icon(Icons.Rounded.SkipPrevious, contentDescription = "Previous Issue", tint = Color.White)
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.height(1.dp))
+                                }
+                                if (state.nextEntry != null) {
+                                    androidx.compose.material3.TextButton(
+                                        onClick = { viewModel.openSibling(state.nextEntry!!) },
+                                        modifier = Modifier.weight(1f, fill = false),
+                                    ) {
+                                        Text(
+                                            text = "Next: ${state.nextEntry!!.title}",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = Color.White,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Icon(Icons.Rounded.SkipNext, contentDescription = "Next Issue", tint = Color.White)
+                                    }
                                 }
                             }
                         }
@@ -1164,7 +1262,10 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("GPU Page-Curl Transition (AGSL)")
+                    Text(
+                        text = "GPU Page-Curl Transition (AGSL)",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = state.pageCurlEnabled,
                         onCheckedChange = viewModel::setPageCurlEnabled,
@@ -1176,7 +1277,10 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Auto-Detect Double-Page Splashes")
+                    Text(
+                        text = "Auto-Detect Double-Page Splashes",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = state.autoDetectSpreads,
                         onCheckedChange = viewModel::setAutoDetectSpreads,
@@ -1188,7 +1292,10 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Keep Screen Awake While Reading")
+                    Text(
+                        text = "Keep Screen Awake While Reading",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = state.keepScreenOn,
                         onCheckedChange = viewModel::setKeepScreenOn,
@@ -1200,7 +1307,10 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Volume Keys Turn Pages")
+                    Text(
+                        text = "Volume Keys Turn Pages",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = state.volumeKeyNavigation,
                         onCheckedChange = viewModel::setVolumeKeyNavigation,
@@ -1212,7 +1322,10 @@ fun ReaderScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Auto-Crop Uniform Page Margins")
+                    Text(
+                        text = "Auto-Crop Uniform Page Margins",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(
                         checked = state.cropBorders,
                         onCheckedChange = viewModel::setCropBorders,
@@ -1774,6 +1887,7 @@ private fun SmartPanelGuidedReader(
     isRtl: Boolean,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    showFloatingPill: Boolean,
     loadPage: suspend (Int) -> DecodedPage?,
     loadPanels: suspend (Int, DecodedPage, Boolean) -> List<PanelBox>,
     onPageSelected: (Int) -> Unit,
@@ -2045,8 +2159,8 @@ private fun SmartPanelGuidedReader(
                 }
             }
 
-            // Floating Smart Panel Prototype Control Pill (Overview / Panel Counter / Panel Map)
-            if (panels.isNotEmpty()) {
+            // Floating Smart Panel Control Pill (hidden when HUD or End-of-Issue card is visible)
+            if (panels.isNotEmpty() && showFloatingPill) {
                 Surface(
                     color = Color.Black.copy(alpha = 0.74f),
                     shape = RoundedCornerShape(20.dp),
@@ -2149,6 +2263,8 @@ private fun EndOfIssueTransitionCard(
                         fontWeight = FontWeight.Black,
                         color = ReaderHudAccent,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
                 }
 
@@ -2157,6 +2273,8 @@ private fun EndOfIssueTransitionCard(
                         text = "${nextItem.canonical.seriesTitle} #${nextItem.canonical.issueNumber}",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     nextItem.note?.let { note ->
                         Text(
@@ -2164,6 +2282,7 @@ private fun EndOfIssueTransitionCard(
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.78f),
                             maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     when {
@@ -2202,7 +2321,12 @@ private fun EndOfIssueTransitionCard(
                                     ),
                                     modifier = Modifier.weight(1f),
                                 ) {
-                                    Text("READ NEXT IN EVENT", fontWeight = FontWeight.Black)
+                                    Text(
+                                        text = "READ NEXT IN EVENT",
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Icon(Icons.Rounded.SkipNext, contentDescription = null)
                                 }
@@ -2260,6 +2384,7 @@ private fun EndOfIssueTransitionCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2269,7 +2394,12 @@ private fun EndOfIssueTransitionCard(
                         onClick = { onOpenNextSibling(nextEntry) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("READ NEXT ISSUE", fontWeight = FontWeight.Black)
+                        Text(
+                            text = "READ NEXT ISSUE",
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(Icons.Rounded.SkipNext, contentDescription = null)
                     }

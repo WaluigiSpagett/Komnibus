@@ -82,11 +82,17 @@ class HybridSmartPanelEngine @Inject constructor(
     ): List<PanelBox> = withContext(Dispatchers.Default) {
         val cacheKey = if (isRtl) "${entryId}:rtl" else "${entryId}:ltr"
 
-        // 1. SQLite cache hit (auto-upgrade pre-YOLO13n legacy cache entries)
+        val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
+        val mlActive = mlEnabled && mlDetector.isModelInstalled
+
+        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v2 neural cache entries)
         panelCacheDao.getPanels(cacheKey, pageIndex)
-            ?.takeIf {
-                it.panels.isNotEmpty() &&
-                    (it.detectorVersion.startsWith("onnx-yolo13n") || it.detectorVersion == "sidecar-v1")
+            ?.takeIf { cached ->
+                cached.panels.isNotEmpty() && when {
+                    cached.detectorVersion == "sidecar-v1" -> true
+                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v2")
+                    else -> cached.detectorVersion.startsWith("cv-v3") || cached.detectorVersion == "fallback-quadrant"
+                }
             }
             ?.let { return@withContext it.panels }
 
@@ -97,8 +103,7 @@ class HybridSmartPanelEngine @Inject constructor(
         }
 
         // 3. Primary Neural Comic Panel + Speech-Bubble Detector (bundled Apache-2.0 YOLO13n ONNX, ~45ms on CPU)
-        val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
-        if (mlEnabled && mlDetector.isModelInstalled) {
+        if (mlActive) {
             val mlResult = mlDetector.detect(bitmap, isRtl)
             if (mlResult != null && mlResult.panels.isNotEmpty()) {
                 val isSingleFullSplash = mlResult.panels.size == 1 &&
@@ -107,7 +112,7 @@ class HybridSmartPanelEngine @Inject constructor(
                     val resultToStore = if (pageIndex == 0 && mlResult.panels.size == 1) {
                         mlResult.copy(
                             panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = mlResult.confidence)),
-                            detectorId = "onnx-yolo13n-v1-cover",
+                            detectorId = "onnx-yolo13n-v2-cover",
                         )
                     } else {
                         mlResult
@@ -124,10 +129,9 @@ class HybridSmartPanelEngine @Inject constructor(
         } else {
             bitmap
         }
-        val scaled = try {
-            downscaleForAnalysis(softwareBmp, maxEdge = 720)
-        } finally {
-            if (softwareBmp !== bitmap) softwareBmp.recycle()
+        val scaled = downscaleForAnalysis(softwareBmp, maxEdge = 720)
+        if (softwareBmp !== bitmap && softwareBmp !== scaled) {
+            softwareBmp.recycle()
         }
         val cvResult = try {
             val pixels = IntArray(scaled.width * scaled.height)

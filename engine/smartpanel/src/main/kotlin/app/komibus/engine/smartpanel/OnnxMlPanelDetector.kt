@@ -60,18 +60,24 @@ class DefaultMlPanelDetector @Inject constructor(
     private var cachedInputName: String = "images"
     private var cachedInputSize: Int = 640
 
-    private val _status = MutableStateFlow<MlModelStatus>(computeInstalledStatus())
+    private val _status = MutableStateFlow<MlModelStatus>(computeInstalledStatusLightweight())
     val status: StateFlow<MlModelStatus> = _status.asStateFlow()
 
     override val isModelInstalled: Boolean
-        get() = resolveActiveModelFile() != null
+        get() = (modelFile.exists() && modelFile.length() > 1024L) ||
+            (bundledModelFile.exists() && bundledModelFile.length() > 1024L) ||
+            hasBundledAsset()
+
+    private fun hasBundledAsset(): Boolean = runCatching {
+        context.assets.list("models")?.contains("comic_panel_detector.onnx") == true
+    }.getOrDefault(false)
 
     private fun resolveActiveModelFile(): File? {
         if (modelFile.exists() && modelFile.length() > 1024L) return modelFile
         val bundled = bundledModelFile
         if (bundled.exists() && bundled.length() > 1024L) return bundled
         return runCatching {
-            val tmp = File(modelDir, "bundled_yolo13n_v1.onnx.tmp")
+            val tmp = File(modelDir, "bundled_yolo13n_v1.onnx.tmp.${System.nanoTime()}")
             context.assets.open(BUNDLED_ASSET_PATH).use { input ->
                 tmp.outputStream().use { out -> input.copyTo(out) }
             }
@@ -84,7 +90,7 @@ class DefaultMlPanelDetector @Inject constructor(
     }
 
     fun refreshStatus() {
-        _status.value = computeInstalledStatus()
+        _status.value = computeInstalledStatusLightweight()
     }
 
     suspend fun downloadModel(
@@ -142,7 +148,9 @@ class DefaultMlPanelDetector @Inject constructor(
 
                 // Validate that ONNX Runtime can load the downloaded file before committing it
                 val env = OrtEnvironment.getEnvironment()
-                env.createSession(tmpFile.absolutePath, OrtSession.SessionOptions()).use { /* valid */ }
+                OrtSession.SessionOptions().use { opts ->
+                    env.createSession(tmpFile.absolutePath, opts).use { /* valid */ }
+                }
 
                 sessionMutex.withLock {
                     closeSessionLocked()
@@ -168,7 +176,7 @@ class DefaultMlPanelDetector @Inject constructor(
             closeSessionLocked()
             if (modelFile.exists()) modelFile.delete()
         }
-        _status.value = MlModelStatus.NotInstalled
+        _status.value = computeInstalledStatusLightweight()
     }
 
     override suspend fun detect(bitmap: Bitmap, isRtl: Boolean): PanelDetectionResult? =
@@ -200,11 +208,11 @@ class DefaultMlPanelDetector @Inject constructor(
 
     private fun createSessionLocked(env: OrtEnvironment): OrtSession {
         val activeFile = resolveActiveModelFile() ?: error("No ONNX panel detector model available")
-        val opts = OrtSession.SessionOptions().apply {
-            setIntraOpNumThreads(2)
-            setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+        val session = OrtSession.SessionOptions().use { opts ->
+            opts.setIntraOpNumThreads(2)
+            opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
+            env.createSession(activeFile.absolutePath, opts)
         }
-        val session = env.createSession(activeFile.absolutePath, opts)
         ortSession = session
         session.inputInfo.entries.firstOrNull()?.let { (name, info) ->
             cachedInputName = name
@@ -222,10 +230,18 @@ class DefaultMlPanelDetector @Inject constructor(
         ortSession = null
     }
 
-    private fun computeInstalledStatus(): MlModelStatus {
-        val f = resolveActiveModelFile() ?: return MlModelStatus.NotInstalled
-        val label = if (f.name == bundledModelFile.name) "bundled-yolo13n" else "custom"
-        return MlModelStatus.Installed(fileSizeBytes = f.length(), sha256Prefix = label)
+    private fun computeInstalledStatusLightweight(): MlModelStatus {
+        if (modelFile.exists() && modelFile.length() > 1024L) {
+            return MlModelStatus.Installed(fileSizeBytes = modelFile.length(), sha256Prefix = "custom")
+        }
+        if (bundledModelFile.exists() && bundledModelFile.length() > 1024L) {
+            return MlModelStatus.Installed(fileSizeBytes = bundledModelFile.length(), sha256Prefix = "bundled-yolo13n")
+        }
+        if (hasBundledAsset()) {
+            val size = runCatching { context.assets.openFd(BUNDLED_ASSET_PATH).use { it.length } }.getOrDefault(9_800_000L)
+            return MlModelStatus.Installed(fileSizeBytes = size, sha256Prefix = "bundled-yolo13n")
+        }
+        return MlModelStatus.NotInstalled
     }
 
     private fun bitmapToLetterboxNchwFloatBuffer(

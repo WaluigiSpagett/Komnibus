@@ -57,6 +57,7 @@ class CommunityRepoSyncEngine @Inject constructor(
 
     suspend fun syncMetadataRepos(): Int = withContext(Dispatchers.IO) {
         val rules = pullListDao.observeRules().first().map { it.toDomain() }
+        val existingById = pullListDao.observeReleases().first().associateBy { it.id }
         var totalImported = 0
 
         // 1. Prune expired releases older than 30 days so the live calendar stays crisp
@@ -71,15 +72,16 @@ class CommunityRepoSyncEngine @Inject constructor(
             if (liveReleases.isNotEmpty()) {
                 val entities = liveReleases.map { dto ->
                     val item = PullRuleMatcher.toPullReleaseItem(dto, rules)
+                    val prev = existingById[item.id]
                     PullReleaseItemEntity(
                         id = item.id,
                         canonical = item.canonical,
                         title = item.title,
-                        coverUrl = item.coverUrl,
+                        coverUrl = item.coverUrl ?: prev?.coverUrl,
                         releaseDateIso = item.releaseDateIso,
                         matchedRuleId = item.matchedRuleId,
-                        resolvedEntryId = item.resolvedEntryId,
-                        isRead = item.isRead,
+                        resolvedEntryId = prev?.resolvedEntryId ?: item.resolvedEntryId,
+                        isRead = prev?.isRead ?: item.isRead,
                     )
                 }
                 pullListDao.upsertReleases(entities)
@@ -95,15 +97,16 @@ class CommunityRepoSyncEngine @Inject constructor(
                 val releases = parseReleasesOrIndex(raw, repo.indexUrl)
                 val entities = releases.map { dto ->
                     val item = PullRuleMatcher.toPullReleaseItem(dto, rules)
+                    val prev = existingById[item.id]
                     PullReleaseItemEntity(
                         id = item.id,
                         canonical = item.canonical,
                         title = item.title,
-                        coverUrl = item.coverUrl,
+                        coverUrl = item.coverUrl ?: prev?.coverUrl,
                         releaseDateIso = item.releaseDateIso,
                         matchedRuleId = item.matchedRuleId,
-                        resolvedEntryId = item.resolvedEntryId,
-                        isRead = item.isRead,
+                        resolvedEntryId = prev?.resolvedEntryId ?: item.resolvedEntryId,
+                        isRead = prev?.isRead ?: item.isRead,
                     )
                 }
                 pullListDao.upsertReleases(entities)

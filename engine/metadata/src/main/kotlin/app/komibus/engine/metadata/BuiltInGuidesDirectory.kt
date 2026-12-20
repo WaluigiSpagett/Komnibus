@@ -221,15 +221,15 @@ class BuiltInGuidesDirectory @Inject constructor(
         )
 
         fun publisherEditorialPitch(publisher: String): String = when (publisher) {
-            "Marvel" -> "Interconnected sagas, mutant epics & street-level masterpieces"
-            "DC" -> "Mythic heroes, Gotham noir mysteries & multiverse crises"
-            "Image" -> "Creator-owned blockbusters, sci-fi operas & indie icons"
-            "Star Wars" -> "Canon & Legends galactic chronicles across every era"
-            "Dark Horse" -> "Hellboy, Sin City, noir thrillers & cult classics"
-            "IDW" -> "TMNT, Transformers & bold licensed comic reimaginings"
-            "Boom! Studios" -> "Power Rangers, horror hits & modern creator-driven runs"
-            "Valiant" -> "Tight, high-stakes shared superhero continuity"
-            else -> "Crossovers, hidden gems & standalone reading orders"
+            "Marvel" -> "Mutant epics & street-level icons"
+            "DC" -> "Gotham noir & mythic multiverses"
+            "Image" -> "Creator-owned sci-fi & indie hits"
+            "Star Wars" -> "Canon & Legends galactic sagas"
+            "Dark Horse" -> "Hellboy, noir & cult classics"
+            "IDW" -> "TMNT, Transformers & bold runs"
+            "Boom! Studios" -> "Horror hits & modern indies"
+            "Valiant" -> "Tight, high-stakes shared lore"
+            else -> "Crossovers & standalone gems"
         }
 
         fun publisherAccentColor(publisher: String): Long = when (publisher) {

@@ -39,5 +39,11 @@ class TitleAndIssueMatcherTest {
         assertTrue(TitleAndIssueMatcher.issueMatches("Komibus_Chronicles_01", 1f, "1"))
         assertTrue(TitleAndIssueMatcher.issueMatches("Issue 12.5 Special", 12.5f, "12.5"))
         assertFalse(TitleAndIssueMatcher.issueMatches("House of X #002", 2f, "1"))
+        // Regression: issue #1 must NEVER falsely match #10, #11, or #100
+        assertFalse(TitleAndIssueMatcher.issueMatches("Civil War #10", 10f, "1"))
+        assertFalse(TitleAndIssueMatcher.issueMatches("Civil War #11", null, "1"))
+        assertFalse(TitleAndIssueMatcher.issueMatches("Amazing Spider-Man #100", 100f, "1"))
+        assertTrue(TitleAndIssueMatcher.issueMatches("Batman Annual", null, "Annual"))
+        assertFalse(TitleAndIssueMatcher.issueMatches("Batman Annually", null, "Annual"))
     }
 }

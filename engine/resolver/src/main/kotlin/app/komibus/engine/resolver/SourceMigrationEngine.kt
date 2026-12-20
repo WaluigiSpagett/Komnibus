@@ -240,7 +240,10 @@ class SourceMigrationEngine @Inject constructor(
             ?: error("Target source '${target.sourceName}' is not installed or enabled.")
 
         val details = runCatching { targetSource.getWorkDetails(target.workKey) }.getOrNull()
-        val remoteEntries = runCatching { targetSource.getEntries(target.workKey) }.getOrDefault(emptyList())
+        val remoteEntries = targetSource.getEntries(target.workKey)
+        if (remoteEntries.isEmpty() && oldEntries.isNotEmpty()) {
+            error("Target source '${target.sourceName}' returned no issues/chapters for '${target.title}'. Migration aborted to protect your progress.")
+        }
 
         val newWorkId = stableWorkId(target.sourceId, target.workKey)
         val existingTargetWork = workDao.observeWork(newWorkId).firstOrNull()?.toDomain()

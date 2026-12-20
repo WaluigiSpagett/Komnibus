@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 
@@ -84,7 +85,14 @@ fun WebViewSessionScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(title.ifBlank { "WebView Session" }, fontWeight = FontWeight.Bold, maxLines = 1) },
+                title = {
+                    Text(
+                        text = title.ifBlank { "WebView Session" },
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = ::finishAndSyncCookies) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")

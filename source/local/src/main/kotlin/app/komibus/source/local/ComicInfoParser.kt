@@ -2,6 +2,7 @@ package app.komibus.source.local
 
 import app.komibus.core.model.ComicFormat
 import org.w3c.dom.Element
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -25,6 +26,11 @@ data class ComicInfoMetadata(
  */
 object ComicInfoParser {
     fun parse(inputStream: InputStream): ComicInfoMetadata? = runCatching {
+        val rawBytes = inputStream.readBytes()
+        val header = rawBytes.toString(Charsets.UTF_8)
+        if (header.contains("<!DOCTYPE", ignoreCase = true) || header.contains("<!ENTITY", ignoreCase = true)) {
+            return null
+        }
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
@@ -36,7 +42,7 @@ object ComicInfoParser {
             runCatching { isXIncludeAware = false }
             runCatching { isExpandEntityReferences = false }
         }
-        val doc = factory.newDocumentBuilder().parse(inputStream)
+        val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(rawBytes))
         val root = doc.documentElement ?: return null
 
         fun text(tag: String): String? =

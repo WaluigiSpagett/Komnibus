@@ -342,51 +342,58 @@ class KomibusSyncManager @Inject constructor(
 
             val uploadedDrive = mutableListOf<String>()
             val savedLocal = mutableListOf<String>()
+            val destinationErrors = mutableListOf<String>()
             var pruned = 0
 
-            // 1. Google Drive REST API v3 upload + retention pruning
+            // 1. Google Drive REST API v3 upload + retention pruning (isolated so offline state never blocks local SAF)
             if (cfg.isConnected) {
-                cfg = googleDriveClient.ensureFreshToken(cfg).getOrThrow()
-                val folderId = cfg.folderId.ifBlank {
-                    googleDriveClient.ensureBackupFolder(cfg.accessToken, cfg.folderName)
-                }
-                cfg = cfg.copy(folderId = folderId)
-
-                if (tachibkBytes != null) {
-                    googleDriveClient.uploadBackupFile(
-                        accessToken = cfg.accessToken,
-                        folderId = folderId,
-                        fileName = tachibkName,
-                        mimeType = "application/octet-stream",
-                        bytes = tachibkBytes,
-                    )
-                    uploadedDrive += tachibkName
-                }
-                if (jsonBytes != null) {
-                    googleDriveClient.uploadBackupFile(
-                        accessToken = cfg.accessToken,
-                        folderId = folderId,
-                        fileName = jsonName,
-                        mimeType = "application/json",
-                        bytes = jsonBytes,
-                    )
-                    uploadedDrive += jsonName
-                }
-
-                val allDriveFiles = googleDriveClient.listBackups(cfg.accessToken, folderId)
-                val toDelete = GoogleDriveOAuth.selectFilesToPrune(allDriveFiles, cfg.retentionCount)
-                for (oldFile in toDelete) {
-                    if (googleDriveClient.deleteFile(cfg.accessToken, oldFile.id)) {
-                        pruned += 1
+                runCatching {
+                    cfg = googleDriveClient.ensureFreshToken(cfg).getOrThrow()
+                    val folderId = cfg.folderId.ifBlank {
+                        googleDriveClient.ensureBackupFolder(cfg.accessToken, cfg.folderName)
                     }
+                    cfg = cfg.copy(folderId = folderId)
+
+                    if (tachibkBytes != null) {
+                        googleDriveClient.uploadBackupFile(
+                            accessToken = cfg.accessToken,
+                            folderId = folderId,
+                            fileName = tachibkName,
+                            mimeType = "application/octet-stream",
+                            bytes = tachibkBytes,
+                        )
+                        uploadedDrive += tachibkName
+                    }
+                    if (jsonBytes != null) {
+                        googleDriveClient.uploadBackupFile(
+                            accessToken = cfg.accessToken,
+                            folderId = folderId,
+                            fileName = jsonName,
+                            mimeType = "application/json",
+                            bytes = jsonBytes,
+                        )
+                        uploadedDrive += jsonName
+                    }
+
+                    val allDriveFiles = googleDriveClient.listBackups(cfg.accessToken, folderId)
+                    val toDelete = GoogleDriveOAuth.selectFilesToPrune(allDriveFiles, cfg.retentionCount)
+                    for (oldFile in toDelete) {
+                        if (googleDriveClient.deleteFile(cfg.accessToken, oldFile.id)) {
+                            pruned += 1
+                        }
+                    }
+                }.onFailure { err ->
+                    destinationErrors += "Google Drive: ${err.message ?: "upload failed"}"
                 }
             }
 
             // 2. Optional SAF folder daily backup (works with local folders or Google Drive sync apps)
             if (cfg.localSafFolderUri.isNotBlank()) {
-                val treeUri = Uri.parse(cfg.localSafFolderUri)
-                val folder = DocumentFile.fromTreeUri(context, treeUri)
-                if (folder != null && folder.canWrite()) {
+                runCatching {
+                    val treeUri = Uri.parse(cfg.localSafFolderUri)
+                    val folder = DocumentFile.fromTreeUri(context, treeUri)
+                        ?: error("Backup folder is unavailable — please pick the folder again.")
+                    check(folder.canWrite()) { "Write permission to backup folder was revoked — please re-select it." }
                     if (tachibkBytes != null) {
                         writeDocumentFile(folder, tachibkName, "application/octet-stream", tachibkBytes)
                         savedLocal += tachibkName
@@ -396,7 +403,13 @@ class KomibusSyncManager @Inject constructor(
                         savedLocal += jsonName
                     }
                     pruned += pruneSafFolder(folder, cfg.retentionCount)
+                }.onFailure { err ->
+                    destinationErrors += "Local Folder: ${err.message ?: "write failed"}"
                 }
+            }
+
+            if (uploadedDrive.isEmpty() && savedLocal.isEmpty()) {
+                error(destinationErrors.joinToString("; ").ifBlank { "No backup files could be written." })
             }
 
             val result = DailyBackupResult(

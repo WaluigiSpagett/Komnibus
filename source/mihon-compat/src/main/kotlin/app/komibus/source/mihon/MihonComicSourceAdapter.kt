@@ -186,14 +186,17 @@ class MihonComicSourceAdapter(
         val httpSource = delegate as? HttpSource
         val defaultHeaders = httpSource?.headers?.toMultimap()?.mapValues { it.value.joinToString(", ") }.orEmpty()
 
-        // Store page.url lazily in archiveEntryPath when imageUrl is not yet populated (avoids upfront HTTP flood)
+        // Bound page cache so long reading sessions never accumulate unbounded Page instances
+        if (pageByKey.size > 1_500) pageByKey.clear()
+
+        // Always key archiveEntryPath by cacheKey so lazy imageUrl resolutions stay cached in pageByKey
         pages.map { page ->
             val cacheKey = "$entryKey#${page.index}"
             pageByKey[cacheKey] = page
             PageSource(
                 index = page.index,
                 imageUrl = page.imageUrl,
-                archiveEntryPath = if (page.imageUrl.isNullOrBlank()) page.url else cacheKey,
+                archiveEntryPath = cacheKey,
                 headers = defaultHeaders,
             )
         }

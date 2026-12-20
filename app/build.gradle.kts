@@ -15,8 +15,8 @@ android {
         applicationId = "app.komibus"
         minSdk = 33
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.1.0-alpha12"
+        versionCode = 13
+        versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

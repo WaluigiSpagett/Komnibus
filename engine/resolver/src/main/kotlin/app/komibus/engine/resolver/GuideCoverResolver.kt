@@ -18,7 +18,7 @@ import javax.inject.Singleton
  * 1. First checks any comic the user already chose/bound in the guide.
  * 2. Next checks the user's Library/cached works in Room (instant).
  * 3. Next checks cached live Pull List releases (instant, 600+ covers).
- * 4. Finally queries enabled sources (e.g. BatCave / Komga / Mihon extensions) for the first issue's series.
+ * 4. Finally queries user-installed sources (local folders, Komga/OPDS, or extensions) for the first issue's series.
  */
 @Singleton
 class GuideCoverResolver @Inject constructor(
@@ -121,14 +121,13 @@ class GuideCoverResolver @Inject constructor(
             return@withContext releaseCover
         }
 
-        // Tier 3: Installed remote/local sources (prioritize English comic sources)
+        // Tier 3: Installed remote/local sources (prioritize English-language catalog sources)
         val sources = sourceRegistry.sources.value
             .sortedByDescending { src ->
-                val n = src.name.lowercase()
                 when {
-                    n.contains("batcave") || n.contains("readcomics") || n.contains("getcomics") -> 3
                     src.language.equals("en", ignoreCase = true) -> 2
-                    else -> 1
+                    src.language.equals("all", ignoreCase = true) -> 1
+                    else -> 0
                 }
             }
             .take(2)

@@ -26,13 +26,16 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Decode optional release keystore
+      - name: Decode release keystore
         env:
           KEYSTORE_B64: ${{ secrets.KOMIBUS_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/komibus-release.jks"
             echo "KOMIBUS_KEYSTORE_PATH=$RUNNER_TEMP/komibus-release.jks" >> "$GITHUB_ENV"
+          elif [[ "${GITHUB_REF_NAME}" != *-* ]]; then
+            echo "::error::KOMIBUS_KEYSTORE_BASE64 secret is required for stable (non-prerelease) releases."
+            exit 1
           fi
 
       - name: Run full unit test suite
@@ -75,11 +78,12 @@ jobs:
             > - Unsure: **`komibus-${{ github.ref_name }}-universal.apk`**
 
             ### Highlights
-            - **Comic Hero & Clean Material 3 Styles**: Silver Age Print Light Mode + Midnight Variant Cover Dark Mode (switchable live)
-            - **Flagship Reader**: Single/Spread/Webtoon/Smart Panel modes, Android 13+ AGSL GPU Page Curl, visual page-thumbnail scrubber, auto-crop margins, color filters, night dimmer, and optional ONNX ML Smart Panel detector
-            - **Cross-Series Reading Guides & Pull List**: Portable JSON event guides with automatic "Next in Event" cross-series transitions
-            - **Multi-Source Engine**: Local CBZ/CBR/CB7/PDF + ComicInfo.xml, Komga & OPDS-PSE, clean-room Mihon/Tachiyomi APK compat, sandboxed QuickJS plugins
-            - **Tachiyomi Carry-Over & Daily Google Drive Backups**: Full `.tachibk` import/export (including categories, history & extension repos) + automated 24h Google Drive backups & one-tap cloud restore
+            - **13 Comic Hero Palettes + Clean Material 3**: 6 Light & 7 Dark distinct pulp colorways (including *Blind Justice Alley*, *Four-Color Classic*, and *Brooding on Gargoyles*) with Ben-Day halftone paper backdrops — or switch instantly to minimalist Material 3.
+            - **Neural Smart Panel Guided Reader (`onnx-yolo13n-v2`)**: Bundled Apache-2.0 YOLO13n comic-panel & speech-bubble ONNX detector benchmarked across 129 real modern & classic pages, with Recursive X-Y Layout Tree reading order, interactive Panel Map overlay, and pure-Kotlin CV fallback.
+            - **Flagship Reader**: Single, 2-Page Spread, Webtoon Vertical, and Smart Panel modes; Android 13+ AGSL GPU Page Curl; visual thumbnail scrubber; auto-crop margins; color filters; night dimmer; and volume-key navigation.
+            - **Editorial Reading Guides Magazine**: 1,700+ searchable community `.cbl` guides, 13 Staff-Pick runs with "Why You Should Read It", Browse by Vibe, automatic cover art across Active Guides & Continue Reading, and seamless cross-series "Next in Event" transitions.
+            - **Full-Year Pull List Calendar & Alerts**: Live NCBD + AniList release calendar across the year with month jump pills and opt-in release-day notifications.
+            - **Multi-Source Engine & Batch Library Migration**: Local CBZ/CBR/CB7/PDF + `ComicInfo.xml`, Komga & OPDS-PSE, clean-room Mihon/Tachiyomi APK compat, sandboxed QuickJS plugins, one-tap batch source migration, and `.tachibk` / Google Drive / daily SAF backups.
           files: |
             release_out/*.apk
             release_out/SHA256SUMS.txt

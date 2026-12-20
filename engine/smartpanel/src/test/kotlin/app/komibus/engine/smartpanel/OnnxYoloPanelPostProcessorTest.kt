@@ -85,4 +85,24 @@ class OnnxYoloPanelPostProcessorTest {
         assertTrue("Panel 2 must be bottom-mid", res.panels[2].centerY > 0.50f && res.panels[2].centerX < res.panels[3].centerX)
         assertTrue("Panel 3 must be bottom-right", res.panels[3].centerY > 0.50f)
     }
+
+    @Test
+    fun `suppresses giant page-wrapper boxes and containment duplicates while preserving genuine corner insets`() {
+        val giantWrapper = ScoredBox(0.02f, 0.02f, 0.98f, 0.98f, 0.72f)
+        val p1 = ScoredBox(0.04f, 0.04f, 0.96f, 0.48f, 0.94f)
+        val p2 = ScoredBox(0.04f, 0.52f, 0.96f, 0.96f, 0.92f)
+        val dupOfP2 = ScoredBox(0.06f, 0.56f, 0.94f, 0.94f, 0.65f) // ~80% size, 100% contained -> drop!
+        val cornerInset = ScoredBox(0.06f, 0.06f, 0.28f, 0.28f, 0.88f) // ~11% of p1 -> genuine inset, keep!
+
+        val nms = OnnxYoloPanelPostProcessor.nonMaxSuppression(
+            listOf(giantWrapper, p1, p2, dupOfP2, cornerInset),
+            iouThreshold = 0.45f,
+        )
+        assertTrue("Duplicate contained box should be suppressed", dupOfP2 !in nms)
+        assertTrue("Genuine corner inset should be preserved", cornerInset in nms)
+
+        val unwrapped = OnnxYoloPanelPostProcessor.suppressGiantWrappers(nms)
+        assertTrue("Giant wrapper swallowing p1 & p2 must be dropped", giantWrapper !in unwrapped)
+        assertEquals(3, unwrapped.size)
+    }
 }

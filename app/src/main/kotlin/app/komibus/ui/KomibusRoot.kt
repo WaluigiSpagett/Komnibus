@@ -16,6 +16,8 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteDefaults
 import androidx.compose.material3.adaptive.navigationsuite.NavigationSuiteScaffold
@@ -93,6 +95,9 @@ data class ReaderRoute(
     val title: String = "",
     val guideId: String? = null,
     val guideItemId: String? = null,
+    val workKey: String? = null,
+    val workTitle: String? = null,
+    val coverUrl: String? = null,
 )
 
 private enum class TopLevelDestination(
@@ -153,8 +158,19 @@ fun KomibusRoot() {
                     onOpenWorkDetail = { sourceId, workKey ->
                         navController.navigate(WorkDetailRoute(sourceId, workKey))
                     },
-                    onResumeEntry = { sourceId, workId, entryId, entryKey, title ->
-                        navController.navigate(ReaderRoute(sourceId, workId, entryId, entryKey, title))
+                    onResumeEntry = { sourceId, workId, entryId, entryKey, title, guideId, guideItemId, coverUrl ->
+                        navController.navigate(
+                            ReaderRoute(
+                                sourceId = sourceId,
+                                workId = workId,
+                                entryId = entryId,
+                                entryKey = entryKey,
+                                title = title,
+                                guideId = guideId,
+                                guideItemId = guideItemId,
+                                coverUrl = coverUrl,
+                            ),
+                        )
                     },
                 )
             }
@@ -226,7 +242,7 @@ fun KomibusRoot() {
                     onOpenWorkDetail = { sourceId, workKey ->
                         navController.navigate(WorkDetailRoute(sourceId, workKey))
                     },
-                    onOpenReader = { sourceId, workId, entryId, entryKey, title, guideId, guideItemId ->
+                    onOpenReader = { sourceId, workId, entryId, entryKey, title, guideId, guideItemId, workKey, workTitle, coverUrl ->
                         navController.navigate(
                             ReaderRoute(
                                 sourceId = sourceId,
@@ -236,6 +252,9 @@ fun KomibusRoot() {
                                 title = title,
                                 guideId = guideId,
                                 guideItemId = guideItemId,
+                                workKey = workKey,
+                                workTitle = workTitle,
+                                coverUrl = coverUrl,
                             ),
                         )
                     },
@@ -304,6 +323,9 @@ fun KomibusRoot() {
                     title = args.title,
                     guideId = args.guideId,
                     guideItemId = args.guideItemId,
+                    workKey = args.workKey,
+                    workTitle = args.workTitle,
+                    coverUrl = args.coverUrl,
                     onBack = { navController.popBackStack() },
                 )
             }
@@ -360,7 +382,10 @@ fun KomibusRoot() {
                         Text(
                             text = if (isHero) dest.label.uppercase() else dest.label,
                             fontWeight = if (selected || isHero) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = if (isHero) 11.sp else 12.sp,
                             maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                 )

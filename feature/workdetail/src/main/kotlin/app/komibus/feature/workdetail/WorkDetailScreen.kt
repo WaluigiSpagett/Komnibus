@@ -51,6 +51,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -293,7 +294,13 @@ fun WorkDetailScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(state.work?.title ?: "Series Details", maxLines = 1) },
+                title = {
+                    Text(
+                        text = state.work?.title ?: "Series Details",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -357,30 +364,41 @@ fun WorkDetailScreen(
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.ErrorOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    )
-                                    Text(
-                                        text = state.error.orEmpty(),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    val activeWork = state.work
-                                    if (activeWork != null) {
-                                        TextButton(onClick = { onMigrateWork(activeWork.id) }) {
-                                            Text("Migrate")
-                                        }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        )
+                                        Text(
+                                            text = state.error.orEmpty(),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            modifier = Modifier.weight(1f),
+                                        )
                                     }
-                                    TextButton(onClick = { viewModel.retry(sourceId, workKey) }) {
-                                        Text("Retry")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        val activeWork = state.work
+                                        if (activeWork != null) {
+                                            TextButton(onClick = { onMigrateWork(activeWork.id) }) {
+                                                Text("Migrate", maxLines = 1, softWrap = false)
+                                            }
+                                        }
+                                        TextButton(onClick = { viewModel.retry(sourceId, workKey) }) {
+                                            Text("Retry", maxLines = 1, softWrap = false)
+                                        }
                                     }
                                 }
                             }
@@ -420,71 +438,92 @@ fun WorkDetailScreen(
                                         spacingDp = 11f,
                                     )
                                 }
-                                Row(
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
                                 ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 112.dp, height = 168.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (work.coverUrl != null) {
-                                        AsyncImage(
-                                            model = work.coverUrl,
-                                            contentDescription = work.title,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                    } else {
-                                        Icon(
-                                            Icons.Rounded.AutoStories,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(36.dp),
-                                        )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(width = 112.dp, height = 168.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (work.coverUrl != null) {
+                                                AsyncImage(
+                                                    model = work.coverUrl,
+                                                    contentDescription = work.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Rounded.AutoStories,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(36.dp),
+                                                )
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = work.title,
+                                                style = MaterialTheme.typography.titleLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 4,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            val subtitle = listOfNotNull(
+                                                work.publisher,
+                                                work.startYear?.toString(),
+                                                work.format.name.replace('_', ' '),
+                                            ).joinToString(" • ")
+                                            if (subtitle.isNotBlank()) {
+                                                Text(
+                                                    text = subtitle,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 4.dp),
+                                                )
+                                            }
+                                            if (work.authors.isNotEmpty()) {
+                                                Text(
+                                                    text = "By ${work.authors.joinToString(", ")}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(top = 6.dp),
+                                                )
+                                            }
+                                        }
                                     }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = work.title,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    val subtitle = listOfNotNull(
-                                        work.publisher,
-                                        work.startYear?.toString(),
-                                        work.format.name.replace('_', ' '),
-                                    ).joinToString(" • ")
-                                    if (subtitle.isNotBlank()) {
-                                        Text(
-                                            text = subtitle,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(top = 4.dp),
-                                        )
-                                    }
-                                    if (work.authors.isNotEmpty()) {
-                                        Text(
-                                            text = "By ${work.authors.joinToString(", ")}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.padding(top = 6.dp),
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        FilledTonalButton(onClick = viewModel::toggleInLibrary) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = viewModel::toggleInLibrary,
+                                            modifier = Modifier.weight(1f),
+                                        ) {
                                             Icon(
                                                 imageVector = if (work.inLibrary) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
                                                 contentDescription = null,
                                                 modifier = Modifier.size(18.dp),
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text(if (work.inLibrary) "In Library" else "Add")
+                                            Text(
+                                                text = if (work.inLibrary) "In Library" else "Add to Library",
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
                                         }
                                         val firstUnread = state.entries.firstOrNull { !it.isRead } ?: state.entries.firstOrNull()
                                         if (firstUnread != null) {
@@ -498,15 +537,19 @@ fun WorkDetailScreen(
                                                         firstUnread.title,
                                                     )
                                                 },
+                                                modifier = Modifier.weight(1f),
                                             ) {
                                                 Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Read")
+                                                Text(
+                                                    text = "Read",
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
                                             }
                                         }
                                     }
                                 }
-                            }
                         }
                         }
 
@@ -522,17 +565,18 @@ fun WorkDetailScreen(
                         }
 
                         item {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
                                     text = "Format:",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
                                 )
                                 listOf(
                                     ComicFormat.WESTERN_COMIC to "Comic",
@@ -542,7 +586,7 @@ fun WorkDetailScreen(
                                     FilterChip(
                                         selected = work.format == fmt,
                                         onClick = { viewModel.updateFormat(fmt) },
-                                        label = { Text(label) },
+                                        label = { Text(label, maxLines = 1, softWrap = false) },
                                     )
                                 }
                             }
@@ -593,6 +637,8 @@ fun WorkDetailScreen(
                                 Text(
                                     text = entry.title,
                                     fontWeight = if (entry.isRead) FontWeight.Normal else FontWeight.SemiBold,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             },
                             supportingContent = {

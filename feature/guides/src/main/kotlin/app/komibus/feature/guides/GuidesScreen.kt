@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -577,7 +578,7 @@ fun GuidesScreen(
                             )
                         } else {
                             LazyColumn(
-                                contentPadding = PaddingValues(16.dp),
+                                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 items(guides, key = { it.id }) { guide ->
@@ -716,7 +717,13 @@ fun GuidesScreen(
                         OutlinedTextField(
                             value = catalogState.searchQuery,
                             onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text("Search Spider-Man, Batman, noir, cosmic, X-Men...") },
+                            placeholder = {
+                                Text(
+                                    text = "Search Spider-Man, Batman, noir, cosmic, X-Men...",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (catalogState.searchQuery.isNotEmpty()) {
@@ -1136,10 +1143,14 @@ private fun SpotlightHeroBanner(
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Surface(
                             color = Color(0xFFFFCC00),
                             shape = RoundedCornerShape(4.dp),
@@ -1151,6 +1162,8 @@ private fun SpotlightHeroBanner(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 0.8.sp,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                         }
@@ -1158,12 +1171,15 @@ private fun SpotlightHeroBanner(
                             color = accent.copy(alpha = 0.30f),
                             shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, accent.copy(alpha = 0.7f)),
+                            modifier = Modifier.weight(1f, fill = false),
                         ) {
                             Text(
                                 text = "${entry.publisher.uppercase()} • ${entry.vibeTag.uppercase()}",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                             )
                         }
@@ -1281,7 +1297,7 @@ private fun SpotlightHeroBanner(
                                 text = entry.whyRead,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color.White.copy(alpha = 0.90f),
-                                maxLines = 3,
+                                maxLines = 5,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -1310,6 +1326,8 @@ private fun SpotlightHeroBanner(
                         Text(
                             text = if (isAdded) "OPEN READING GUIDE" else "ADD TO MY GUIDES & START",
                             fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -1343,11 +1361,11 @@ private fun EditorialGuideCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = Modifier
             .width(292.dp)
-            .height(274.dp)
+            .heightIn(min = 276.dp)
             .comicPanelFrameShadow(cornerRadius = 14.dp, offsetDp = 3.dp)
             .clickable(onClick = onClick),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             // Top Hero Banner Strip with Cover Art + Blurred Backdrop + Halftone
             Box(
                 modifier = Modifier
@@ -1453,9 +1471,13 @@ private fun EditorialGuideCard(
             }
 
             // Bottom Editorial Pitch Body with subtle halftone
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 170.dp),
+            ) {
                 HalftoneDotBackdrop(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                     dotColor = accent.copy(alpha = if (isDark) 0.13f else 0.08f),
                     spacingDp = 10f,
                     fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
@@ -1463,7 +1485,8 @@ private fun EditorialGuideCard(
                 )
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
+                        .heightIn(min = 170.dp)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -1485,7 +1508,7 @@ private fun EditorialGuideCard(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -1495,6 +1518,9 @@ private fun EditorialGuideCard(
                             ).joinToString(" • "),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
                         if (isImporting) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -1504,6 +1530,8 @@ private fun EditorialGuideCard(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Black,
                                 color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -1534,13 +1562,13 @@ private fun CatalogFolderCard(
         },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         modifier = modifier
-            .height(124.dp)
+            .heightIn(min = 126.dp)
             .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
             .clickable(onClick = onClick),
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxWidth()) {
             HalftoneDotBackdrop(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.matchParentSize(),
                 dotColor = accentColor.copy(alpha = if (isDark) 0.18f else 0.11f),
                 spacingDp = 9f,
                 fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
@@ -1548,7 +1576,8 @@ private fun CatalogFolderCard(
             )
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .heightIn(min = 126.dp)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -1589,6 +1618,8 @@ private fun CatalogFolderCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -1754,6 +1785,9 @@ fun GuideDetailScreen(
         title: String,
         guideId: String?,
         guideItemId: String?,
+        workKey: String?,
+        workTitle: String?,
+        coverUrl: String?,
     ) -> Unit,
     viewModel: GuideDetailViewModel = hiltViewModel(),
 ) {
@@ -1921,7 +1955,7 @@ fun GuideDetailScreen(
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -1929,11 +1963,14 @@ fun GuideDetailScreen(
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.SemiBold,
                                             color = fg,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
                                         )
                                         FilterChip(
                                             selected = state.coreOnly,
                                             onClick = viewModel::toggleCoreOnly,
-                                            label = { Text("Core Only") },
+                                            label = { Text("Core Only", maxLines = 1, softWrap = false) },
                                         )
                                     }
                                     LinearProgressIndicator(
@@ -2060,11 +2097,25 @@ fun GuideDetailScreen(
                                         candidate.entryTitle,
                                         guideId,
                                         activeItem.id,
+                                        candidate.workKey,
+                                        candidate.workTitle,
+                                        candidate.coverUrl,
                                     )
                                 },
-                                headlineContent = { Text(candidate.entryTitle, fontWeight = FontWeight.SemiBold) },
+                                headlineContent = {
+                                    Text(
+                                        text = candidate.entryTitle,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                                 supportingContent = {
-                                    Text("${candidate.sourceName} • ${candidate.workTitle}")
+                                    Text(
+                                        text = "${candidate.sourceName} • ${candidate.workTitle}",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 },
                                 trailingContent = {
                                     Surface(

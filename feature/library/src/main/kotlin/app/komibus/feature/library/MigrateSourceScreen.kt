@@ -5,12 +5,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -248,7 +251,7 @@ class LibraryMigrationHubViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryMigrationHubScreen(
     onBack: () -> Unit,
@@ -270,6 +273,8 @@ fun LibraryMigrationHubScreen(
                             "Migrate Library Sources"
                         },
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 navigationIcon = {
@@ -309,12 +314,13 @@ fun LibraryMigrationHubScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .navigationBarsPadding()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(onClick = viewModel::clearSelection) {
-                            Text("Clear")
+                            Text("Clear", maxLines = 1, softWrap = false)
                         }
                         Button(
                             onClick = { showBatchConfigSheet = true },
@@ -322,7 +328,11 @@ fun LibraryMigrationHubScreen(
                         ) {
                             Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Batch Migrate (${state.selectedWorkIds.size})")
+                            Text(
+                                text = "Batch Migrate (${state.selectedWorkIds.size})",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }
@@ -451,7 +461,10 @@ fun LibraryMigrationHubScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 FilledTonalButton(
                                     onClick = viewModel::selectAllVisible,
                                     enabled = !state.isBatchRunning,
@@ -459,7 +472,7 @@ fun LibraryMigrationHubScreen(
                                 ) {
                                     Icon(Icons.Rounded.Checklist, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Select All (${state.visibleWorks.size})")
+                                    Text("Select All (${state.visibleWorks.size})", maxLines = 1, softWrap = false)
                                 }
                                 val missingCount = state.groups.filter { !it.isInstalled }.sumOf { it.works.size }
                                 if (missingCount > 0) {
@@ -468,7 +481,7 @@ fun LibraryMigrationHubScreen(
                                         enabled = !state.isBatchRunning,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     ) {
-                                        Text("Select Missing ($missingCount)")
+                                        Text("Select Missing ($missingCount)", maxLines = 1, softWrap = false)
                                     }
                                 }
                             }
@@ -568,6 +581,8 @@ fun LibraryMigrationHubScreen(
                                             "Needs migration • source unavailable"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                         color = if (group.isInstalled) {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
@@ -581,7 +596,7 @@ fun LibraryMigrationHubScreen(
                                     FilledTonalButton(
                                         onClick = { onMigrateWork(work.id) },
                                         enabled = !state.isBatchRunning,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     ) {
                                         Icon(
                                             Icons.Rounded.SwapHoriz,
@@ -589,7 +604,7 @@ fun LibraryMigrationHubScreen(
                                             modifier = Modifier.size(16.dp),
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Migrate")
+                                        Text("Migrate", maxLines = 1, softWrap = false)
                                     }
                                 }
                             },
@@ -859,7 +874,14 @@ fun MigrateSingleWorkScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("Migrate Source", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        text = "Migrate Source",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -907,13 +929,15 @@ fun MigrateSingleWorkScreen(
                                         text = work.title,
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         text = "${state.currentSourceName} • ${state.readEntriesCount}/${state.totalEntriesCount} read",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
@@ -1086,6 +1110,7 @@ fun MigrateSingleWorkScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {

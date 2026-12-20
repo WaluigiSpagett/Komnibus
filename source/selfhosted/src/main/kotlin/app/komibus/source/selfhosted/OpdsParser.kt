@@ -1,6 +1,7 @@
 package app.komibus.source.selfhosted
 
 import org.w3c.dom.Element
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.net.URI
 import javax.xml.parsers.DocumentBuilderFactory
@@ -32,6 +33,11 @@ object OpdsParser {
     private const val PSE_NAMESPACE = "http://vaemendis.net/opds-pse/ns"
 
     fun parse(inputStream: InputStream, baseUrl: String): OpdsFeed {
+        val rawBytes = inputStream.readBytes()
+        val xmlText = rawBytes.toString(Charsets.UTF_8)
+        require(!xmlText.contains("<!DOCTYPE", ignoreCase = true) && !xmlText.contains("<!ENTITY", ignoreCase = true)) {
+            "Rejected OPDS XML containing DOCTYPE/ENTITY declaration"
+        }
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
@@ -43,7 +49,7 @@ object OpdsParser {
             runCatching { isXIncludeAware = false }
             runCatching { isExpandEntityReferences = false }
         }
-        val doc = factory.newDocumentBuilder().parse(inputStream)
+        val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(rawBytes))
         val root = doc.documentElement ?: return OpdsFeed(title = "OPDS Catalog")
 
         val feedTitle = root.directChildText("title") ?: "OPDS Catalog"

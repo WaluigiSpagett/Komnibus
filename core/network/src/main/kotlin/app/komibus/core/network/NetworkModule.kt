@@ -16,7 +16,7 @@ import java.io.File
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
 
-private const val DEFAULT_USER_AGENT = "Komibus/0.1 (Android; Apache-2.0)"
+private const val DEFAULT_USER_AGENT = "Komibus/1.0 (Android; Apache-2.0)"
 
 @Module
 @InstallIn(SingletonComponent::class)

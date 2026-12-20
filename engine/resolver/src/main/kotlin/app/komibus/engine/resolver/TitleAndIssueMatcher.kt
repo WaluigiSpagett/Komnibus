@@ -65,7 +65,9 @@ object TitleAndIssueMatcher {
         candidateNumber: Float?,
         expectedIssueNumber: String,
     ): Boolean {
-        val expectedNum = parseNumericIssue(expectedIssueNumber)
+        val expectedTrimmed = expectedIssueNumber.trim()
+        if (expectedTrimmed.isEmpty()) return false
+        val expectedNum = parseNumericIssue(expectedTrimmed)
         if (expectedNum != null) {
             if (candidateNumber != null && kotlin.math.abs(candidateNumber - expectedNum) < 0.001f) {
                 return true
@@ -74,8 +76,15 @@ object TitleAndIssueMatcher {
             if (parsedFromTitle != null && kotlin.math.abs(parsedFromTitle - expectedNum) < 0.001f) {
                 return true
             }
+            // Do not fall through to substring matching for numeric issues (e.g. "1" must NOT match "#10" or "#11")
+            if (candidateNumber != null || parsedFromTitle != null) {
+                return false
+            }
         }
-        return candidateTitle.lowercase().contains(expectedIssueNumber.trim().lowercase())
+        val boundaryRegex = Regex(
+            "(?<![a-z0-9])${Regex.escape(expectedTrimmed.lowercase())}(?![a-z0-9])",
+        )
+        return boundaryRegex.containsMatchIn(candidateTitle.lowercase())
     }
 
     private fun tokenJaccard(a: String, b: String): Float {

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -42,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -222,14 +224,25 @@ fun SourceBrowseScreen(
                         OutlinedTextField(
                             value = searchInput,
                             onValueChange = { searchInput = it },
-                            placeholder = { Text("Search ${state.sourceName}...") },
+                            placeholder = {
+                                Text(
+                                    text = "Search ${state.sourceName}...",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { viewModel.submitSearch(searchInput) }),
                             modifier = Modifier.fillMaxWidth(),
                         )
                     } else {
-                        Text(state.sourceName.ifBlank { "Browse Source" }, fontWeight = FontWeight.Bold, maxLines = 1)
+                        Text(
+                            text = state.sourceName.ifBlank { "Browse Source" },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 },
                 navigationIcon = {
@@ -269,34 +282,45 @@ fun SourceBrowseScreen(
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
-                    selected = state.feed == SourceBrowseFeed.POPULAR,
-                    onClick = { viewModel.selectFeed(SourceBrowseFeed.POPULAR) },
-                    label = { Text("Popular") },
-                )
-                if (state.supportsLatest) {
+                item {
                     FilterChip(
-                        selected = state.feed == SourceBrowseFeed.LATEST,
-                        onClick = { viewModel.selectFeed(SourceBrowseFeed.LATEST) },
-                        label = { Text("Latest") },
+                        selected = state.feed == SourceBrowseFeed.POPULAR,
+                        onClick = { viewModel.selectFeed(SourceBrowseFeed.POPULAR) },
+                        label = { Text("Popular", maxLines = 1, softWrap = false) },
                     )
                 }
+                if (state.supportsLatest) {
+                    item {
+                        FilterChip(
+                            selected = state.feed == SourceBrowseFeed.LATEST,
+                            onClick = { viewModel.selectFeed(SourceBrowseFeed.LATEST) },
+                            label = { Text("Latest", maxLines = 1, softWrap = false) },
+                        )
+                    }
+                }
                 if (state.feed == SourceBrowseFeed.SEARCH) {
-                    FilterChip(
-                        selected = true,
-                        onClick = {
-                            searchInput = ""
-                            searchExpanded = false
-                            viewModel.submitSearch("")
-                        },
-                        label = { Text("Query: ${state.query} ×") },
-                    )
+                    item {
+                        FilterChip(
+                            selected = true,
+                            onClick = {
+                                searchInput = ""
+                                searchExpanded = false
+                                viewModel.submitSearch("")
+                            },
+                            label = {
+                                Text(
+                                    text = "Query: ${state.query} ×",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
                 }
             }
 

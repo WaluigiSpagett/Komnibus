@@ -327,7 +327,7 @@ private fun lightSchemeForPalette(palette: LightThemePalette): ColorScheme = whe
 }
 
 // =============================================================================
-// HERO DARK COLOR SCHEMES (6 DISTINCT HUE FAMILIES)
+// HERO DARK COLOR SCHEMES (7 DISTINCT DARK PALETTES)
 // =============================================================================
 
 private val CapedNoirDarkColors = darkColorScheme(

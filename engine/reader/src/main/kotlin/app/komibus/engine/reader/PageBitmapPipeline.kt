@@ -7,6 +7,7 @@ import android.graphics.Rect
 import android.util.LruCache
 import app.komibus.source.api.ComicSource
 import app.komibus.source.api.PageSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,7 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 
 data class DecodedPage(
     val pageIndex: Int,
@@ -47,8 +51,10 @@ class PageBitmapPipeline(
 
     private val pageLocks = ConcurrentHashMap<Int, Mutex>()
     private val prefetchJobs = ConcurrentHashMap<Int, Job>()
+    private val generation = AtomicInteger(0)
 
     fun invalidatePages() {
+        generation.incrementAndGet()
         prefetchJobs.values.forEach { it.cancel() }
         prefetchJobs.clear()
         cache.evictAll()
@@ -58,22 +64,24 @@ class PageBitmapPipeline(
         if (pageIndex !in pages.indices) return null
         thumbnailCache.get(pageIndex)?.let { return it }
         cache.get(pageIndex)?.slices?.firstOrNull()?.let { full ->
-            val ratio = (maxThumbEdgePx.toFloat() / maxOf(full.width, full.height).coerceAtLeast(1)).coerceAtMost(1f)
-            val thumb = Bitmap.createScaledBitmap(
-                full,
-                (full.width * ratio).toInt().coerceAtLeast(24),
-                (full.height * ratio).toInt().coerceAtLeast(24),
-                true,
-            )
+            val thumb = withContext(Dispatchers.Default) {
+                val ratio = (maxThumbEdgePx.toFloat() / maxOf(full.width, full.height).coerceAtLeast(1)).coerceAtMost(1f)
+                Bitmap.createScaledBitmap(
+                    full,
+                    (full.width * ratio).toInt().coerceAtLeast(24),
+                    (full.height * ratio).toInt().coerceAtLeast(24),
+                    true,
+                )
+            }
             thumbnailCache.put(pageIndex, thumb)
             return thumb
         }
         return withContext(Dispatchers.IO) {
-            runCatching {
-                val bytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBytes() }
+            try {
+                val bytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBoundedBytes(MAX_PAGE_BYTES) }
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
                 val sample = computeSampleSize(bounds.outWidth, bounds.outHeight, maxThumbEdgePx, sliceForWebtoon = false)
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sample
@@ -82,7 +90,11 @@ class PageBitmapPipeline(
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { bmp ->
                     thumbnailCache.put(pageIndex, bmp)
                 }
-            }.getOrNull()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
         }
     }
 
@@ -92,15 +104,24 @@ class PageBitmapPipeline(
         if (pageIndex !in pages.indices) return null
         cache.get(pageIndex)?.let { return it }
 
+        val expectedGen = generation.get()
         val lock = pageLocks.computeIfAbsent(pageIndex) { Mutex() }
         return lock.withLock {
-            cache.get(pageIndex)?.let { return@withLock it }
+            if (generation.get() == expectedGen) {
+                cache.get(pageIndex)?.let { return@withLock it }
+            }
             withContext(Dispatchers.IO) {
-                runCatching {
-                    val rawBytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBytes() }
-                    decodeAndSlice(pageIndex, rawBytes, sliceForWebtoon)
-                }.getOrNull()?.also { decoded ->
-                    cache.put(pageIndex, decoded)
+                try {
+                    val rawBytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBoundedBytes(MAX_PAGE_BYTES) }
+                    decodeAndSlice(pageIndex, rawBytes, sliceForWebtoon)?.also { decoded ->
+                        if (generation.get() == expectedGen) {
+                            cache.put(pageIndex, decoded)
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    null
                 }
             }
         }
@@ -181,7 +202,7 @@ class PageBitmapPipeline(
         sampleSize: Int,
         sliceHeightPx: Int,
     ): List<Bitmap> {
-        val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+        val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size)
         return try {
             val stepRaw = (sliceHeightPx * sampleSize).coerceAtLeast(512)
             val opts = BitmapFactory.Options().apply {
@@ -226,5 +247,23 @@ class PageBitmapPipeline(
             y += h
         }
         return slices
+    }
+
+    private fun InputStream.readBoundedBytes(maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = read(buf)
+            if (read < 0) break
+            total += read
+            check(total <= maxBytes) { "Page image exceeds ${maxBytes / (1024 * 1024)} MB safety limit" }
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    companion object {
+        private const val MAX_PAGE_BYTES = 50 * 1024 * 1024
     }
 }

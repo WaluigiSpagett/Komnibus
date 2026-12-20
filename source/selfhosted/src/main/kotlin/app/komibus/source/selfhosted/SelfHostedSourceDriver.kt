@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.UUID
 import javax.inject.Inject
@@ -62,10 +63,11 @@ class SelfHostedSourceDriver @Inject constructor(
         passwordOrApiKey: String?,
     ) {
         val cleanUrl = baseUrl.trim()
-        if (cleanUrl.isEmpty()) return
+        val parsed = cleanUrl.toHttpUrlOrNull() ?: return
+        if (parsed.scheme != "http" && parsed.scheme != "https") return
         val config = SelfHostedServerConfig(
             id = UUID.randomUUID().toString(),
-            name = name.trim().ifEmpty { cleanUrl },
+            name = name.trim().ifEmpty { parsed.host },
             kind = kind,
             baseUrl = cleanUrl,
             username = username?.trim()?.ifEmpty { null },

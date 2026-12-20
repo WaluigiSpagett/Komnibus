@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -162,7 +163,13 @@ fun GlobalSearchScreen(
                     OutlinedTextField(
                         value = state.query,
                         onValueChange = viewModel::onQueryChanged,
-                        placeholder = { Text("Search library, guides & all sources...") },
+                        placeholder = {
+                            Text(
+                                text = "Search library, guides & all sources...",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { viewModel.executeSearch() }),
@@ -245,8 +252,21 @@ fun GlobalSearchScreen(
                             ListItem(
                                 modifier = Modifier.clickable { onOpenGuideDetail(guide.id) },
                                 leadingContent = { Icon(Icons.Rounded.Map, contentDescription = null) },
-                                headlineContent = { Text(guide.title, fontWeight = FontWeight.SemiBold) },
-                                supportingContent = { Text(guide.subtitle ?: "${guide.totalItems} issues") },
+                                headlineContent = {
+                                    Text(
+                                        text = guide.title,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                                supportingContent = {
+                                    Text(
+                                        text = guide.subtitle?.substringBefore("\n\n") ?: "${guide.totalItems} issues",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                             )
                         }
                     }

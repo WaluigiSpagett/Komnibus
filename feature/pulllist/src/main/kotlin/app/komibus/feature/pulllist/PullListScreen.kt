@@ -517,7 +517,13 @@ fun PullListScreen(
                         OutlinedTextField(
                             value = state.searchQuery,
                             onValueChange = viewModel::updateSearchQuery,
-                            placeholder = { Text("Search upcoming comics, manga, DC, Marvel...") },
+                            placeholder = {
+                                Text(
+                                    text = "Search upcoming comics, manga, DC, Marvel...",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                             trailingIcon = {
                                 if (state.searchQuery.isNotEmpty()) {
@@ -681,11 +687,13 @@ fun PullListScreen(
                                                 },
                                                 supportingContent = {
                                                     Text(
-                                                        listOfNotNull(
+                                                        text = listOfNotNull(
                                                             release.canonical.publisher,
                                                             release.releaseDateIso,
                                                         ).joinToString(" • "),
                                                         style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                 },
                                                 trailingContent = {
@@ -755,13 +763,22 @@ fun PullListScreen(
                                 item { SectionHeader(title = "Followed Series, Characters & Creators") }
                                 items(state.rules, key = { it.id }) { rule ->
                                     ListItem(
-                                        headlineContent = { Text(rule.displayName, fontWeight = FontWeight.SemiBold) },
+                                        headlineContent = {
+                                            Text(
+                                                text = rule.displayName,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        },
                                         supportingContent = {
                                             Text(
-                                                buildString {
+                                                text = buildString {
                                                     append(rule.kind.name)
                                                     if (rule.autoDownload) append(" • Auto-Download")
                                                 },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                         },
                                         trailingContent = {
@@ -784,6 +801,7 @@ fun PullListScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -872,9 +890,20 @@ fun PullListScreen(
                                     viewModel.dismissResolve()
                                     onOpenWorkDetail(candidate.sourceId, candidate.workKey)
                                 },
-                                headlineContent = { Text(candidate.entryTitle, fontWeight = FontWeight.SemiBold) },
+                                headlineContent = {
+                                    Text(
+                                        text = candidate.entryTitle,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
                                 supportingContent = {
-                                    Text("${candidate.sourceName} • ${candidate.workTitle} (${(candidate.confidence * 100).toInt()}% match)")
+                                    Text(
+                                        text = "${candidate.sourceName} • ${candidate.workTitle} (${(candidate.confidence * 100).toInt()}% match)",
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 },
                             )
                         }
@@ -950,7 +979,8 @@ private fun AddPullRuleDialog(
                 OutlinedTextField(
                     value = target,
                     onValueChange = { target = it },
-                    label = { Text("Name (e.g. Absolute Batman, Jonathan Hickman)") },
+                    label = { Text("Series, Character, or Creator", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("e.g. Absolute Batman, Hickman", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -959,7 +989,10 @@ private fun AddPullRuleDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Auto-download when available")
+                    Text(
+                        text = "Auto-download when available",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
                     Switch(checked = autoDownload, onCheckedChange = { autoDownload = it })
                 }
             }

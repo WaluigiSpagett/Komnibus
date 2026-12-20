@@ -20,6 +20,7 @@
 -keep class okhttp3.** { *; }
 -keep class okio.** { *; }
 -keep class com.squareup.zstd.** { *; }
+-keep class org.brotli.dec.** { *; }
 -keep class androidx.preference.** { *; }
 
 # 3. Kotlinx Serialization (Navigation routes, Community Repos, Sync Snapshots, Sidecars)
@@ -32,10 +33,6 @@
 -keep,includedescriptorclasses class app.komibus.source.local.LocalFolderConfig** { *; }
 -keep,includedescriptorclasses class app.komibus.source.selfhosted.** { *; }
 -keep,includedescriptorclasses class app.komibus.source.quickjs.** { *; }
--keepclassmembers class * {
-    @kotlinx.serialization.Serializable <fields>;
-    static *** Companion;
-}
 -keepclassmembers class **$Companion {
     *** serializer(...);
 }

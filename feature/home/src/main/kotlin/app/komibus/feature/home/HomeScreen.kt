@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -112,6 +113,9 @@ data class ContinueReadingItem(
     val sourceId: String,
     val workTitle: String,
     val coverUrl: String?,
+    val guideId: String? = null,
+    val guideItemId: String? = null,
+    val guideTitle: String? = null,
 )
 
 data class HomeUiState(
@@ -126,7 +130,7 @@ data class HomeUiState(
 @HiltViewModel
 class HomeViewModel @Inject constructor(
     private val entryDao: EntryDao,
-    workDao: WorkDao,
+    private val workDao: WorkDao,
     pullListDao: PullListDao,
     readingGuideDao: ReadingGuideDao,
     private val preferencesRepository: UserPreferencesRepository,
@@ -153,14 +157,22 @@ class HomeViewModel @Inject constructor(
         entryDao.observeContinueReading(),
         workDao.observeAll(),
         pullListDao.observeReleases(),
-        readingGuideDao.observePinnedGuides(),
+        combine(
+            readingGuideDao.observePinnedGuides(),
+            readingGuideDao.observeGuides(),
+            readingGuideDao.observeBoundGuideItems(),
+        ) { pinned, allGuides, boundItems -> Triple(pinned, allGuides, boundItems) },
         combine(
             sourceRegistry.sources,
             discoveredWorks,
             preferencesRepository.preferences,
         ) { s, d, prefs -> Triple(s.size, d, prefs) },
-    ) { entries, libraryWorks, releases, guides, (sourceCount, discovered, prefs) ->
+    ) { entries, libraryWorks, releases, (pinnedGuides, allGuides, boundItems), (sourceCount, discovered, prefs) ->
         val worksById: Map<String, Work> = libraryWorks.associate { it.id to it.toDomain() }
+        val guidesById = allGuides.associate { it.id to it.toDomain() }
+        val boundByEntryId = boundItems.mapNotNull { item ->
+            item.boundEntryId?.let { entryId -> entryId to item }
+        }.toMap()
         val pullItems = releases.map { it.toDomain() }
             .sortedByDescending { it.matchedRuleId != null }
             .take(10)
@@ -169,15 +181,22 @@ class HomeViewModel @Inject constructor(
             continueReading = entries.mapNotNull { e ->
                 val domainEntry = e.toDomain()
                 val work = worksById[domainEntry.workId] ?: return@mapNotNull null
+                val boundGuideItem = boundByEntryId[domainEntry.id]
+                val parentGuide = boundGuideItem?.let { guidesById[it.guideId] }
+                val effectiveCover = work.coverUrl?.takeIf { it.isNotBlank() }
+                    ?: parentGuide?.coverUrl?.takeIf { it.isNotBlank() }
                 ContinueReadingItem(
                     entry = domainEntry,
                     sourceId = work.sourceId,
                     workTitle = work.title,
-                    coverUrl = work.coverUrl,
+                    coverUrl = effectiveCover,
+                    guideId = parentGuide?.id,
+                    guideItemId = boundGuideItem?.id,
+                    guideTitle = parentGuide?.title,
                 )
             },
             pullDrops = pullItems,
-            pinnedGuides = guides.map { it.toDomain() },
+            pinnedGuides = pinnedGuides.map { it.toDomain() },
             discoveredWorks = discovered,
             activeSourceCount = sourceCount,
             preferences = prefs,
@@ -215,6 +234,24 @@ class HomeViewModel @Inject constructor(
     fun ensureGuideCover(guideId: String) {
         viewModelScope.launch { guideCoverResolver.ensureGuideCover(guideId) }
     }
+
+    fun ensureContinueReadingCover(item: ContinueReadingItem) {
+        if (!item.coverUrl.isNullOrBlank()) return
+        viewModelScope.launch {
+            val fromGuide = item.guideId?.let { runCatching { guideCoverResolver.ensureGuideCover(it) }.getOrNull() }
+            val resolved = fromGuide?.takeIf { it.isNotBlank() }
+                ?: runCatching { guideCoverResolver.resolveCoverForSeries(item.workTitle) }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                ?: runCatching { guideCoverResolver.resolveCoverForSeries(item.entry.title.substringBefore('#').trim()) }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+            if (!resolved.isNullOrBlank()) {
+                runCatching { workDao.updateCoverUrl(item.entry.workId, resolved) }
+                item.guideId?.let { gid ->
+                    runCatching { guideCoverResolver.bindCoverFromWorkIfMissing(gid, item.entry.workId, resolved) }
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -226,7 +263,16 @@ fun HomeScreen(
     onOpenGlobalSearch: () -> Unit = {},
     onOpenGuideDetail: (guideId: String) -> Unit = {},
     onOpenWorkDetail: (sourceId: String, workKey: String) -> Unit = { _, _ -> },
-    onResumeEntry: (sourceId: String, workId: String, entryId: String, entryKey: String, title: String) -> Unit = { _, _, _, _, _ -> },
+    onResumeEntry: (
+        sourceId: String,
+        workId: String,
+        entryId: String,
+        entryKey: String,
+        title: String,
+        guideId: String?,
+        guideItemId: String?,
+        coverUrl: String?,
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -290,6 +336,11 @@ fun HomeScreen(
                         )
                     } else if (state.continueReading.size == 1) {
                         val item = state.continueReading.first()
+                        LaunchedEffect(item.entry.id, item.coverUrl) {
+                            if (item.coverUrl.isNullOrBlank()) {
+                                viewModel.ensureContinueReadingCover(item)
+                            }
+                        }
                         val pageLabel = if (item.entry.totalPages > 0) {
                             "Page ${item.entry.lastPageRead + 1} of ${item.entry.totalPages}"
                         } else {
@@ -301,6 +352,7 @@ fun HomeScreen(
                             coverUrl = item.coverUrl,
                             progressFraction = item.entry.progressFraction,
                             pageSummary = pageLabel,
+                            badgeLabel = item.guideTitle?.let { "ORDER • $it" },
                             onClick = {
                                 onResumeEntry(
                                     item.sourceId,
@@ -308,6 +360,9 @@ fun HomeScreen(
                                     item.entry.id,
                                     item.entry.sourceKey,
                                     item.entry.title,
+                                    item.guideId,
+                                    item.guideItemId,
+                                    item.coverUrl,
                                 )
                             },
                             onDismiss = { dismissContinueItem(item) },
@@ -319,6 +374,11 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(state.continueReading, key = { it.entry.id }) { item ->
+                                LaunchedEffect(item.entry.id, item.coverUrl) {
+                                    if (item.coverUrl.isNullOrBlank()) {
+                                        viewModel.ensureContinueReadingCover(item)
+                                    }
+                                }
                                 val pageLabel = if (item.entry.totalPages > 0) {
                                     "Page ${item.entry.lastPageRead + 1}/${item.entry.totalPages}"
                                 } else {
@@ -330,6 +390,7 @@ fun HomeScreen(
                                     coverUrl = item.coverUrl,
                                     progressFraction = item.entry.progressFraction,
                                     pageSummary = pageLabel,
+                                    badgeLabel = item.guideTitle?.let { "ORDER • $it" },
                                     onClick = {
                                         onResumeEntry(
                                             item.sourceId,
@@ -337,6 +398,9 @@ fun HomeScreen(
                                             item.entry.id,
                                             item.entry.sourceKey,
                                             item.entry.title,
+                                            item.guideId,
+                                            item.guideItemId,
+                                            item.coverUrl,
                                         )
                                     },
                                     onDismiss = { dismissContinueItem(item) },
@@ -374,7 +438,7 @@ fun HomeScreen(
 
                 item {
                     SectionHeader(
-                        title = "Popular Across Your Sources (${state.activeSourceCount})",
+                        title = "From Your Sources (${state.activeSourceCount})",
                         actionLabel = "Manage",
                         onActionClick = onOpenExtensions,
                     )
@@ -445,23 +509,23 @@ fun HomeScreen(
                                     },
                                     modifier = Modifier
                                         .width(284.dp)
-                                        .height(132.dp)
+                                        .heightIn(min = 132.dp)
                                         .comicPanelFrameShadow(cornerRadius = 12.dp, offsetDp = 3.dp)
                                         .clickable { onOpenGuideDetail(guide.id) },
                                 ) {
-                                    Box(modifier = Modifier.fillMaxSize()) {
+                                    Box(modifier = Modifier.fillMaxWidth()) {
                                         if (hasCover && isHero) {
                                             AsyncImage(
                                                 model = guide.coverUrl,
                                                 contentDescription = null,
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
-                                                    .fillMaxSize()
+                                                    .matchParentSize()
                                                     .blur(16.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
                                             )
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxSize()
+                                                    .matchParentSize()
                                                     .background(
                                                         Brush.horizontalGradient(
                                                             colors = listOf(
@@ -474,7 +538,7 @@ fun HomeScreen(
                                             )
                                         }
                                         HalftoneDotBackdrop(
-                                            modifier = Modifier.fillMaxSize(),
+                                            modifier = Modifier.matchParentSize(),
                                             dotColor = if (hasCover && isHero) {
                                                 Color.White.copy(alpha = 0.11f)
                                             } else {
@@ -486,14 +550,14 @@ fun HomeScreen(
                                         )
                                         Row(
                                             modifier = Modifier
-                                                .fillMaxSize()
+                                                .fillMaxWidth()
                                                 .padding(12.dp),
                                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Box(
                                                 modifier = Modifier
-                                                    .fillMaxHeight()
+                                                    .height(108.dp)
                                                     .aspectRatio(0.67f)
                                                     .clip(RoundedCornerShape(7.dp))
                                                     .background(MaterialTheme.colorScheme.surfaceVariant),
@@ -517,7 +581,7 @@ fun HomeScreen(
                                             Column(
                                                 modifier = Modifier
                                                     .weight(1f)
-                                                    .fillMaxHeight(),
+                                                    .heightIn(min = 108.dp),
                                                 verticalArrangement = Arrangement.SpaceBetween,
                                             ) {
                                                 Text(
@@ -533,6 +597,8 @@ fun HomeScreen(
                                                         text = "${guide.completedItems} / ${guide.totalItems} issues",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = subColor,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
                                                     )
                                                     LinearProgressIndicator(
                                                         progress = { guide.progressFraction },

@@ -238,7 +238,10 @@ class LocalFolderComicSource(
         val meta = firstArchive?.let(::readComicInfoForArchive)
         val coverUri = firstArchive?.let(::extractCachedCoverUri)
 
-        val fallbackTitle = workKey.removePrefix("fs:").removePrefix("saf:")
+        val fallbackTitle = workKey
+            .removePrefix("saf-dir:")
+            .removePrefix("fs:")
+            .removePrefix("saf:")
             .substringAfterLast('/')
             .substringAfterLast("%2F")
             .substringBeforeLast('.')
@@ -466,7 +469,7 @@ class LocalFolderComicSource(
             val cacheDir = File(context.cacheDir, "saf_archives").apply { mkdirs() }
             val cached = File(cacheDir, "${uri.toString().sha1Short()}_$lastMod.$ext")
             if (!cached.exists() || cached.length() == 0L) {
-                val tmp = File(cacheDir, "${cached.name}.tmp")
+                val tmp = File(cacheDir, "${cached.name}.tmp.${System.nanoTime()}")
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     tmp.outputStream().use { output -> input.copyTo(output) }
                 } ?: return null
@@ -474,9 +477,24 @@ class LocalFolderComicSource(
                     tmp.copyTo(cached, overwrite = true)
                     tmp.delete()
                 }
+                pruneSafCacheDir(cacheDir, maxBytes = 300L * 1024L * 1024L, preserve = cached)
+            } else {
+                cached.setLastModified(System.currentTimeMillis())
             }
             cached
         }.getOrNull()
+    }
+
+    private fun pruneSafCacheDir(dir: File, maxBytes: Long, preserve: File) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= maxBytes) return
+        for (old in files.sortedBy { it.lastModified() }) {
+            if (total <= maxBytes) break
+            if (old.absolutePath == preserve.absolutePath) continue
+            val len = old.length()
+            if (old.delete()) total -= len
+        }
     }
 }
 

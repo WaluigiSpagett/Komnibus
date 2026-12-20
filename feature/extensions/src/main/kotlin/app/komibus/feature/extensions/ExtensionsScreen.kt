@@ -73,6 +73,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
@@ -549,7 +550,7 @@ fun ExtensionsScreen(
                     ) {
                         Icon(Icons.Rounded.CreateNewFolder, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Folder")
+                        Text("Add Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     FilledTonalButton(
                         onClick = { showAddServerDialog = true },
@@ -557,7 +558,7 @@ fun ExtensionsScreen(
                     ) {
                         Icon(Icons.Rounded.Cloud, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Komga / OPDS")
+                        Text("Komga / OPDS", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -576,7 +577,7 @@ fun ExtensionsScreen(
             if (state.untrustedMihonApks.isNotEmpty()) {
                 item {
                     SectionHeader(
-                        title = "Pending Mihon Extension APKs (${state.untrustedMihonApks.size})",
+                        title = "Pending Extensions (${state.untrustedMihonApks.size})",
                         actionLabel = if (state.untrustedMihonApks.size > 1) "Trust All" else null,
                         onActionClick = if (state.untrustedMihonApks.size > 1) viewModel::trustAllMihonApks else null,
                     )
@@ -584,11 +585,19 @@ fun ExtensionsScreen(
                 items(state.untrustedMihonApks, key = { it.packageName }) { apk ->
                     ListItem(
                         leadingContent = { Icon(Icons.Rounded.VerifiedUser, contentDescription = null) },
-                        headlineContent = { Text(apk.label, fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("${apk.packageName} • SHA-256: ${apk.signatureSha256.take(12)}…") },
+                        headlineContent = {
+                            Text(apk.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        supportingContent = {
+                            Text(
+                                text = "${apk.packageName} • SHA-256: ${apk.signatureSha256.take(12)}…",
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         trailingContent = {
                             FilledTonalButton(onClick = { viewModel.trustMihonApk(apk) }) {
-                                Text("Trust")
+                                Text("Trust", maxLines = 1, softWrap = false)
                             }
                         },
                     )
@@ -643,8 +652,12 @@ fun ExtensionsScreen(
                             contentDescription = null,
                         )
                     },
-                    headlineContent = { Text(source.name, fontWeight = FontWeight.SemiBold) },
-                    supportingContent = { Text("${source.driverId.uppercase()} • Tap to browse catalog") },
+                    headlineContent = {
+                        Text(source.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    supportingContent = {
+                        Text("${source.driverId.uppercase()} • Tap to browse catalog", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             if (viewModel.canRemoveSource(source)) {
@@ -664,8 +677,16 @@ fun ExtensionsScreen(
                 }
                 items(state.availableQuickJsPlugins, key = { it.id }) { pkg ->
                     ListItem(
-                        headlineContent = { Text(pkg.name, fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("v${pkg.versionName} • ${pkg.languages.joinToString(", ")}") },
+                        headlineContent = {
+                            Text(pkg.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        supportingContent = {
+                            Text(
+                                text = "v${pkg.versionName} • ${formatLanguageSummary(pkg.languages)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         trailingContent = {
                             IconButton(onClick = { viewModel.installQuickJsPlugin(pkg) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = "Install QuickJS plugin")
@@ -698,7 +719,7 @@ fun ExtensionsScreen(
                             value = extensionSearchQuery,
                             onValueChange = { extensionSearchQuery = it },
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                            placeholder = { Text("Search extensions to install...") },
+                            placeholder = { Text("Search extensions to install...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -729,8 +750,16 @@ fun ExtensionsScreen(
                 }
                 items(filteredMihon.take(80), key = { it.id }) { pkg ->
                     ListItem(
-                        headlineContent = { Text(pkg.name, fontWeight = FontWeight.SemiBold) },
-                        supportingContent = { Text("v${pkg.versionName} • ${pkg.languages.joinToString(", ")}") },
+                        headlineContent = {
+                            Text(pkg.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        supportingContent = {
+                            Text(
+                                text = "v${pkg.versionName} • ${formatLanguageSummary(pkg.languages)}",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         trailingContent = {
                             IconButton(onClick = { viewModel.installMihonApk(pkg) }) {
                                 Icon(Icons.Rounded.Download, contentDescription = "Download and install Mihon APK")
@@ -765,8 +794,10 @@ fun ExtensionsScreen(
 
             items(state.repos, key = { it.id }) { repo ->
                 ListItem(
-                    headlineContent = { Text(repo.name) },
-                    supportingContent = { Text("${repo.kind.label()} • ${repo.indexUrl}") },
+                    headlineContent = { Text(repo.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    supportingContent = {
+                        Text("${repo.kind.label()} • ${repo.indexUrl}", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    },
                     trailingContent = {
                         IconButton(onClick = { viewModel.removeRepo(repo.id) }) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove repo")
@@ -882,14 +913,14 @@ fun ExtensionsScreen(
                         onClick = { importTachibkLauncher.launch(arrayOf("*/*")) },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Import .tachibk")
+                        Text("Import .tachibk", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     FilledTonalButton(
                         enabled = !isSyncBusy,
                         onClick = { exportTachibkLauncher.launch("komibus_backup.tachibk") },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Export .tachibk")
+                        Text("Export .tachibk", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -963,7 +994,7 @@ fun ExtensionsScreen(
                 ) {
                     Icon(Icons.Rounded.Cloud, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Save .tachibk Directly to Google Drive")
+                    Text("Save .tachibk Directly to Google Drive", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 Row(
@@ -999,8 +1030,9 @@ fun ExtensionsScreen(
                         modifier = Modifier.weight(1f),
                     ) {
                         Text(
-                            if (driveConfig.localSafFolderUri.isNotBlank()) "Change Folder"
-                            else "Pick Daily Folder",
+                            text = if (driveConfig.localSafFolderUri.isNotBlank()) "Change Folder" else "Pick Daily Folder",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     if (driveConfig.hasAnyDailyDestination) {
@@ -1008,7 +1040,7 @@ fun ExtensionsScreen(
                             enabled = !isSyncBusy,
                             onClick = viewModel::runDailyBackupNow,
                         ) {
-                            Text("Back Up Now")
+                            Text("Back Up Now", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1040,14 +1072,14 @@ fun ExtensionsScreen(
                             onClick = { exportSnapshotLauncher.launch("komibus_backup.json") },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Export JSON")
+                            Text("Export JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         FilledTonalButton(
                             enabled = !isSyncBusy,
                             onClick = { importSnapshotLauncher.launch(arrayOf("application/json", "*/*")) },
                             modifier = Modifier.weight(1f),
                         ) {
-                            Text("Import JSON")
+                            Text("Import JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     OutlinedTextField(
@@ -1098,6 +1130,12 @@ fun ExtensionsScreen(
     }
 }
 
+private fun formatLanguageSummary(languages: List<String>): String {
+    val clean = languages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    if (clean.isEmpty()) return "all"
+    return if (clean.size <= 3) clean.joinToString(", ") else "${clean.take(3).joinToString(", ")} +${clean.size - 3}"
+}
+
 private fun RepoKind.label(): String = when (this) {
     RepoKind.MIHON_EXTENSIONS -> "Mihon APK Repo"
     RepoKind.QUICKJS_EXTENSIONS -> "QuickJS Plugin Repo"
@@ -1120,44 +1158,47 @@ private fun AddSelfHostedServerDialog(
         onDismissRequest = onDismiss,
         title = { Text("Connect Self-Hosted Server") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = kind == SelfHostedKind.KOMGA,
                         onClick = { kind = SelfHostedKind.KOMGA },
-                        label = { Text("Komga") },
+                        label = { Text("Komga", maxLines = 1, softWrap = false) },
                     )
                     FilterChip(
                         selected = kind == SelfHostedKind.OPDS,
                         onClick = { kind = SelfHostedKind.OPDS },
-                        label = { Text("OPDS / Kavita") },
+                        label = { Text("OPDS / Kavita", maxLines = 1, softWrap = false) },
                     )
                 }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Server Name") },
+                    label = { Text("Server Name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = baseUrl,
                     onValueChange = { baseUrl = it },
-                    label = { Text("Base URL (http://... or https://...)") },
+                    label = { Text("Base URL (https://...)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = username,
                     onValueChange = { username = it },
-                    label = { Text("Username (leave blank for Komga API Key)") },
+                    label = { Text("Username (blank for API Key)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = secret,
                     onValueChange = { secret = it },
-                    label = { Text("Password or API Key") },
+                    label = { Text("Password or API Key", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1192,26 +1233,30 @@ private fun AddRepoDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Open Repository") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 RepoKind.entries.forEach { kind ->
                     FilterChip(
                         selected = selectedKind == kind,
                         onClick = { selectedKind = kind },
-                        label = { Text(kind.label()) },
+                        label = { Text(kind.label(), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Display Name (optional)") },
+                    label = { Text("Display Name (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("Repository Index URL (https://...)") },
+                    label = { Text("Repository Index URL", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    placeholder = { Text("https://...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

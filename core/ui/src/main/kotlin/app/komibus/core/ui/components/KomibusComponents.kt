@@ -243,15 +243,18 @@ fun KomibusPageTitleBadge(
                     width = 1.6.dp,
                     color = if (isDark) MaterialTheme.colorScheme.secondary else Color(0xFF101218),
                 ),
-                modifier = Modifier.comicPanelFrameShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .comicPanelFrameShadow(cornerRadius = 4.dp, offsetDp = 3.dp),
             ) {
                 Text(
                     text = title.uppercase(),
                     color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.Black,
                     fontSize = 18.sp,
-                    letterSpacing = 1.4.sp,
+                    letterSpacing = 1.2.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
                 )
             }
@@ -269,7 +272,10 @@ fun KomibusPageTitleBadge(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Black,
                         fontSize = 10.sp,
-                        letterSpacing = 1.0.sp,
+                        letterSpacing = 0.8.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSecondary,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                     )
@@ -282,6 +288,7 @@ fun KomibusPageTitleBadge(
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = modifier,
         )
     }
@@ -348,6 +355,8 @@ fun SectionHeader(
                         fontWeight = FontWeight.Black,
                         color = if (isHero && isDark) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
                         letterSpacing = if (isHero) 0.7.sp else 0.sp,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -368,12 +377,14 @@ fun HeroContinueCard(
     pageSummary: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    badgeLabel: String? = null,
     onDismiss: (() -> Unit)? = null,
 ) {
     val isHero = LocalKomibusStyle.current == AppVisualStyle.COMIC_HERO
     val isDark = LocalKomibusIsDark.current
-    val corner = if (isHero) 14.dp else 14.dp
+    val corner = 14.dp
     val shape = RoundedCornerShape(corner)
+    val showDistinctEntry = entryTitle.isNotBlank() && !entryTitle.equals(workTitle, ignoreCase = true)
 
     Card(
         modifier = modifier
@@ -395,20 +406,20 @@ fun HeroContinueCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isHero) 208.dp else 176.dp),
+                .heightIn(min = if (isHero) 208.dp else 176.dp),
         ) {
-            if (isHero && coverUrl != null) {
+            if (isHero && !coverUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = coverUrl,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .blur(18.dp, edgeTreatment = BlurredEdgeTreatment.Rectangle),
                 )
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(
                             Brush.horizontalGradient(
                                 colors = listOf(
@@ -420,7 +431,7 @@ fun HeroContinueCard(
                         ),
                 )
                 HalftoneDotBackdrop(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                     dotColor = if (isDark) {
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                     } else {
@@ -430,7 +441,7 @@ fun HeroContinueCard(
             } else if (isHero) {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .matchParentSize()
                         .background(
                             Brush.linearGradient(
                                 colors = listOf(
@@ -440,48 +451,49 @@ fun HeroContinueCard(
                             ),
                         ),
                 )
-                HalftoneDotBackdrop(modifier = Modifier.fillMaxSize())
+                HalftoneDotBackdrop(modifier = Modifier.matchParentSize())
             }
 
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .height(if (isHero) 160.dp else 118.dp)
+                        .height(if (isHero) 158.dp else 120.dp)
                         .aspectRatio(0.67f)
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (coverUrl != null) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoStories,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp),
+                    )
+                    if (!coverUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = coverUrl,
                             contentDescription = workTitle,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoStories,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(32.dp),
-                        )
                     }
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    val hasDarkBackdrop = isHero && (coverUrl != null || isDark)
+                    val hasDarkBackdrop = isHero && (!coverUrl.isNullOrBlank() || isDark)
                     val primaryTextColor = if (hasDarkBackdrop) Color.White else MaterialTheme.colorScheme.onSurface
                     val secondaryTextColor = if (hasDarkBackdrop) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
+                    val resolvedBadge = badgeLabel?.takeIf { it.isNotBlank() }
+                        ?: if (isHero) "NOW READING" else "Continue Reading"
 
                     Surface(
                         color = if (isHero && isDark) {
@@ -492,9 +504,10 @@ fun HeroContinueCard(
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                         },
                         shape = RoundedCornerShape(4.dp),
+                        modifier = Modifier.padding(end = if (onDismiss != null) 34.dp else 0.dp),
                     ) {
                         Text(
-                            text = if (isHero) "NOW READING" else "Continue Reading",
+                            text = if (isHero) resolvedBadge.uppercase() else resolvedBadge,
                             color = when {
                                 isHero && isDark -> MaterialTheme.colorScheme.onPrimary
                                 isHero -> MaterialTheme.colorScheme.onSecondary
@@ -502,29 +515,41 @@ fun HeroContinueCard(
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Black,
-                            letterSpacing = 0.9.sp,
+                            letterSpacing = 0.7.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = workTitle,
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 18.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = primaryTextColor,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (showDistinctEntry) {
+                        Text(
+                            text = entryTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = secondaryTextColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Text(
-                        text = "$entryTitle  •  $pageSummary",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = pageSummary,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = secondaryTextColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
                     LinearProgressIndicator(
                         progress = { progressFraction },
                         modifier = Modifier
@@ -535,7 +560,7 @@ fun HeroContinueCard(
                         trackColor = if (hasDarkBackdrop) Color.White.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant,
                     )
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Button(
                         onClick = onClick,
                         shape = RoundedCornerShape(6.dp),
@@ -551,6 +576,8 @@ fun HeroContinueCard(
                             text = if (isHero) "RESUME ISSUE" else "Resume",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -711,10 +738,10 @@ fun ComicPosterCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp),
+                    .heightIn(min = 78.dp),
             ) {
                 HalftoneDotBackdrop(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.matchParentSize(),
                     dotColor = MaterialTheme.colorScheme.primary.copy(alpha = if (isDark) 0.14f else 0.09f),
                     spacingDp = 8f,
                     fadeDirection = HalftoneFadeDirection.CORNER_RADIAL,
@@ -722,9 +749,9 @@ fun ComicPosterCard(
                 )
                 Column(
                     modifier = Modifier
-                        .fillMaxSize()
+                        .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = title,

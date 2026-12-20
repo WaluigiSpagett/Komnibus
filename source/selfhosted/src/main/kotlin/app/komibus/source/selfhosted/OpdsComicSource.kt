@@ -40,20 +40,34 @@ class OpdsComicSource(
     override val capabilities: Set<SourceCapability> = setOf(
         SourceCapability.POPULAR,
         SourceCapability.LATEST,
+        SourceCapability.SEARCH,
         SourceCapability.AUTH,
     )
 
     private val leafEntriesByKey = ConcurrentHashMap<String, OpdsEntry>()
+    private val pageUrlsByFeed = ConcurrentHashMap<String, ConcurrentHashMap<Int, String>>()
 
-    override suspend fun getPopular(page: Int): PagedResult<WorkStub> = fetchCatalog(config.baseUrl)
-    override suspend fun getLatest(page: Int): PagedResult<WorkStub> = fetchCatalog(config.baseUrl)
+    override suspend fun getPopular(page: Int): PagedResult<WorkStub> = fetchCatalogPage("popular", page)
+    override suspend fun getLatest(page: Int): PagedResult<WorkStub> = fetchCatalogPage("latest", page)
     override suspend fun search(query: String, filters: FilterList, page: Int): PagedResult<WorkStub> {
-        val catalog = fetchCatalog(config.baseUrl)
+        if (page > 1) return PagedResult(emptyList(), hasNextPage = false)
+        val catalog = fetchCatalogPage("search", 1)
         val needle = query.trim().lowercase()
-        return catalog.copy(items = catalog.items.filter { it.title.lowercase().contains(needle) })
+        return catalog.copy(
+            items = catalog.items.filter { it.title.lowercase().contains(needle) },
+            hasNextPage = false,
+        )
     }
 
-    private suspend fun fetchCatalog(url: String): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
+    private suspend fun fetchCatalogPage(feedKey: String, page: Int): PagedResult<WorkStub> = withContext(Dispatchers.IO) {
+        val pageMap = pageUrlsByFeed.computeIfAbsent(feedKey) { ConcurrentHashMap() }
+        val url = if (page <= 1) {
+            pageMap.clear()
+            pageMap[1] = config.baseUrl
+            config.baseUrl
+        } else {
+            pageMap[page] ?: return@withContext PagedResult(emptyList(), hasNextPage = false)
+        }
         val feed = fetchFeed(url)
         val works = feed.entries.mapNotNull { entry ->
             val workKey = when {
@@ -74,7 +88,11 @@ class OpdsComicSource(
                 coverUrl = entry.thumbnailUrl,
             )
         }
-        PagedResult(items = works, hasNextPage = feed.nextPageUrl != null)
+        val nextUrl = feed.nextPageUrl?.takeIf { it.isNotBlank() && it != url }
+        if (nextUrl != null) {
+            pageMap[page + 1] = nextUrl
+        }
+        PagedResult(items = works, hasNextPage = nextUrl != null)
     }
 
     override suspend fun getWorkDetails(workKey: String): WorkDetails = withContext(Dispatchers.IO) {

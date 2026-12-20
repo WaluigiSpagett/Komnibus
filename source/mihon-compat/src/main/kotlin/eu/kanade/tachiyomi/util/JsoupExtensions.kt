@@ -7,5 +7,6 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
 @JvmOverloads
-fun Response.asJsoup(html: String? = null): Document =
-    Jsoup.parse(html ?: body?.string().orEmpty(), request.url.toString())
+fun Response.asJsoup(html: String? = null): Document = use { resp ->
+    Jsoup.parse(html ?: resp.body?.string().orEmpty(), resp.request.url.toString())
+}

@@ -39,12 +39,12 @@ class QuickJsComicSource(
     val manifest: QuickJsManifestDto,
     private val scriptSource: String,
     okHttpClient: OkHttpClient,
-    private val httpFetcher: (url: String, headers: Map<String, String>) -> JsHttpResponseDto = { url, headers ->
-        defaultHttpGet(sandboxedClient(okHttpClient), url, headers)
-    },
+    httpFetcher: ((url: String, headers: Map<String, String>) -> JsHttpResponseDto)? = null,
 ) : ComicSource {
 
     private val isolatedHttpClient: OkHttpClient = sandboxedClient(okHttpClient)
+    private val httpFetcher: (url: String, headers: Map<String, String>) -> JsHttpResponseDto =
+        httpFetcher ?: { url, headers -> defaultHttpGet(isolatedHttpClient, url, headers) }
     private val json = Json { ignoreUnknownKeys = true }
     private val evalMutex = Mutex()
     private val pluginStorage = ConcurrentHashMap<String, String>()
