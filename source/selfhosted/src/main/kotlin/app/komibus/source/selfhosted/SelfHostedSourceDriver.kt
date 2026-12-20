@@ -4,6 +4,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import app.komibus.core.network.HostAuthRegistry
 import app.komibus.source.api.ComicSource
 import app.komibus.source.api.ExtensionPackage
 import app.komibus.source.api.SourceDriver
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.UUID
@@ -25,6 +27,7 @@ import javax.inject.Singleton
 class SelfHostedSourceDriver @Inject constructor(
     private val dataStore: DataStore<Preferences>,
     private val okHttpClient: OkHttpClient,
+    private val hostAuthRegistry: HostAuthRegistry,
     appScope: CoroutineScope,
 ) : SourceDriver {
 
@@ -44,6 +47,9 @@ class SelfHostedSourceDriver @Inject constructor(
 
     override val installedSources: StateFlow<List<ComicSource>> = configuredServers
         .map { configs ->
+            hostAuthRegistry.replaceAll(
+                configs.map { cfg -> cfg.baseUrl to buildOriginAuthHeaders(cfg) },
+            )
             configs.map { cfg ->
                 when (cfg.kind) {
                     SelfHostedKind.KOMGA -> KomgaComicSource(cfg, okHttpClient)
@@ -52,6 +58,25 @@ class SelfHostedSourceDriver @Inject constructor(
             }
         }
         .stateIn(appScope, SharingStarted.Eagerly, emptyList())
+
+    private fun buildOriginAuthHeaders(cfg: SelfHostedServerConfig): Map<String, String> = buildMap {
+        val secret = cfg.passwordOrApiKey?.takeIf { it.isNotBlank() } ?: return@buildMap
+        val user = cfg.username?.takeIf { it.isNotBlank() }
+        when (cfg.kind) {
+            SelfHostedKind.KOMGA -> {
+                if (user != null) {
+                    put("Authorization", Credentials.basic(user, secret))
+                } else {
+                    put("X-API-Key", secret)
+                }
+            }
+            SelfHostedKind.OPDS -> {
+                if (user != null) {
+                    put("Authorization", Credentials.basic(user, secret))
+                }
+            }
+        }
+    }
 
     override val availableExtensions: StateFlow<List<ExtensionPackage>> = MutableStateFlow(emptyList())
 

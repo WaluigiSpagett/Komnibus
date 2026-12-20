@@ -24,18 +24,23 @@ object NetworkModule {
 
     @Provides
     @Singleton
-    fun provideOkHttpClient(@ApplicationContext context: Context): OkHttpClient {
+    fun provideOkHttpClient(
+        @ApplicationContext context: Context,
+        hostAuthRegistry: HostAuthRegistry,
+    ): OkHttpClient {
         val cacheDir = File(context.cacheDir, "komibus_http_cache")
         val userAgentInterceptor = Interceptor { chain ->
             val request = chain.request()
-            if (request.header("User-Agent") != null) {
+            val originAuth = hostAuthRegistry.headersFor(request.url)
+            val needsUa = request.header("User-Agent") == null
+            val missingAuth = originAuth.filterKeys { key -> request.header(key) == null }
+            if (!needsUa && missingAuth.isEmpty()) {
                 chain.proceed(request)
             } else {
-                chain.proceed(
-                    request.newBuilder()
-                        .header("User-Agent", DEFAULT_USER_AGENT)
-                        .build(),
-                )
+                val builder = request.newBuilder()
+                if (needsUa) builder.header("User-Agent", DEFAULT_USER_AGENT)
+                missingAuth.forEach { (k, v) -> builder.header(k, v) }
+                chain.proceed(builder.build())
             }
         }
 

@@ -22,6 +22,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.ByteArrayInputStream
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 @Serializable
 internal data class KomgaPageResponse<T>(
@@ -32,8 +34,10 @@ internal data class KomgaPageResponse<T>(
 @Serializable
 internal data class KomgaSeriesDto(
     val id: String,
-    val name: String,
+    val name: String = "",
+    val deleted: Boolean = false,
     val metadata: KomgaSeriesMetadataDto = KomgaSeriesMetadataDto(),
+    val booksMetadata: KomgaBooksMetadataDto = KomgaBooksMetadataDto(),
 )
 
 @Serializable
@@ -44,13 +48,23 @@ internal data class KomgaSeriesMetadataDto(
     val status: String = "",
     val readingDirection: String = "",
     val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList(),
+)
+
+@Serializable
+internal data class KomgaBooksMetadataDto(
+    val authors: List<KomgaAuthorDto> = emptyList(),
+    val tags: List<String> = emptyList(),
+    val releaseDate: String? = null,
+    val summary: String = "",
 )
 
 @Serializable
 internal data class KomgaBookDto(
     val id: String,
-    val name: String,
+    val name: String = "",
     val number: Int = 0,
+    val deleted: Boolean = false,
     val metadata: KomgaBookMetadataDto = KomgaBookMetadataDto(),
 )
 
@@ -59,12 +73,13 @@ internal data class KomgaBookMetadataDto(
     val title: String = "",
     val number: String = "",
     val numberSort: Float? = null,
+    val releaseDate: String? = null,
     val authors: List<KomgaAuthorDto> = emptyList(),
 )
 
 @Serializable
 internal data class KomgaAuthorDto(
-    val name: String,
+    val name: String = "",
     val role: String = "",
 )
 
@@ -75,15 +90,21 @@ internal data class KomgaPageDto(
 )
 
 /**
- * Native Komga REST v1 source supporting Basic Auth or X-API-Key authentication.
+ * Native Komga REST v1 source supporting Basic Auth or `X-API-Key` authentication,
+ * full multi-page book pagination, `booksMetadata` creator/year extraction, and automatic
+ * server-side `?convert=png` transcoding for non-Android image formats (TIFF, JXL, JP2, BMP).
  */
 class KomgaComicSource(
     private val config: SelfHostedServerConfig,
     private val okHttpClient: OkHttpClient,
 ) : ComicSource {
 
-    private val json = Json { ignoreUnknownKeys = true }
-    private val base = config.baseUrl.trimEnd('/')
+    private val json = Json {
+        ignoreUnknownKeys = true
+        coerceInputValues = true
+        isLenient = true
+    }
+    private val base = normalizeBaseUrl(config.baseUrl)
 
     override val id: String = "${SelfHostedSourceDriver.DRIVER_ID}:komga:${config.id}"
     override val driverId: String = SelfHostedSourceDriver.DRIVER_ID
@@ -120,21 +141,24 @@ class KomgaComicSource(
             .addQueryParameter("page", (page - 1).coerceAtLeast(0).toString())
             .addQueryParameter("size", "24")
             .addQueryParameter("sort", sort)
+            .addQueryParameter("deleted", "false")
         if (!search.isNullOrBlank()) {
             urlBuilder.addQueryParameter("search", search)
         }
         val body = executeString(urlBuilder.build().toString())
         val dto = json.decodeFromString<KomgaPageResponse<KomgaSeriesDto>>(body)
         PagedResult(
-            items = dto.content.map { series ->
-                WorkStub(
-                    sourceId = id,
-                    sourceKey = series.id,
-                    title = series.metadata.title.ifBlank { series.name },
-                    coverUrl = "$base/api/v1/series/${series.id}/thumbnail",
-                    formatHint = series.metadata.readingDirection.toKomibusFormat(),
-                )
-            },
+            items = dto.content
+                .filterNot { it.deleted }
+                .map { series ->
+                    WorkStub(
+                        sourceId = id,
+                        sourceKey = series.id,
+                        title = series.metadata.title.ifBlank { series.name },
+                        coverUrl = seriesThumbnailUrl(series.id),
+                        formatHint = series.metadata.readingDirection.toKomibusFormat(),
+                    )
+                },
             hasNextPage = !dto.last,
         )
     }
@@ -146,19 +170,41 @@ class KomgaComicSource(
             .toString()
         val body = executeString(url)
         val series = json.decodeFromString<KomgaSeriesDto>(body)
-        val thumbUrl = "$base/api/v1/series".toHttpUrl().newBuilder()
-            .addPathSegment(series.id)
-            .addPathSegment("thumbnail")
-            .build()
-            .toString()
+
+        val writers = series.booksMetadata.authors
+            .filter { it.name.isNotBlank() && it.role.lowercase() in WRITER_ROLES }
+            .map { it.name.trim() }
+            .distinct()
+        val artists = series.booksMetadata.authors
+            .filter { it.name.isNotBlank() && it.role.lowercase() in ARTIST_ROLES }
+            .map { it.name.trim() }
+            .distinct()
+        val fallbackAuthors = if (writers.isEmpty() && artists.isEmpty()) {
+            series.booksMetadata.authors.mapNotNull { it.name.trim().takeIf { n -> n.isNotEmpty() } }.distinct()
+        } else {
+            writers
+        }
+        val startYear = series.booksMetadata.releaseDate
+            ?.trim()
+            ?.take(4)
+            ?.toIntOrNull()
+            ?.takeIf { it in 1900..2100 }
+        val mergedGenres = (series.metadata.genres + series.metadata.tags + series.booksMetadata.tags)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
         WorkDetails(
             sourceId = id,
             sourceKey = series.id,
             title = series.metadata.title.ifBlank { series.name },
-            coverUrl = thumbUrl,
-            summary = series.metadata.summary.ifBlank { null },
+            coverUrl = seriesThumbnailUrl(series.id),
+            summary = series.metadata.summary.ifBlank { series.booksMetadata.summary }.ifBlank { null },
             publisher = series.metadata.publisher.ifBlank { null },
-            genres = series.metadata.genres,
+            startYear = startYear,
+            authors = fallbackAuthors,
+            artists = artists,
+            genres = mergedGenres,
             status = when (series.metadata.status.uppercase()) {
                 "ONGOING" -> PublicationStatus.ONGOING
                 "ENDED" -> PublicationStatus.COMPLETED
@@ -171,23 +217,35 @@ class KomgaComicSource(
     }
 
     override suspend fun getEntries(workKey: String): List<EntryStub> = withContext(Dispatchers.IO) {
-        val url = "$base/api/v1/series".toHttpUrl().newBuilder()
-            .addPathSegment(workKey)
-            .addPathSegment("books")
-            .addQueryParameter("size", "500")
-            .addQueryParameter("sort", "metadata.numberSort,asc")
-            .build()
-            .toString()
-        val body = executeString(url)
-        val dto = json.decodeFromString<KomgaPageResponse<KomgaBookDto>>(body)
-        dto.content.map { book ->
-            EntryStub(
-                sourceKey = book.id,
-                title = book.metadata.title.ifBlank { book.name },
-                number = book.metadata.numberSort ?: book.metadata.number.toFloatOrNull() ?: book.number.toFloat(),
-                type = EntryType.ISSUE,
-            )
+        val allEntries = mutableListOf<EntryStub>()
+        var page = 0
+        while (page < MAX_BOOK_PAGES) {
+            val url = "$base/api/v1/series".toHttpUrl().newBuilder()
+                .addPathSegment(workKey)
+                .addPathSegment("books")
+                .addQueryParameter("page", page.toString())
+                .addQueryParameter("size", BOOKS_PAGE_SIZE.toString())
+                .addQueryParameter("sort", "metadata.numberSort,asc")
+                .addQueryParameter("deleted", "false")
+                .build()
+                .toString()
+            val body = executeString(url)
+            val dto = json.decodeFromString<KomgaPageResponse<KomgaBookDto>>(body)
+            dto.content
+                .filterNot { it.deleted }
+                .forEach { book ->
+                    allEntries += EntryStub(
+                        sourceKey = book.id,
+                        title = book.metadata.title.ifBlank { book.name },
+                        number = book.metadata.numberSort ?: book.metadata.number.toFloatOrNull() ?: book.number.toFloat(),
+                        type = EntryType.ISSUE,
+                        publishedAtEpochMs = parseIsoDateToEpochMs(book.metadata.releaseDate),
+                    )
+                }
+            if (dto.last || dto.content.isEmpty()) break
+            page++
         }
+        allEntries
     }
 
     override suspend fun getPageList(entryKey: String): List<PageSource> = withContext(Dispatchers.IO) {
@@ -198,13 +256,14 @@ class KomgaComicSource(
         val body = executeString(pagesUrl.toString())
         val pages = json.decodeFromString<List<KomgaPageDto>>(body)
         pages.mapIndexed { idx, p ->
-            val pageImgUrl = pagesUrl.newBuilder()
+            val imgBuilder = pagesUrl.newBuilder()
                 .addPathSegment(p.number.toString())
-                .build()
-                .toString()
+            if (needsPngConversion(p.mediaType)) {
+                imgBuilder.addQueryParameter("convert", "png")
+            }
             PageSource(
                 index = idx,
-                imageUrl = pageImgUrl,
+                imageUrl = imgBuilder.build().toString(),
                 headers = authHeaders(),
             )
         }
@@ -223,6 +282,13 @@ class KomgaComicSource(
             )
         }
     }
+
+    private fun seriesThumbnailUrl(seriesId: String): String =
+        "$base/api/v1/series".toHttpUrl().newBuilder()
+            .addPathSegment(seriesId)
+            .addPathSegment("thumbnail")
+            .build()
+            .toString()
 
     private fun executeString(url: String): String {
         okHttpClient.newCall(buildRequest(url, acceptJson = true)).execute().use { resp ->
@@ -256,6 +322,44 @@ class KomgaComicSource(
             authHeaders().forEach { (k, v) -> builder.header(k, v) }
         }
         return builder.build()
+    }
+
+    companion object {
+        private const val BOOKS_PAGE_SIZE = 500
+        private const val MAX_BOOK_PAGES = 50
+
+        private val NATIVE_ANDROID_IMAGE_TYPES = setOf(
+            "image/jpeg",
+            "image/jpg",
+            "image/png",
+            "image/webp",
+            "image/gif",
+        )
+
+        private val WRITER_ROLES = setOf("writer", "author", "story", "script")
+        private val ARTIST_ROLES = setOf("penciller", "penciler", "inker", "colorist", "cover", "letterer", "artist", "illustrator")
+
+        internal fun normalizeBaseUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return if (trimmed.endsWith("/api/v1", ignoreCase = true)) {
+                trimmed.dropLast("/api/v1".length).trimEnd('/')
+            } else {
+                trimmed
+            }
+        }
+
+        internal fun needsPngConversion(mediaType: String): Boolean {
+            val normalized = mediaType.substringBefore(';').trim().lowercase()
+            if (normalized.isEmpty()) return false
+            return normalized !in NATIVE_ANDROID_IMAGE_TYPES
+        }
+
+        private fun parseIsoDateToEpochMs(raw: String?): Long? {
+            val text = raw?.trim()?.take(10) ?: return null
+            return runCatching {
+                LocalDate.parse(text).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            }.getOrNull()
+        }
     }
 }
 
