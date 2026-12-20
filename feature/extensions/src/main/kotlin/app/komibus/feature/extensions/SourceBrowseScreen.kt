@@ -1,5 +1,6 @@
 package app.komibus.feature.extensions
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -200,6 +201,12 @@ fun SourceBrowseScreen(
     var searchExpanded by remember { mutableStateOf(false) }
     var searchInput by remember { mutableStateOf("") }
     var showWebUrlDialog by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = searchExpanded) {
+        searchInput = ""
+        searchExpanded = false
+        viewModel.submitSearch("")
+    }
 
     val gridState = rememberLazyGridState()
     val shouldLoadMore by remember {

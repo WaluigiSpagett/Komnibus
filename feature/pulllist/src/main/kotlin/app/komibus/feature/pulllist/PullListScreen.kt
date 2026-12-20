@@ -451,7 +451,7 @@ fun PullListScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                title = { KomibusPageTitleBadge(title = "Pull List", tag = "NCBD") },
+                title = { KomibusPageTitleBadge(title = "Pull List", tag = "WEEKLY") },
                 actions = {
                     IconButton(onClick = { showAlertsSheet = true }) {
                         Icon(

@@ -91,7 +91,7 @@ object CblReadingListParser {
         val tags = buildList {
             publisherHint?.takeIf { it.isNotBlank() }?.let { add(it) }
             categoryHint?.takeIf { it.isNotBlank() && !it.equals(publisherHint, ignoreCase = true) }?.let { add(it) }
-            add("CBL")
+            add("Reading Order")
         }.distinct()
 
         val subtitle = notes?.takeIf { it.isNotBlank() }
@@ -112,6 +112,65 @@ object CblReadingListParser {
         )
     }
 
+    private val PUBLISHER_OR_SOURCE_BRACKET_NOISE = setOf(
+        "marvel", "dc", "image", "idw", "boom", "boom!", "vertigo", "valiant", "dark horse", "archie", "dynamite",
+        "marvel comics", "dc comics", "image comics", "boom! studios", "archie comics",
+        "cmro", "cbro", "uxro", "dcro", "swro", "cogu", "f4ro", "mro", "xro", "sro",
+        "mg", "cbh", "cbt", "cbr", "locg", "htlc", "tkp", "kcv", "web", "cbl",
+        "web-cbro", "web-locg", "web-kcv", "cbro-web", "comicbookherald", "comic book herald",
+    )
+
+    private val STANDALONE_ACRONYM_REGEX = Regex(
+        "(?:^|\\s)(?:CMRO|CBRO|UXRO|DCRO|SWRO|COGU|F4RO|MRO|CBH|CBT|LoCG|LOCG|HTLC|TKP|KCV|WEB-CBRO|WEB-LOCG|WEB-KCV)(?=\\s|[-–:]|$)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val BRACKETED_SOURCE_TAG_REGEX = Regex(
+        "\\s*[(\\[](?:(?:WEB[-\\s]*)?(?:LoCG|LOCG|CBRO|CMRO|UXRO|DCRO|SWRO|COGU|F4RO|MRO|CBR|CBH|CBT|MG|HTLC|KCV|CBL|TPB|OMNI|OGN|HC|SC|WEB)(?:\\s*[-–:]\\s*(?:With Events|No Events|Core|Full|Simplified))?|ComicBookHerald|Comic Book Herald|Comic Book Reading Orders|Travis Starnes|Complete Reading Order|Master Reading Order|Chronological Reading Order|Reading Order|Main Event|Core|Complete|Marvel Comics|DC Comics|Image Comics|Marvel|DC|v\\d+(?:\\.\\d+)?)[)\\]]",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val TKP_VARIANT_REGEX = Regex(
+        "\\s*\\(TKP\\s+([^)]+)\\)",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val YEAR_BRACKET_REGEX = Regex("^\\[(\\d{4}(?:\\s*[-–]\\s*(?:\\d{4}|Present))?)\\]\\s*", RegexOption.IGNORE_CASE)
+    private val LEADING_BRACKET_REGEX = Regex("^\\[([^\\]]+)\\]\\s*")
+
+    /**
+     * Converts raw community folder/subgroup names into plain, readable English labels with zero cryptic acronyms.
+     */
+    internal fun cleanFolderLabel(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val lower = trimmed.lowercase()
+        return when {
+            lower == "cmro" -> "Complete Universe Order"
+            lower == "cbro" -> "Chronological Orders"
+            lower == "web-cbro" -> "Essential Orders"
+            lower == "cbro - with events" -> "With Tie-In Events"
+            lower == "cbh" -> "Featured Orders"
+            lower == "cbt" -> "Curated Orders"
+            lower == "locg" -> "Community Orders"
+            lower == "uxro" -> "X-Men Chronology"
+            lower == "dcro" -> "DC Chronology"
+            lower == "swro" -> "Star Wars Timeline"
+            lower == "cogu" -> "Universe Guide"
+            lower == "mg" -> "Era Guides"
+            lower == "htlc" -> "Beginner Guides"
+            else -> {
+                var s = trimmed
+                    .replace(Regex("\\bANAD\\b"), "All-New, All-Different")
+                    .replace(STANDALONE_ACRONYM_REGEX, " ")
+                s = BRACKETED_SOURCE_TAG_REGEX.replace(s, "")
+                s = s.replace(Regex("\\s{2,}"), " ")
+                    .trim(' ', '-', '–', ':')
+                s
+            }
+        }
+    }
+
     internal fun cleanDisplayTitle(raw: String): String {
         var s = raw
             .removeSuffix(".cbl")
@@ -119,34 +178,50 @@ object CblReadingListParser {
             .replace('_', ' ')
             .trim()
 
-        // Extract leading year bracket e.g. "[2006-2007] Civil War" -> move cleanly to end "(2006–2007)"
         var trailingYear: String? = null
-        val leadingYearMatch = Regex("^\\[(\\d{4}(?:\\s*[-–]\\s*\\d{4})?)\\]\\s*").find(s)
-        if (leadingYearMatch != null) {
-            trailingYear = leadingYearMatch.groupValues[1].replace("-", "–").replace(Regex("\\s+"), "")
-            s = s.removeRange(leadingYearMatch.range).trim()
-        }
+        var charPrefix: String? = null
 
-        // Convert "[Spider-Man] 34 - Civil War" -> "Spider-Man: Civil War"
-        val charPrefixMatch = Regex("^\\[([^\\]]+)\\]\\s*(?:\\d+[a-zA-Z]?\\s*[-–:.]\\s*)?(.+)$").find(s)
-        if (charPrefixMatch != null) {
-            val prefix = charPrefixMatch.groupValues[1].trim()
-            val rest = charPrefixMatch.groupValues[2].trim()
-            val isPublisherNoise = prefix.equals("Marvel", true) ||
-                prefix.equals("DC", true) ||
-                prefix.equals("Image", true) ||
-                prefix.equals("Marvel Comics", true) ||
-                prefix.equals("DC Comics", true)
-            s = if (isPublisherNoise) {
-                rest
-            } else if (rest.startsWith(prefix, ignoreCase = true)) {
-                rest
-            } else {
-                "$prefix: $rest"
+        // Peel off any leading brackets in order, e.g. "[DC Comics] [2024-2026] Title" or "[Spider-Man] 34 - Civil War"
+        var guard = 0
+        while (guard++ < 4) {
+            val yearMatch = YEAR_BRACKET_REGEX.find(s)
+            if (yearMatch != null) {
+                if (trailingYear == null) {
+                    trailingYear = yearMatch.groupValues[1]
+                        .replace("-", "–")
+                        .replace(Regex("\\s+"), "")
+                }
+                s = s.removeRange(yearMatch.range).trim()
+                continue
             }
+            val bracketMatch = LEADING_BRACKET_REGEX.find(s)
+            if (bracketMatch != null) {
+                val content = bracketMatch.groupValues[1].trim()
+                val rest = s.removeRange(bracketMatch.range).trim()
+                if (rest.isEmpty()) break
+                if (content.lowercase() in PUBLISHER_OR_SOURCE_BRACKET_NOISE) {
+                    s = rest
+                    continue
+                }
+                if (charPrefix == null) {
+                    charPrefix = content
+                    s = rest.replace(Regex("^\\d+[a-zA-Z]?\\s*[-–:.]\\s*"), "").trim()
+                    continue
+                }
+            }
+            break
         }
 
-        // Strip leading publisher/order prefixes like "DC - 2011 - Flashpoint" or "01. Batman"
+        // Also handle inline year brackets like "Green Lantern [2023-2024] Dawn of DC"
+        val inlineYearMatch = Regex("\\s*\\[(\\d{4}(?:\\s*[-–]\\s*(?:\\d{4}|Present))?)\\]\\s*", RegexOption.IGNORE_CASE).find(s)
+        if (inlineYearMatch != null) {
+            if (trailingYear == null) {
+                trailingYear = inlineYearMatch.groupValues[1].replace("-", "–").replace(Regex("\\s+"), "")
+            }
+            s = s.replaceRange(inlineYearMatch.range, " ").trim()
+        }
+
+        // Strip leading publisher/year prefixes like "DC - 2011 - Flashpoint" or "1939-1956 Part 1.1 ..."
         val pubYearPrefix = Regex("^(?:Marvel|DC|Image|Dark Horse|IDW|Valiant)\\s*[-–:]\\s*(\\d{4}(?:[-–]\\d{4})?)\\s*[-–:]\\s*", RegexOption.IGNORE_CASE).find(s)
         if (pubYearPrefix != null) {
             if (trailingYear == null) {
@@ -154,21 +229,42 @@ object CblReadingListParser {
             }
             s = s.removeRange(pubYearPrefix.range).trim()
         }
-        s = s.replace(Regex("^(?:Part\\s+)?\\d{1,3}\\s*[.\\-–:]\\s*", RegexOption.IGNORE_CASE), "")
+        val bareYearPrefix = Regex("^(\\d{4}[-–]\\d{4})\\s+").find(s)
+        if (bareYearPrefix != null) {
+            if (trailingYear == null) {
+                trailingYear = bareYearPrefix.groupValues[1].replace("-", "–")
+            }
+            s = s.removeRange(bareYearPrefix.range).trim()
+        }
+        s = s.replace(Regex("^\\d{1,3}\\s*[.\\-–:]\\s*"), "")
 
-        // Strip clunky source/archive tags like (LoCG), (CBRO), (CMRO), (Marvel Comics), (Complete Reading Order), [Web]
-        val noiseTagRegex = Regex(
-            "\\s*[(\\[](?:LoCG|CBRO|CMRO|CBR|CBH|ComicBookHerald|Comic Book Herald|Web|Complete|Complete Reading Order|Reading Order|Main Event|Core|Marvel Comics|DC Comics|Image Comics|Marvel|DC|v\\d+(?:\\.\\d+)?)[)\\]]",
-            RegexOption.IGNORE_CASE,
-        )
+        // Clean "(TKP Full)" -> "(Full)", "(TKP No-Optionals)" -> "(Core Only)"
+        s = TKP_VARIANT_REGEX.replace(s) { m ->
+            val inner = m.groupValues[1].trim()
+            if (inner.equals("No-Optionals", ignoreCase = true)) " (Core Only)" else " ($inner)"
+        }
+
+        // Strip bracketed/parenthesized source tags & acronyms like (LoCG), (WEB-CBRO), (CMRO), (UXRO), (MG), (CBH), (CBT), (HTLC)
         var prev: String
         do {
             prev = s
-            s = noiseTagRegex.replace(s, "").trim()
+            s = BRACKETED_SOURCE_TAG_REGEX.replace(s, "").trim()
         } while (s != prev)
+
+        // Expand ANAD and strip standalone source acronyms like "CMRO Core Reading Order-Part 01"
+        s = s.replace(Regex("\\bANAD\\b"), "All-New, All-Different")
+        s = STANDALONE_ACRONYM_REGEX.replace(s, " ")
+        s = s.replace(Regex("(?i)\\s*no events\\b"), " (No Events)")
+        s = s.replace(Regex("(?i)\\s*with events\\b"), " (With Events)")
+        s = s.replace(Regex("-Part\\s*", RegexOption.IGNORE_CASE), " — Part ")
+        s = s.replace(Regex("\\(\\s*\\)|\\[\\s*\\]"), "")
 
         s = s.replace(Regex("\\s{2,}"), " ")
             .trim(' ', '-', '–', ':')
+
+        if (charPrefix != null && !s.startsWith(charPrefix, ignoreCase = true)) {
+            s = "$charPrefix: $s"
+        }
 
         if (trailingYear != null && !s.contains(trailingYear.take(4))) {
             s = "$s ($trailingYear)"

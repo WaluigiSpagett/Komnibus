@@ -30,7 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.navigation.NavDestination.Companion.hasRoute
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -128,12 +127,12 @@ fun KomibusRoot() {
         currentDestination?.hasRoute<MigrateWorkRoute>() == true
 
     fun navigateTopLevel(route: Any) {
+        if (currentDestination?.hasRoute(route::class) == true) return
+        if (route == HomeRoute && navController.popBackStack<HomeRoute>(inclusive = false)) {
+            return
+        }
         navController.navigate(route) {
-            popUpTo(navController.graph.findStartDestination().id) {
-                saveState = true
-            }
             launchSingleTop = true
-            restoreState = true
         }
     }
 

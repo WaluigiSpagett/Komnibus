@@ -90,6 +90,82 @@ class BuiltInGuidesAndCalendarTest {
     }
 
     @Test
+    fun `strips cryptic reading order acronyms from titles and folder labels`() {
+        assertEquals(
+            "Core Reading Order — Part 01",
+            CblReadingListParser.cleanDisplayTitle("[Marvel] CMRO Core Reading Order-Part 01.cbl"),
+        )
+        assertEquals(
+            "Aquaman (No Events)",
+            CblReadingListParser.cleanDisplayTitle("[DC Comics] Aquaman no events (WEB-CBRO).cbl"),
+        )
+        assertEquals(
+            "X-Men Era One The Silver Age (1963–1974)",
+            CblReadingListParser.cleanDisplayTitle("[1963-1974] X-Men Era One The Silver Age (UXRO).cbl"),
+        )
+        assertEquals(
+            "Absolute Universe (2024–2026)",
+            CblReadingListParser.cleanDisplayTitle("[DC Comics] [2024-2026] Absolute Universe (CBH).cbl"),
+        )
+        assertEquals(
+            "Blood Hunt (2024)",
+            CblReadingListParser.cleanDisplayTitle("[Marvel] [2024] Blood Hunt (CBT).cbl"),
+        )
+        assertEquals(
+            "Part 1.1 Birth of a Superhero (1939–1956)",
+            CblReadingListParser.cleanDisplayTitle("[Marvel] 1939-1956 Part 1.1 Birth of a Superhero (MG).cbl"),
+        )
+        assertEquals(
+            "Teenage Mutant Ninja Turtles (2011–Present)",
+            CblReadingListParser.cleanDisplayTitle("[IDW] [2011-Present] Teenage Mutant Ninja Turtles (HTLC).cbl"),
+        )
+        assertEquals(
+            "Invincible Universe",
+            CblReadingListParser.cleanDisplayTitle("[Image] Invincible Universe (WEB-KCV).cbl"),
+        )
+        assertEquals(
+            "Buffy The Vampire Slayer - Hellmouth (2019–2020)",
+            CblReadingListParser.cleanDisplayTitle("[LOCG] [2019-2020] Buffy The Vampire Slayer - Hellmouth.cbl"),
+        )
+        assertEquals(
+            "Complete Universe Order",
+            CblReadingListParser.cleanFolderLabel("CMRO"),
+        )
+        assertEquals(
+            "Chronological Orders",
+            CblReadingListParser.cleanFolderLabel("CBRO"),
+        )
+        assertEquals(
+            "With Tie-In Events",
+            CblReadingListParser.cleanFolderLabel("CBRO - With Events"),
+        )
+        assertEquals(
+            "2015-2018 All-New, All-Different Marvel",
+            CblReadingListParser.cleanFolderLabel("2015-2018 ANAD Marvel"),
+        )
+
+        val cmroEntry = BuiltInGuidesDirectory.toDirectoryEntry(
+            "Marvel/Master Reading Order/CMRO/Core/[Marvel] CMRO Core Reading Order-Part 01.cbl",
+        )
+        assertEquals("Complete Universe Order", cmroEntry?.subgroup)
+        assertFalse(cmroEntry?.title.orEmpty().contains("CMRO", ignoreCase = true))
+        assertFalse(cmroEntry?.category.orEmpty().contains("CMRO", ignoreCase = true))
+    }
+
+    @Test
+    fun `curated offline reading orders cover expanded events and characters cleanly`() {
+        val packs = BuiltInGuidesDirectory.CURATED_PACKS
+        assertTrue("Expected at least 30 curated packs, got ${packs.size}", packs.size >= 30)
+        assertEquals(packs.size, packs.map { it.first.id }.toSet().size)
+        val bannedAcronyms = Regex("\\b(CMRO|CBRO|UXRO|DCRO|SWRO|COGU|LOCG|CBH|CBT|HTLC|NCBD)\\b", RegexOption.IGNORE_CASE)
+        for ((entry, pack) in packs) {
+            assertTrue("Pack ${entry.id} must have issues", pack.items.isNotEmpty())
+            assertFalse("Entry title has cryptic acronym: ${entry.title}", bannedAcronyms.containsMatchIn(entry.title))
+            assertFalse("Subgroup has cryptic acronym: ${entry.subgroup}", bannedAcronyms.containsMatchIn(entry.subgroup))
+        }
+    }
+
+    @Test
     fun `parses AniList upcoming NOT_YET_RELEASED manga with startDate`() {
         val raw = """
             {

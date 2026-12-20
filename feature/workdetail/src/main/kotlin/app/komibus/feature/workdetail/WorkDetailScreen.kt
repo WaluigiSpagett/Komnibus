@@ -67,9 +67,11 @@ import app.komibus.core.model.ComicFormatClassifier
 import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
 import app.komibus.core.model.Work
+import app.komibus.core.network.NetworkConnectivityObserver
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -99,7 +101,16 @@ data class WorkDetailUiState(
     val work: Work? = null,
     val entries: List<Entry> = emptyList(),
     val isOfflineLocalSource: Boolean = false,
-)
+    val isOffline: Boolean = false,
+    val showAllWhenOffline: Boolean = false,
+) {
+    val visibleEntries: List<Entry>
+        get() = if (isOffline && !isOfflineLocalSource && !showAllWhenOffline) {
+            entries.filter { it.downloadState == DownloadState.DOWNLOADED }
+        } else {
+            entries
+        }
+}
 
 @HiltViewModel
 class WorkDetailViewModel @Inject constructor(
@@ -107,12 +118,25 @@ class WorkDetailViewModel @Inject constructor(
     private val workDao: WorkDao,
     private val entryDao: EntryDao,
     private val downloadManager: KomibusDownloadManager,
+    private val connectivityObserver: NetworkConnectivityObserver,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(WorkDetailUiState())
     val uiState: StateFlow<WorkDetailUiState> = _uiState.asStateFlow()
 
     private var loadedKey: String? = null
+
+    init {
+        viewModelScope.launch {
+            connectivityObserver.isOnline.collect { online ->
+                _uiState.update { it.copy(isOffline = !online) }
+            }
+        }
+    }
+
+    fun toggleShowAllWhenOffline() {
+        _uiState.update { it.copy(showAllWhenOffline = !it.showAllWhenOffline) }
+    }
 
     fun load(sourceId: String, workKey: String) {
         val composite = "$sourceId::$workKey"
@@ -153,6 +177,11 @@ class WorkDetailViewModel @Inject constructor(
                 val existingEntries = entryDao.observeEntriesForWork(workId).firstOrNull()
                     ?.associateBy { it.sourceKey }
                     ?: emptyMap()
+
+                if (!connectivityObserver.isOnline.value && !isLocal && existingWork != null) {
+                    _uiState.update { it.copy(isLoading = false, error = null) }
+                    return@runCatching
+                }
 
                 val details = source.getWorkDetails(workKey)
                 val now = System.currentTimeMillis()
@@ -223,7 +252,11 @@ class WorkDetailViewModel @Inject constructor(
                 }
                 _uiState.update { it.copy(isLoading = false, error = null) }
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load series.") }
+                if (!connectivityObserver.isOnline.value && !isLocal && _uiState.value.work != null) {
+                    _uiState.update { it.copy(isLoading = false, error = null) }
+                } else {
+                    _uiState.update { it.copy(isLoading = false, error = err.message ?: "Failed to load series.") }
+                }
             }
         }
     }
@@ -525,7 +558,7 @@ fun WorkDetailScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
-                                        val firstUnread = state.entries.firstOrNull { !it.isRead } ?: state.entries.firstOrNull()
+                                        val firstUnread = state.visibleEntries.firstOrNull { !it.isRead } ?: state.visibleEntries.firstOrNull()
                                         if (firstUnread != null) {
                                             Button(
                                                 onClick = {
@@ -618,16 +651,54 @@ fun WorkDetailScreen(
                         }
                     }
 
+                    if (state.isOffline && !state.isOfflineLocalSource) {
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.CloudOff,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = if (state.showAllWhenOffline) {
+                                            "Offline — showing all chapters"
+                                        } else {
+                                            "Offline — showing downloaded issues only"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = viewModel::toggleShowAllWhenOffline) {
+                                        Text(if (state.showAllWhenOffline) "Downloaded" else "Show All", maxLines = 1, softWrap = false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Text(
-                            text = "Issues & Chapters (${state.entries.size})",
+                            text = "Issues & Chapters (${state.visibleEntries.size})",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                         )
                     }
 
-                    items(state.entries, key = { it.id }) { entry ->
+                    items(state.visibleEntries, key = { it.id }) { entry ->
                         ListItem(
                             modifier = Modifier.clickable {
                                 val w = work ?: return@clickable

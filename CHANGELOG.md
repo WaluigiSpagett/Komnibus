@@ -2,6 +2,16 @@
 
 All notable changes to **Komibus** are documented in this file.
 
+## [1.0.2] - 2026-12-20
+
+### Added & Improved
+- **Automatic Offline Downloaded-Only Mode**: Added reactive network connectivity detection (`NetworkConnectivityObserver`) across Home, Library, and Work Detail. When there is no internet connection, Komibus automatically filters to downloaded and local offline comics with an inline Offline banner and one-tap **Show All / Downloaded** toggle (plus a **Downloaded** filter chip in Library that works anytime). Cached downloaded series open cleanly offline without network error banners.
+- **Massively Expanded Reading Orders (32 Built-In Curated Runs)**: Added 19 new handcrafted offline reading guides covering iconic events & character histories across Marvel, DC, Image, Dark Horse, Star Wars, and IDW — including *Civil War*, *The Infinity Gauntlet*, *Annihilation*, *Wolverine*, *Thor: God Butcher to War of the Realms*, *Moon Knight*, *Venom: Lethal Protector to King in Black*, *Fantastic Four: Solve Everything*, *Crisis on Infinite Earths*, *Flashpoint*, *Wonder Woman*, *The Flash*, *Nightwing*, *DCeased*, *Watchmen*, *Saga*, *Hellboy*, *Star Wars: Darth Vader*, and *Teenage Mutant Ninja Turtles (IDW)*.
+- **Clean, Plain-English Reading Guide Titles & Labels (Zero Cryptic Acronyms)**: Stripped obscure community abbreviations (`CMRO`, `CBRO`, `WEB-CBRO`, `UXRO`, `DCRO`, `SWRO`, `COGU`, `MG`, `CBH`, `CBT`, `LOCG`, `HTLC`, `TKP`, `WEB-KCV`, `ANAD`) from both guide titles and folder/subgroup labels, bumped the directory cache (`v4`) so existing installs refresh immediately, and replaced the `NCBD` Pull List header tag with `WEEKLY`.
+
+### Fixed
+- **Step-by-Step Back Navigation**: Pressing Back now moves back one step at a time instead of jumping straight to the Home screen — both across tabs (`Sources → Guides → Library → Home`), inside Reading Guides hierarchy (`Search → Subgroup → Section → Publisher → All Publishers`), inside Source Browse search bars, and inside Library Migration multi-select mode.
+
 ## [1.0.1] - 2026-12-20
 
 ### Changed & Improved

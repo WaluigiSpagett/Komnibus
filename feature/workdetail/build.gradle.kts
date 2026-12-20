@@ -31,6 +31,7 @@ android {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:database"))
+    implementation(project(":core:network"))
     implementation(project(":core:ui"))
     implementation(project(":source:api"))
     implementation(project(":engine:downloader"))

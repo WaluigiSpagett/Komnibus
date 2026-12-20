@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Palette
@@ -38,6 +39,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -73,12 +75,14 @@ import app.komibus.core.datastore.UserPreferencesRepository
 import app.komibus.core.model.AppVisualStyle
 import app.komibus.core.model.ComicFormat
 import app.komibus.core.model.DarkThemePalette
+import app.komibus.core.model.DownloadState
 import app.komibus.core.model.Entry
 import app.komibus.core.model.LightThemePalette
 import app.komibus.core.model.PullReleaseItem
 import app.komibus.core.model.ReadingGuide
 import app.komibus.core.model.ThemeColorMode
 import app.komibus.core.model.Work
+import app.komibus.core.network.NetworkConnectivityObserver
 import app.komibus.core.ui.components.AppearanceBottomSheet
 import app.komibus.core.ui.components.ComicPaperBackdrop
 import app.komibus.core.ui.components.ComicPosterCard
@@ -92,6 +96,7 @@ import app.komibus.core.ui.components.KomibusBrandWordmark
 import app.komibus.core.ui.components.KomibusEmptyStateCard
 import app.komibus.core.ui.components.SectionHeader
 import app.komibus.engine.resolver.GuideCoverResolver
+import app.komibus.source.api.SourceCapability
 import app.komibus.source.api.SourceRegistry
 import app.komibus.source.api.WorkStub
 import coil3.compose.AsyncImage
@@ -127,6 +132,7 @@ data class HomeUiState(
     val pinnedGuides: List<ReadingGuide> = emptyList(),
     val discoveredWorks: List<WorkStub> = emptyList(),
     val activeSourceCount: Int = 0,
+    val isOffline: Boolean = false,
     val preferences: UserPreferences = UserPreferences(),
 )
 
@@ -139,6 +145,7 @@ class HomeViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val sourceRegistry: SourceRegistry,
     private val guideCoverResolver: GuideCoverResolver,
+    connectivityObserver: NetworkConnectivityObserver,
 ) : ViewModel() {
 
     private val discoveredWorks = MutableStateFlow<List<WorkStub>>(emptyList())
@@ -169,8 +176,21 @@ class HomeViewModel @Inject constructor(
             sourceRegistry.sources,
             discoveredWorks,
             preferencesRepository.preferences,
-        ) { s, d, prefs -> Triple(s.size, d, prefs) },
-    ) { entries, libraryWorks, releases, (pinnedGuides, allGuides, boundItems), (sourceCount, discovered, prefs) ->
+            connectivityObserver.isOnline,
+        ) { s, d, prefs, online -> listOf(s, d, prefs, online) },
+    ) { entries, libraryWorks, releases, (pinnedGuides, allGuides, boundItems), meta ->
+        @Suppress("UNCHECKED_CAST")
+        val activeSources = meta[0] as List<app.komibus.source.api.ComicSource>
+        @Suppress("UNCHECKED_CAST")
+        val discovered = meta[1] as List<WorkStub>
+        val prefs = meta[2] as UserPreferences
+        val isOnline = meta[3] as Boolean
+        val sourceCount = activeSources.size
+        val localSourceIds = activeSources
+            .filter { SourceCapability.OFFLINE_LOCAL in it.capabilities }
+            .map { it.id }
+            .toSet()
+
         val worksById: Map<String, Work> = libraryWorks.associate { it.id to it.toDomain() }
         val guidesById = allGuides.associate { it.id to it.toDomain() }
         val boundByEntryId = boundItems.mapNotNull { item ->
@@ -178,28 +198,45 @@ class HomeViewModel @Inject constructor(
         }.toMap()
         val pullItems = selectHomePullHighlights(releases.map { it.toDomain() })
 
+        val allContinueItems = entries.mapNotNull { e ->
+            val domainEntry = e.toDomain()
+            val work = worksById[domainEntry.workId] ?: return@mapNotNull null
+            val boundGuideItem = boundByEntryId[domainEntry.id]
+            val parentGuide = boundGuideItem?.let { guidesById[it.guideId] }
+            val effectiveCover = work.coverUrl?.takeIf { it.isNotBlank() }
+                ?: parentGuide?.coverUrl?.takeIf { it.isNotBlank() }
+            ContinueReadingItem(
+                entry = domainEntry,
+                sourceId = work.sourceId,
+                workTitle = work.title,
+                coverUrl = effectiveCover,
+                guideId = parentGuide?.id,
+                guideItemId = boundGuideItem?.id,
+                guideTitle = parentGuide?.title,
+            )
+        }
+        val visibleContinue = if (isOnline) {
+            allContinueItems
+        } else {
+            allContinueItems.filter { item ->
+                item.entry.downloadState == DownloadState.DOWNLOADED ||
+                    item.sourceId in localSourceIds ||
+                    item.sourceId.startsWith("local:")
+            }
+        }
+        val visibleDiscovered = if (isOnline) {
+            discovered
+        } else {
+            discovered.filter { it.sourceId in localSourceIds || it.sourceId.startsWith("local:") }
+        }
+
         HomeUiState(
-            continueReading = entries.mapNotNull { e ->
-                val domainEntry = e.toDomain()
-                val work = worksById[domainEntry.workId] ?: return@mapNotNull null
-                val boundGuideItem = boundByEntryId[domainEntry.id]
-                val parentGuide = boundGuideItem?.let { guidesById[it.guideId] }
-                val effectiveCover = work.coverUrl?.takeIf { it.isNotBlank() }
-                    ?: parentGuide?.coverUrl?.takeIf { it.isNotBlank() }
-                ContinueReadingItem(
-                    entry = domainEntry,
-                    sourceId = work.sourceId,
-                    workTitle = work.title,
-                    coverUrl = effectiveCover,
-                    guideId = parentGuide?.id,
-                    guideItemId = boundGuideItem?.id,
-                    guideTitle = parentGuide?.title,
-                )
-            },
-            pullDrops = pullItems,
+            continueReading = visibleContinue,
+            pullDrops = if (isOnline) pullItems else emptyList(),
             pinnedGuides = pinnedGuides.map { it.toDomain() },
-            discoveredWorks = discovered,
+            discoveredWorks = visibleDiscovered,
             activeSourceCount = sourceCount,
+            isOffline = !isOnline,
             preferences = prefs,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeUiState())
@@ -325,6 +362,38 @@ fun HomeScreen(
                 contentPadding = PaddingValues(top = 4.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (state.isOffline) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudOff,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Offline Mode — showing downloaded & local comics",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
                 item {
                     SectionHeader(title = "Continue Reading")
                     if (state.continueReading.isEmpty()) {

@@ -1,5 +1,6 @@
 package app.komibus.feature.library
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -261,6 +262,10 @@ fun LibraryMigrationHubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showBatchConfigSheet by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = state.isSelectionMode && !state.isBatchRunning) {
+        viewModel.clearSelection()
+    }
 
     Scaffold(
         topBar = {

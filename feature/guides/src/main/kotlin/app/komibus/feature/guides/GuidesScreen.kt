@@ -1,6 +1,7 @@
 package app.komibus.feature.guides
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -494,6 +495,20 @@ fun GuidesScreen(
     var showImportDialog by remember { mutableStateOf(false) }
 
     val importedGuideIds = remember(guides) { guides.map { it.id }.toSet() }
+
+    val canStepBackInGuides = catalogState.searchQuery.isNotBlank() ||
+        (catalogState.selectedTab == GuidesTab.CATALOG && catalogState.browsePublisher != null) ||
+        catalogState.selectedTab == GuidesTab.MY_GUIDES
+
+    BackHandler(enabled = canStepBackInGuides) {
+        when {
+            catalogState.searchQuery.isNotBlank() -> viewModel.updateSearchQuery("")
+            catalogState.selectedTab == GuidesTab.CATALOG && catalogState.browsePublisher != null -> {
+                viewModel.browseBackOneLevel()
+            }
+            catalogState.selectedTab == GuidesTab.MY_GUIDES -> viewModel.selectTab(GuidesTab.CATALOG)
+        }
+    }
 
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),

@@ -110,6 +110,9 @@ interface EntryDao {
 
     @Query("SELECT * FROM entries WHERE id = :entryId")
     suspend fun getById(entryId: String): EntryEntity?
+
+    @Query("SELECT DISTINCT workId FROM entries WHERE downloadState = 'DOWNLOADED'")
+    fun observeDownloadedWorkIds(): Flow<List<String>>
 }
 
 @Dao

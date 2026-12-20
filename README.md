@@ -17,16 +17,16 @@ Komibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial 
 
 ### 1. Cross-Series Reading Guides (1,700+ Built-In Orders + Editorial Discovery)
 Stop juggling browser tabs to figure out what issue to read next in a crossover event or 40-year character history.
-- **Editorial Reading Guides Magazine**: Not sure what to read tonight? Flip through **13 curated Staff-Pick Runs** in the Spotlight Hero Banner, filter **Browse Runs by Vibe** (*Modern Entry*, *Street-Level Noir*, *Cosmic & Sci-Fi*, *Iconic Events*, *Indie Masterpieces*), and read punchy **"Why You Should Read It"** pitches before diving in.
-- **1,700+ Searchable Community Reading Orders**: Browse by **Publisher → Section → Character / Event** (Marvel, DC, Image, Dark Horse, Star Wars, IDW, Valiant, Boom!, Indie & more) or import any `.cbl` (ComicBookLover) or JSON reading list directly.
+- **Editorial Reading Guides Magazine**: Not sure what to read tonight? Flip through **32 curated Staff-Pick Runs** in the Spotlight Hero Banner (covering Marvel, DC, Image, Dark Horse, Star Wars, and IDW events & character histories — all available offline), filter **Browse Runs by Vibe** (*Modern Entry*, *Street-Level Noir*, *Cosmic & Sci-Fi*, *Classic Origins*, *Mega Event*), and read punchy **"Why You Should Read It"** pitches before diving in.
+- **1,700+ Searchable Community Reading Orders**: Browse cleanly titled orders with zero cryptic acronyms by **Publisher → Section → Character / Event** (Marvel, DC, Image, Dark Horse, Star Wars, IDW, Valiant, Boom!, Indie & more) or import any `.cbl` or JSON reading list directly.
 - **Cross-Source Waterfall Resolver**: Tap any issue in a Reading Guide and Komibus automatically finds it across your **Library, local CBZ/CBR/CB7/PDF folders, Komga/OPDS servers, and installed sources** — even when an event jumps between completely different series.
 - **Seamless "Next in Event" Flow & Continue Reading Continuity**: Finish the last page of an issue launched from a guide and Komibus automatically checks off the step, resolves the next issue in the event, and transitions straight into it. Active Reading Orders carry their **cover artwork and `ORDER` badge** right into **Continue Reading**, plus a **Core Only** toggle if you want to skip tie-ins.
 
-### 2. On-Device Neural Smart Panel Auto-Read (`onnx-yolo13n-v2`)
+### 2. On-Device Neural Smart Panel Auto-Read (`onnx-yolo13n-v3`)
 Cinema-grade, panel-by-panel guided reading on **any** comic, manga, or graphic novel — 100% offline on your phone.
-- **Bundled Apache-2.0 Neural Detector**: Ships with an on-device **YOLO13n comic-panel & speech-bubble ONNX model** (~34–45 ms CPU inference per page) benchmarked across **129 real modern & classic comic pages** — handling borderless modern spreads, dark gutters, diagonal panels, corner insets, and vintage Golden/Silver Age scans without giant full-page wrapper glitches or duplicate overlapping boxes.
+- **Bundled Apache-2.0 Neural Detector**: Ships with an on-device **YOLO13n comic-panel & speech-bubble ONNX model** (~34–45 ms CPU inference per page) benchmarked across **129 real modern & classic comic pages** — handling borderless modern spreads, dark gutters, diagonal panels, corner insets, and vintage Golden/Silver Age scans with wide, breathing panel framing so dialogue, SFX, and edge artwork never get clipped.
 - **Recursive X-Y Reading Order (LTR & RTL)**: Automatically computes authentic comic (left-to-right) and manga (right-to-left) reading order across nested rows and columns.
-- **Interactive Panel Map & Focus Scrim**: Tap once for a dimmed focus frame around the active panel, tap **MAP** to view numbered bounding boxes across the whole page and jump straight to any panel, or toggle full-page overview anytime.
+- **Clean Shadowless Framing & Interactive Panel Map**: Smooth camera zoom onto each panel without dark background shadows, tap **MAP** to view numbered bounding boxes across the whole page and jump straight to any panel, or toggle full-page overview anytime.
 - **Instant Cache + Fallback + Custom Models**: Results cache in SQLite for instant re-opens, fall back cleanly to a pure-Kotlin CV gutter detector when desired, and support loading custom `.onnx` panel models or JSON sidecars in Reader Settings.
 
 ---
@@ -49,10 +49,10 @@ Grab the latest signed APK from [**GitHub Releases**](https://github.com/Waluigi
 
 | Device Architecture | Recommended APK |
 | :--- | :--- |
-| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komibus-v1.0.1-arm64-v8a.apk` |
-| Older 32-bit ARM devices | `komibus-v1.0.1-armeabi-v7a.apk` |
-| Emulators / x86_64 Chromebooks | `komibus-v1.0.1-x86_64.apk` |
-| Unsure | `komibus-v1.0.1-universal.apk` |
+| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komibus-v1.0.2-arm64-v8a.apk` |
+| Older 32-bit ARM devices | `komibus-v1.0.2-armeabi-v7a.apk` |
+| Emulators / x86_64 Chromebooks | `komibus-v1.0.2-x86_64.apk` |
+| Unsure | `komibus-v1.0.2-universal.apk` |
 
 Verify checksums against the attached `SHA256SUMS.txt`.
 
@@ -69,8 +69,9 @@ Verify checksums against the attached `SHA256SUMS.txt`.
 - **Comic Hero Mode**: Full-canvas Ben-Day halftone paper backdrops, crisp ink frames, masthead badges, and **13 distinct pulp palettes** (**6 Light** + **7 Dark**, including *Four-Color Classic*, *Brooding on Gargoyles*, and *Blind Justice Alley*).
 - **Clean Material 3 Mode**: Minimalist, calm surfaces with zero comic ornaments and optional Material You wallpaper Dynamic Color.
 
-### Full-Year Pull List Calendar & Release Alerts
-- Live NCBD + AniList upcoming comic & manga release calendar across the year with month jump pills, series/character/creator/publisher following, and opt-in release-day notifications.
+### Full-Year Pull List Calendar, Offline Mode & Release Alerts
+- Live Weekly Comic + AniList upcoming release calendar across the year with month jump pills, series/character/creator/publisher following, and opt-in release-day notifications.
+- **Automatic Offline Mode**: When you lose internet access, Home, Library, and Series pages automatically filter down to your downloaded and local offline comics (with a one-tap **Show All** toggle).
 
 ### Extension-Agnostic Multi-Source Engine & Library Migration
 - **Local Archives (`:source:local`)**: `.cbz`, `.cbr`, `.cb7`, `.pdf`, Android SAF folder scanning, `ComicInfo.xml` metadata extraction, natural page sorting, and cover thumbnail caching.
