@@ -2,6 +2,22 @@
 
 All notable changes to **Komibus** are documented in this file.
 
+## [1.0.1] - 2026-12-20
+
+### Changed & Improved
+- **Light Mode Hero Default**: Fresh installs now launch directly into **Comic Hero Light (Four-Color Classic)** by default (still switchable live anytime to Dark Hero or Clean Material 3).
+- **Popular DC & Marvel Pull List on Home**: "This Week on Your Pull List" now highlights this week's flagship DC & Marvel releases with cover artwork first (instead of far-future/obscure drops), while keeping your own followed Pull List rules at the very top.
+- **Wider, Shadowless Smart Panel Auto-Read (`onnx-yolo13n-v3`)**: Removed the dark surrounding focus-scrim shadow overlay and widened panel detection & camera framing heuristics (softer 0.24 confidence threshold, outward panel breathing margin, broader speech-bubble expansion, wider `0.86x/0.78x` camera framing with page-edge pan clamping, and `2.85x` max zoom) so dialogue, SFX, and edge artwork stay natural and unclipped.
+
+### Fixed
+- **Komga REST v1 Hardening (6 Fixes)**:
+  - Added origin-scoped `HostAuthRegistry` so Coil 3 loads authenticated Komga & OPDS/Kavita cover thumbnails without `401 Unauthorized` (strictly scoped to exact `scheme + host + port`).
+  - Enabled `coerceInputValues` & `isLenient` JSON parsing so null Komga metadata fields never throw `SerializationException`.
+  - Paginated `getEntries()` across all book pages (fixes truncation on series with >500 books).
+  - Extracted `booksMetadata` writers, artists, `startYear`, tags, and summary fallback on series details.
+  - Added automatic `?convert=png` query parameter for non-Android image formats (`TIFF`, `JXL`, `JP2`, `BMP`, `PDF`).
+  - Normalized `/api/v1` trailing URL suffixes and filtered out soft-deleted series/books.
+
 ## [1.0.0] - 2026-12-19
 
 First stable release of **Komibus** — open-source Android comic, manga, and webtoon reader.

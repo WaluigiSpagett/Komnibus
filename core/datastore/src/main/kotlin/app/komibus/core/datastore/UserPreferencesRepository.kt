@@ -29,7 +29,7 @@ private val Context.komibusPreferences: DataStore<Preferences> by preferencesDat
 
 data class UserPreferences(
     val visualStyle: AppVisualStyle = AppVisualStyle.COMIC_HERO,
-    val themeColorMode: ThemeColorMode = ThemeColorMode.DARK,
+    val themeColorMode: ThemeColorMode = ThemeColorMode.LIGHT,
     val lightThemePalette: LightThemePalette = LightThemePalette.FOUR_COLOR_CLASSIC,
     val darkThemePalette: DarkThemePalette = DarkThemePalette.CAPED_NOIR,
     val useDynamicColor: Boolean = false,
@@ -80,7 +80,7 @@ class UserPreferencesRepository @Inject constructor(
                 ?: AppVisualStyle.COMIC_HERO,
             themeColorMode = prefs[Keys.THEME_COLOR_MODE]
                 ?.let { runCatching { ThemeColorMode.valueOf(it) }.getOrNull() }
-                ?: ThemeColorMode.DARK,
+                ?: ThemeColorMode.LIGHT,
             lightThemePalette = parseLightPalette(prefs[Keys.LIGHT_THEME_PALETTE]),
             darkThemePalette = parseDarkPalette(prefs[Keys.DARK_THEME_PALETTE]),
             useDynamicColor = prefs[Keys.USE_DYNAMIC_COLOR] ?: false,

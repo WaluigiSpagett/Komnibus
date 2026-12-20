@@ -85,12 +85,12 @@ class HybridSmartPanelEngine @Inject constructor(
         val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
         val mlActive = mlEnabled && mlDetector.isModelInstalled
 
-        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v2 neural cache entries)
+        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v3 neural cache entries)
         panelCacheDao.getPanels(cacheKey, pageIndex)
             ?.takeIf { cached ->
                 cached.panels.isNotEmpty() && when {
                     cached.detectorVersion == "sidecar-v1" -> true
-                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v2")
+                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v3")
                     else -> cached.detectorVersion.startsWith("cv-v3") || cached.detectorVersion == "fallback-quadrant"
                 }
             }
@@ -112,7 +112,7 @@ class HybridSmartPanelEngine @Inject constructor(
                     val resultToStore = if (pageIndex == 0 && mlResult.panels.size == 1) {
                         mlResult.copy(
                             panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = mlResult.confidence)),
-                            detectorId = "onnx-yolo13n-v2-cover",
+                            detectorId = "onnx-yolo13n-v3-cover",
                         )
                     } else {
                         mlResult

@@ -56,7 +56,7 @@ object OnnxYoloPanelPostProcessor {
         matrix: Array<FloatArray>,
         transform: LetterboxTransform,
         isRtl: Boolean,
-        confidenceThreshold: Float = 0.30f,
+        confidenceThreshold: Float = 0.24f,
         iouThreshold: Float = 0.45f,
         maxPanels: Int = 22,
     ): PanelDetectionResult? {
@@ -126,12 +126,30 @@ object OnnxYoloPanelPostProcessor {
             )
         }
         val squared = ClassicCvPanelDetector.squareAndAlignBoxes(rawPanels)
-        val ordered = PanelOrderSorter.sort(squared, isRtl)
+        val cushioned = padPanelsOutward(squared, padX = 0.024f, padY = 0.022f)
+        val ordered = PanelOrderSorter.sort(cushioned, isRtl)
         val avgConf = (trimmed.sumOf { it.score.toDouble() } / trimmed.size).toFloat().coerceIn(0f, 1f)
         return PanelDetectionResult(
             panels = ordered,
             confidence = avgConf,
-            detectorId = "onnx-yolo13n-v2",
+            detectorId = "onnx-yolo13n-v3",
+        )
+    }
+
+    /**
+     * Adds a gentle outward breathing margin around every detected panel so lettering,
+     * speech-bubble tails, and borderless art near panel edges are never tightly clipped.
+     */
+    internal fun padPanelsOutward(
+        panels: List<PanelBox>,
+        padX: Float = 0.024f,
+        padY: Float = 0.022f,
+    ): List<PanelBox> = panels.map { box ->
+        box.copy(
+            left = (box.left - padX).coerceIn(0f, 1f),
+            top = (box.top - padY).coerceIn(0f, 1f),
+            right = (box.right + padX).coerceIn(0f, 1f),
+            bottom = (box.bottom + padY).coerceIn(0f, 1f),
         )
     }
 
@@ -209,12 +227,12 @@ object OnnxYoloPanelPostProcessor {
                     bestIdx = i
                 }
             }
-            if (bestIdx >= 0 && bestOverlap in 0.35f..0.985f) {
+            if (bestIdx >= 0 && bestOverlap in 0.22f..0.985f) {
                 val p = out[bestIdx]
-                if ((p.left - b.left) <= 0.055f &&
-                    (b.right - p.right) <= 0.055f &&
-                    (p.top - b.top) <= 0.055f &&
-                    (b.bottom - p.bottom) <= 0.055f
+                if ((p.left - b.left) <= 0.085f &&
+                    (b.right - p.right) <= 0.085f &&
+                    (p.top - b.top) <= 0.085f &&
+                    (b.bottom - p.bottom) <= 0.085f
                 ) {
                     out[bestIdx] = p.copy(
                         left = minOf(p.left, b.left).coerceIn(0f, 1f),

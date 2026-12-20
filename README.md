@@ -49,10 +49,10 @@ Grab the latest signed APK from [**GitHub Releases**](https://github.com/Waluigi
 
 | Device Architecture | Recommended APK |
 | :--- | :--- |
-| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komibus-v1.0.0-arm64-v8a.apk` |
-| Older 32-bit ARM devices | `komibus-v1.0.0-armeabi-v7a.apk` |
-| Emulators / x86_64 Chromebooks | `komibus-v1.0.0-x86_64.apk` |
-| Unsure | `komibus-v1.0.0-universal.apk` |
+| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komibus-v1.0.1-arm64-v8a.apk` |
+| Older 32-bit ARM devices | `komibus-v1.0.1-armeabi-v7a.apk` |
+| Emulators / x86_64 Chromebooks | `komibus-v1.0.1-x86_64.apk` |
+| Unsure | `komibus-v1.0.1-universal.apk` |
 
 Verify checksums against the attached `SHA256SUMS.txt`.
 

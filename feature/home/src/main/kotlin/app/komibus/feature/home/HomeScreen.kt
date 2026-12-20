@@ -106,6 +106,9 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.DayOfWeek
+import java.time.LocalDate
+import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 
 data class ContinueReadingItem(
@@ -173,9 +176,7 @@ class HomeViewModel @Inject constructor(
         val boundByEntryId = boundItems.mapNotNull { item ->
             item.boundEntryId?.let { entryId -> entryId to item }
         }.toMap()
-        val pullItems = releases.map { it.toDomain() }
-            .sortedByDescending { it.matchedRuleId != null }
-            .take(10)
+        val pullItems = selectHomePullHighlights(releases.map { it.toDomain() })
 
         HomeUiState(
             continueReading = entries.mapNotNull { e ->
@@ -640,4 +641,70 @@ private fun ComicFormat.shortBadge(): String = when (this) {
     ComicFormat.WESTERN_COMIC -> "Comic"
     ComicFormat.MANGA -> "Manga"
     ComicFormat.WEBTOON -> "Webtoon"
+}
+
+private val POPULAR_BIG_TWO_KEYWORDS = listOf(
+    "batman", "superman", "wonder woman", "spider-man", "spiderman", "x-men", "avengers",
+    "absolute ", "ultimate ", "daredevil", "wolverine", "fantastic four", "justice league",
+    "flash", "green lantern", "nightwing", "venom", "deadpool", "captain america", "iron man",
+    "thor", "hulk", "supergirl", "titans", "world's finest", "detective comics", "action comics",
+    "catwoman", "batgirl", "batwoman", "robin", "joker", "harley quinn", "ghost rider", "punisher",
+    "moon knight", "doctor strange", "scarlet witch", "miles morales", "invincible", "spawn",
+)
+
+private fun selectHomePullHighlights(releases: List<PullReleaseItem>): List<PullReleaseItem> {
+    if (releases.isEmpty()) return emptyList()
+    val today = LocalDate.now()
+    val daysSinceWed = (today.dayOfWeek.value - DayOfWeek.WEDNESDAY.value + 7) % 7
+    val thisWed = today.minusDays(daysSinceWed.toLong())
+
+    fun parseDate(iso: String): LocalDate? = runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
+
+    val thisWeekWindow = releases.filter { rel ->
+        if (rel.matchedRuleId != null) return@filter true
+        val d = parseDate(rel.releaseDateIso) ?: return@filter false
+        val diff = ChronoUnit.DAYS.between(thisWed, d)
+        diff in -3L..7L
+    }
+    val nearTermWindow = if (thisWeekWindow.size >= 6) {
+        thisWeekWindow
+    } else {
+        releases.filter { rel ->
+            if (rel.matchedRuleId != null) return@filter true
+            val d = parseDate(rel.releaseDateIso) ?: return@filter false
+            val diff = ChronoUnit.DAYS.between(today, d)
+            diff in -7L..35L
+        }.ifEmpty { releases }
+    }
+
+    return nearTermWindow
+        .sortedByDescending { rel ->
+            var score = 0
+            if (rel.matchedRuleId != null) score += 1000
+            if (!rel.coverUrl.isNullOrBlank()) score += 250
+
+            val pub = rel.canonical.publisher.orEmpty().lowercase()
+            val isDcOrMarvel = pub.contains("dc") || pub.contains("marvel")
+            if (isDcOrMarvel) {
+                score += 220
+            } else if (pub.contains("image") || pub.contains("dark horse") || pub.contains("boom") || pub.contains("idw")) {
+                score += 40
+            }
+
+            val titleLower = rel.title.lowercase()
+            if (POPULAR_BIG_TWO_KEYWORDS.any { kw -> titleLower.contains(kw) }) {
+                score += 120
+            }
+            if (rel.canonical.issueNumber.trim() == "1") {
+                score += 25
+            }
+
+            val d = parseDate(rel.releaseDateIso)
+            if (d != null) {
+                val dist = kotlin.math.abs(ChronoUnit.DAYS.between(thisWed, d)).coerceAtMost(60L).toInt()
+                score += (60 - dist)
+            }
+            score
+        }
+        .take(12)
 }

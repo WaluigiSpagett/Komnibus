@@ -1987,20 +1987,24 @@ private fun SmartPanelGuidedReader(
 
         val isOverview = showFullPageOverview || showPanelMapOverlay
         val activePanel = if (isOverview) null else panels.getOrNull(panelIndex)
+        // Generous, forgiving framing heuristic: leaves breathing room around each panel so
+        // speech bubbles, SFX, and edge artwork stay cleanly visible without over-tight cropping.
         val targetScale = if (activePanel != null) {
             val panelPxW = (activePanel.width * fittedW).coerceAtLeast(1f)
             val panelPxH = (activePanel.height * fittedH).coerceAtLeast(1f)
-            minOf((viewW * 0.94f) / panelPxW, (viewH * 0.86f) / panelPxH).coerceIn(1f, 3.8f)
+            minOf((viewW * 0.86f) / panelPxW, (viewH * 0.78f) / panelPxH).coerceIn(1f, 2.85f)
         } else {
             1f
         }
+        val maxPanX = ((fittedW * targetScale - viewW) * 0.5f).coerceAtLeast(0f)
+        val maxPanY = ((fittedH * targetScale - viewH) * 0.5f).coerceAtLeast(0f)
         val targetTx = if (activePanel != null) {
-            (0.5f - activePanel.centerX) * fittedW * targetScale
+            ((0.5f - activePanel.centerX) * fittedW * targetScale).coerceIn(-maxPanX, maxPanX)
         } else {
             0f
         }
         val targetTy = if (activePanel != null) {
-            (0.5f - activePanel.centerY) * fittedH * targetScale
+            ((0.5f - activePanel.centerY) * fittedH * targetScale).coerceIn(-maxPanY, maxPanY)
         } else {
             0f
         }
@@ -2097,26 +2101,6 @@ private fun SmartPanelGuidedReader(
                     colorFilter = colorFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
-                // Focus scrim outside the active zoomed panel
-                if (activePanel != null) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val pL = leftOff + activePanel.left * fittedW
-                        val pT = topOff + activePanel.top * fittedH
-                        val pR = leftOff + activePanel.right * fittedW
-                        val pB = topOff + activePanel.bottom * fittedH
-                        val scrim = Color.Black.copy(alpha = 0.80f)
-                        drawRect(scrim, topLeft = Offset(0f, 0f), size = androidx.compose.ui.geometry.Size(size.width, pT.coerceAtLeast(0f)))
-                        drawRect(scrim, topLeft = Offset(0f, pB), size = androidx.compose.ui.geometry.Size(size.width, (size.height - pB).coerceAtLeast(0f)))
-                        drawRect(scrim, topLeft = Offset(0f, pT), size = androidx.compose.ui.geometry.Size(pL.coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
-                        drawRect(scrim, topLeft = Offset(pR, pT), size = androidx.compose.ui.geometry.Size((size.width - pR).coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)))
-                        drawRect(
-                            color = Color.White.copy(alpha = 0.22f),
-                            topLeft = Offset(pL, pT),
-                            size = androidx.compose.ui.geometry.Size((pR - pL).coerceAtLeast(0f), (pB - pT).coerceAtLeast(0f)),
-                            style = Stroke(width = 2f),
-                        )
-                    }
-                }
                 // Interactive Panel Map Overlay: draws numbered detected bounding boxes over full page!
                 if (showPanelMapOverlay && panels.isNotEmpty()) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
