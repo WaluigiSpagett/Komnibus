@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.feature.pulllist"
+    namespace = "app.komnibus.feature.pulllist"
     compileSdk = 36
 
     defaultConfig {

@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.source.mihon"
+    namespace = "app.komnibus.source.mihon"
     compileSdk = 36
 
     defaultConfig {

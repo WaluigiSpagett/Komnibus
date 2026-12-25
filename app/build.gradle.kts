@@ -8,27 +8,31 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus"
+    namespace = "app.komnibus"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.komibus"
+        applicationId = "app.komnibus"
         minSdk = 33
         targetSdk = 36
-        versionCode = 15
-        versionName = "1.0.2"
+        versionCode = 16
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("KOMIBUS_KEYSTORE_PATH")
+            val keystorePath = System.getenv("KOMNIBUS_KEYSTORE_PATH")
+                ?: System.getenv("KOMIBUS_KEYSTORE_PATH")
             if (!keystorePath.isNullOrBlank() && file(keystorePath).exists()) {
                 storeFile = file(keystorePath)
-                storePassword = System.getenv("KOMIBUS_KEYSTORE_PASSWORD")
-                keyAlias = System.getenv("KOMIBUS_KEY_ALIAS")
-                keyPassword = System.getenv("KOMIBUS_KEY_PASSWORD")
+                storePassword = System.getenv("KOMNIBUS_KEYSTORE_PASSWORD")
+                    ?: System.getenv("KOMIBUS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KOMNIBUS_KEY_ALIAS")
+                    ?: System.getenv("KOMIBUS_KEY_ALIAS")
+                keyPassword = System.getenv("KOMNIBUS_KEY_PASSWORD")
+                    ?: System.getenv("KOMIBUS_KEY_PASSWORD")
             }
         }
     }
@@ -46,8 +50,10 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            val hasReleaseKeystore = !System.getenv("KOMIBUS_KEYSTORE_PATH").isNullOrBlank() &&
-                file(System.getenv("KOMIBUS_KEYSTORE_PATH")).exists()
+            val resolvedKeystorePath = System.getenv("KOMNIBUS_KEYSTORE_PATH")
+                ?: System.getenv("KOMIBUS_KEYSTORE_PATH")
+            val hasReleaseKeystore = !resolvedKeystorePath.isNullOrBlank() &&
+                file(resolvedKeystorePath).exists()
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")
             } else {

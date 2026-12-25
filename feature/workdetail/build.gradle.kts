@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.feature.workdetail"
+    namespace = "app.komnibus.feature.workdetail"
     compileSdk = 36
 
     defaultConfig {

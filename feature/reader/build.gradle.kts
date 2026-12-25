@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.feature.reader"
+    namespace = "app.komnibus.feature.reader"
     compileSdk = 36
 
     defaultConfig {

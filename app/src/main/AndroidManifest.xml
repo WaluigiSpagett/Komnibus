@@ -10,7 +10,7 @@
         tools:ignore="QueryAllPackagesPermission" />
 
     <application
-        android:name=".KomibusApplication"
+        android:name=".KomnibusApplication"
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
@@ -20,7 +20,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Komibus">
+        android:theme="@style/Theme.Komnibus">
 
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -29,7 +29,7 @@
             android:grantUriPermissions="true">
             <meta-data
                 android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/komibus_file_paths" />
+                android:resource="@xml/komnibus_file_paths" />
         </provider>
 
         <provider
@@ -57,7 +57,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
-                    android:scheme="app.komibus"
+                    android:scheme="app.komnibus"
                     android:path="/oauth2redirect" />
             </intent-filter>
         </activity>

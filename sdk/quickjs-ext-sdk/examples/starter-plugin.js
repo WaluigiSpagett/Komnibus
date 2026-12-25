@@ -1,5 +1,5 @@
 /**
- * Starter template for a Komibus QuickJS sandboxed plugin.
+ * Starter template for a Komnibus QuickJS sandboxed plugin.
  * Host bridge functions available globally:
  *   - hostHttpGet(url, headersJson) -> JSON { status, body, finalUrl }
  *   - hostHtmlSelect(html, cssQuery) -> JSON [{ text, html, attrs }]
@@ -8,7 +8,7 @@
 
 const BASE_URL = "https://example.org";
 
-globalThis.komibusPlugin = {
+globalThis.komnibusPlugin = {
   manifest: {
     id: "starter-public-domain",
     name: "Starter Open Catalog",

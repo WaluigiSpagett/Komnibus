@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.core.network"
+    namespace = "app.komnibus.core.network"
     compileSdk = 36
 
     defaultConfig {

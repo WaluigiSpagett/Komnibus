@@ -41,7 +41,7 @@ class DefaultInjektScope : InjektScope {
                 (k as? Class<*>)?.let { raw.isAssignableFrom(it) } == true
             }?.value?.let { return it as T }
         }
-        error("No service registered in Komibus Mihon bridge for $forType")
+        error("No service registered in Komnibus Mihon bridge for $forType")
     }
 
     override fun <T : Any> getInstance(forType: TypeReference<T>): T = getInstance(forType.type)

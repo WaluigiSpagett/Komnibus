@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.source.quickjs"
+    namespace = "app.komnibus.source.quickjs"
     compileSdk = 36
 
     defaultConfig {

@@ -1,11 +1,37 @@
 # Changelog
 
-All notable changes to **Komibus** are documented in this file.
+All notable changes to **Komnibus** are documented in this file.
+
+## [1.1.0] - 2026-12-25
+
+Public-launch polish milestone unifying branding to **Komnibus**, overhauling Smart Panel reading order & framing, adding daily-driver Hub utilities, upgrading Library & Reading Guides, adding Komga two-way progress sync, and replacing all README screenshots with 100% copyright-compliant CC-BY 4.0 & Public Domain comics.
+
+### Added
+- **Unified `Komnibus` Rebrand Everywhere**: Renamed Android `applicationId` (`app.komnibus`), launcher label, masthead, packages, classes, Room database & schemas, resources, SDK, workflows, docs, and release APK filenames (`komnibus-v*.apk`) while preserving backward-compatible CI signing secret fallbacks.
+- **Komnibus Hub (Updates, Downloads & Storage, Diagnostics)**:
+  - In-app **GitHub Update Checker** (`WaluigiSpagett/Komnibus`) with ABI-matched APK download, progress bar, host validation, and `FileProvider` install launch.
+  - **Download Queue & Storage Manager** showing storage breakdown (`Downloaded Comics`, `Image & Page Cache`, `Neural Panel Models`), **Clear Cache**, **Delete All Downloads**, and per-item **Cancel / Retry / Delete**.
+  - **3-Step First-Run Onboarding** quick-start guide (skippable & replayable from Hub).
+  - **Privacy-First Local Crash Log Export** (zero telemetry, automatic credential scrubbing, Copy/Share Markdown report).
+- **Library Power Features**: Custom **Shelves / Categories**, **Unread Count Badges**, **Sort Options** (`Title A–Z`, `Recently Read`, `Most Unread`, `Date Added`), and **Long-Press Multi-Select** (Mark Read/Unread, Assign Shelf, Remove from Library).
+- **Reading Guides Polish**: `%` completion labels on My Guides & Guide Detail, **Mark All Read / Reset Progress** toggle, and **Export / Share** as standard ComicRack `.cbl` XML or portable `.json`.
+- **Komga Two-Way Read-Progress Sync & Kavita OPDS Auth**: Optional `ProgressSyncSource` pushing debounced 1-based page & `completed` state back to Komga (`PATCH /api/v1/books/{id}/read-progress`), plus `X-API-Key` header fallback for Kavita/OPDS servers.
+- **Reader Polish**: **Page Bookmarks** (gold badge on thumbnails + quick-jump chip row in Settings), **Customizable Tap Zones** (`Standard`, `Edges`, `L-Shape`, `Off`), **Webtoon Auto-Scroll** (Slow/Medium/Fast speeds), and **Auto 2-Page Spread in Landscape** with subtle center spine shadow.
+- **Copyright-Compliant Documentation Media**: Replaced all README screenshots with **Pepper&Carrot** (CC-BY 4.0 by David Revoy) and 1940s **Public Domain** Golden Age comic pages, with full attribution.
+
+### Fixed
+- **Smart Panel v4.1 Overhaul (`onnx-yolo13n-v4.1`)**:
+  - Removed pre-sort outward padding that caused adjacent panel overlap and scrambled X-Y reading order.
+  - Added hybrid 480px pixel-gutter CV refinement (merged-panel splitting, missed-panel recovery, ±2.2% gutter edge snapping), double-page spread spine splitting, nested corner-inset priority (insets read *before* surrounding splashes in both LTR & RTL), and tightened sliver filtering (`minW = 0.065f`, `area >= 0.012f`).
+  - Upgraded to **Fit-Whole-Panel** framing (`95% × 90%`, up to `3.6x`), **Full-Page establishing shots** on forward page turns, instant `Animatable` snap across page turns, 2-finger pinch-to-zoom escape hatch, background next-page panel prefetch, and collision-free side-by-side Panel Map badges.
+  - Verified live across 5 diverse real English-dialogue comics by reading speech-bubble text inside every numbered panel box.
+
+> **Upgrade Note:** Because `applicationId` changed from `app.komibus` to `app.komnibus` in `v1.1.0`, this installs cleanly as a new app ID. Export a backup from `v1.0.2` if you want to import your library into `v1.1.0`.
 
 ## [1.0.2] - 2026-12-20
 
 ### Added & Improved
-- **Automatic Offline Downloaded-Only Mode**: Added reactive network connectivity detection (`NetworkConnectivityObserver`) across Home, Library, and Work Detail. When there is no internet connection, Komibus automatically filters to downloaded and local offline comics with an inline Offline banner and one-tap **Show All / Downloaded** toggle (plus a **Downloaded** filter chip in Library that works anytime). Cached downloaded series open cleanly offline without network error banners.
+- **Automatic Offline Downloaded-Only Mode**: Added reactive network connectivity detection (`NetworkConnectivityObserver`) across Home, Library, and Work Detail. When there is no internet connection, Komnibus automatically filters to downloaded and local offline comics with an inline Offline banner and one-tap **Show All / Downloaded** toggle (plus a **Downloaded** filter chip in Library that works anytime). Cached downloaded series open cleanly offline without network error banners.
 - **Massively Expanded Reading Orders (32 Built-In Curated Runs)**: Added 19 new handcrafted offline reading guides covering iconic events & character histories across Marvel, DC, Image, Dark Horse, Star Wars, and IDW — including *Civil War*, *The Infinity Gauntlet*, *Annihilation*, *Wolverine*, *Thor: God Butcher to War of the Realms*, *Moon Knight*, *Venom: Lethal Protector to King in Black*, *Fantastic Four: Solve Everything*, *Crisis on Infinite Earths*, *Flashpoint*, *Wonder Woman*, *The Flash*, *Nightwing*, *DCeased*, *Watchmen*, *Saga*, *Hellboy*, *Star Wars: Darth Vader*, and *Teenage Mutant Ninja Turtles (IDW)*.
 - **Clean, Plain-English Reading Guide Titles & Labels (Zero Cryptic Acronyms)**: Stripped obscure community abbreviations (`CMRO`, `CBRO`, `WEB-CBRO`, `UXRO`, `DCRO`, `SWRO`, `COGU`, `MG`, `CBH`, `CBT`, `LOCG`, `HTLC`, `TKP`, `WEB-KCV`, `ANAD`) from both guide titles and folder/subgroup labels, bumped the directory cache (`v4`) so existing installs refresh immediately, and replaced the `NCBD` Pull List header tag with `WEEKLY`.
 
@@ -30,7 +56,7 @@ All notable changes to **Komibus** are documented in this file.
 
 ## [1.0.0] - 2026-12-19
 
-First stable release of **Komibus** — open-source Android comic, manga, and webtoon reader.
+First stable release of **Komnibus** — open-source Android comic, manga, and webtoon reader.
 
 ### Added
 - **Smart Panel Auto-Framer (`onnx-yolo13n-v2`)**:

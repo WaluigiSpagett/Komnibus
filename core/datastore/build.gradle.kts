@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.core.datastore"
+    namespace = "app.komnibus.core.datastore"
     compileSdk = 36
 
     defaultConfig {

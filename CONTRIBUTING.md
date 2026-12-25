@@ -1,9 +1,9 @@
-# Contributing to Komibus
+# Contributing to Komnibus
 
-Thanks for helping build **Komibus**! All contributions are licensed under **Apache-2.0**.
+Thanks for helping build **Komnibus**! All contributions are licensed under **Apache-2.0**.
 
 ## Clean-Room Policy (Strictly Enforced)
-Komibus is a **100% source-agnostic reader**. Pull requests to this repository must **never** bundle unofficial content sources, hardcoded scraper URLs, or copyrighted comic files.
+Komnibus is a **100% source-agnostic reader**. Pull requests to this repository must **never** bundle unofficial content sources, hardcoded scraper URLs, or copyrighted comic files.
 - Source extensions belong in independent user-added repositories (Mihon APK repos or QuickJS plugin repos).
 - Metadata calendars and Reading Guide packs belong in independent open community repositories.
 

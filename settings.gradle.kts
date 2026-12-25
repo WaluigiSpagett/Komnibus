@@ -20,7 +20,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "komibus"
+rootProject.name = "komnibus"
 
 include(":app")
 

@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.source.local"
+    namespace = "app.komnibus.source.local"
     compileSdk = 36
 
     defaultConfig {

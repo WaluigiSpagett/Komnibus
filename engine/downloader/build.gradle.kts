@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.engine.downloader"
+    namespace = "app.komnibus.engine.downloader"
     compileSdk = 36
 
     defaultConfig {

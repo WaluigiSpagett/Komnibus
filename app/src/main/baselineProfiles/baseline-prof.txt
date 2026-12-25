@@ -1,34 +1,34 @@
-# Komibus ART Baseline Profile
+# Komnibus ART Baseline Profile
 # Pre-compiles cold-start, navigation, theming, and 120Hz comic reader hot paths.
 
-HSPLapp/komibus/KomibusApplication;->**(**)**
-HSPLapp/komibus/MainActivity;->**(**)**
-HSPLapp/komibus/ui/KomibusRootKt;->**(**)**
+HSPLapp/komnibus/KomnibusApplication;->**(**)**
+HSPLapp/komnibus/MainActivity;->**(**)**
+HSPLapp/komnibus/ui/KomnibusRootKt;->**(**)**
 
-HSPLapp/komibus/core/ui/theme/KomibusThemeKt;->**(**)**
-HSPLapp/komibus/core/ui/components/KomibusComponentsKt;->**(**)**
-HSPLapp/komibus/core/datastore/UserPreferencesRepository;->**(**)**
-HSPLapp/komibus/core/database/KomibusDatabase;->**(**)**
+HSPLapp/komnibus/core/ui/theme/KomnibusThemeKt;->**(**)**
+HSPLapp/komnibus/core/ui/components/KomnibusComponentsKt;->**(**)**
+HSPLapp/komnibus/core/datastore/UserPreferencesRepository;->**(**)**
+HSPLapp/komnibus/core/database/KomnibusDatabase;->**(**)**
 
-HSPLapp/komibus/feature/home/HomeScreenKt;->**(**)**
-HSPLapp/komibus/feature/home/HomeViewModel;->**(**)**
-HSPLapp/komibus/feature/library/LibraryScreenKt;->**(**)**
-HSPLapp/komibus/feature/guides/GuidesScreenKt;->**(**)**
-HSPLapp/komibus/feature/pulllist/PullListScreenKt;->**(**)**
-HSPLapp/komibus/feature/extensions/ExtensionsScreenKt;->**(**)**
-HSPLapp/komibus/feature/workdetail/WorkDetailScreenKt;->**(**)**
+HSPLapp/komnibus/feature/home/HomeScreenKt;->**(**)**
+HSPLapp/komnibus/feature/home/HomeViewModel;->**(**)**
+HSPLapp/komnibus/feature/library/LibraryScreenKt;->**(**)**
+HSPLapp/komnibus/feature/guides/GuidesScreenKt;->**(**)**
+HSPLapp/komnibus/feature/pulllist/PullListScreenKt;->**(**)**
+HSPLapp/komnibus/feature/extensions/ExtensionsScreenKt;->**(**)**
+HSPLapp/komnibus/feature/workdetail/WorkDetailScreenKt;->**(**)**
 
-HSPLapp/komibus/feature/reader/ReaderScreenKt;->**(**)**
-HSPLapp/komibus/feature/reader/ReaderViewModel;->**(**)**
-HSPLapp/komibus/engine/reader/PageBitmapPipeline;->**(**)**
-HSPLapp/komibus/engine/reader/PageSpreadPlanner;->**(**)**
-HSPLapp/komibus/engine/reader/PageCurlShaderKt;->**(**)**
-HSPLapp/komibus/engine/reader/PageMarginCropper;->**(**)**
+HSPLapp/komnibus/feature/reader/ReaderScreenKt;->**(**)**
+HSPLapp/komnibus/feature/reader/ReaderViewModel;->**(**)**
+HSPLapp/komnibus/engine/reader/PageBitmapPipeline;->**(**)**
+HSPLapp/komnibus/engine/reader/PageSpreadPlanner;->**(**)**
+HSPLapp/komnibus/engine/reader/PageCurlShaderKt;->**(**)**
+HSPLapp/komnibus/engine/reader/PageMarginCropper;->**(**)**
 
-HSPLapp/komibus/engine/smartpanel/ClassicCvPanelDetector;->**(**)**
-HSPLapp/komibus/engine/smartpanel/PanelOrderSorter;->**(**)**
-HSPLapp/komibus/engine/smartpanel/HybridSmartPanelEngine;->**(**)**
+HSPLapp/komnibus/engine/smartpanel/ClassicCvPanelDetector;->**(**)**
+HSPLapp/komnibus/engine/smartpanel/PanelOrderSorter;->**(**)**
+HSPLapp/komnibus/engine/smartpanel/HybridSmartPanelEngine;->**(**)**
 
-HSPLapp/komibus/source/api/SourceRegistry;->**(**)**
-HSPLapp/komibus/source/local/LocalSourceDriver;->**(**)**
-HSPLapp/komibus/source/local/CbzArchiveReader;->**(**)**
+HSPLapp/komnibus/source/api/SourceRegistry;->**(**)**
+HSPLapp/komnibus/source/local/LocalSourceDriver;->**(**)**
+HSPLapp/komnibus/source/local/CbzArchiveReader;->**(**)**

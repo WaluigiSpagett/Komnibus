@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.engine.smartpanel"
+    namespace = "app.komnibus.engine.smartpanel"
     compileSdk = 36
 
     defaultConfig {

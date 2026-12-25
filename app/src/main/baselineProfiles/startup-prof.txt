@@ -1,11 +1,11 @@
-# Komibus DEX Startup Profile (guides R8 primary DEX packing for fastest cold start)
-Lapp/komibus/KomibusApplication;
-Lapp/komibus/MainActivity;
-Lapp/komibus/ui/KomibusRootKt;
-Lapp/komibus/core/ui/theme/KomibusThemeKt;
-Lapp/komibus/core/ui/components/KomibusComponentsKt;
-Lapp/komibus/core/datastore/UserPreferencesRepository;
-Lapp/komibus/feature/home/HomeScreenKt;
-Lapp/komibus/feature/home/HomeViewModel;
-Lapp/komibus/source/api/SourceRegistry;
-Lapp/komibus/source/local/LocalSourceDriver;
+# Komnibus DEX Startup Profile (guides R8 primary DEX packing for fastest cold start)
+Lapp/komnibus/KomnibusApplication;
+Lapp/komnibus/MainActivity;
+Lapp/komnibus/ui/KomnibusRootKt;
+Lapp/komnibus/core/ui/theme/KomnibusThemeKt;
+Lapp/komnibus/core/ui/components/KomnibusComponentsKt;
+Lapp/komnibus/core/datastore/UserPreferencesRepository;
+Lapp/komnibus/feature/home/HomeScreenKt;
+Lapp/komnibus/feature/home/HomeViewModel;
+Lapp/komnibus/source/api/SourceRegistry;
+Lapp/komnibus/source/local/LocalSourceDriver;

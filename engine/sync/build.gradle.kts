@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.engine.sync"
+    namespace = "app.komnibus.engine.sync"
     compileSdk = 36
 
     defaultConfig {

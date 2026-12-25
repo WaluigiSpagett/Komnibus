@@ -1,4 +1,4 @@
-# Komibus
+# Komnibus
 
 **Open-source Android comic, manga & webtoon reader built around Cross-Series Reading Guides and On-Device Neural Smart Panel Auto-Read — working across your entire library, not locked to a single publisher.**
 
@@ -7,79 +7,86 @@
 [![Android](https://img.shields.io/badge/Android-13%2B%20(API%2033)-3DDC84.svg)](app/build.gradle.kts)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.1.21-7F52FF.svg)](gradle/libs.versions.toml)
 
-> **Why Komibus?** Publisher apps give you guided panel-by-panel reading and curated event reading orders — but trap you inside one catalog. Open-source readers give you freedom of sources — but leave you scrolling giant folders with no reading orders or smart panel zoom. **Komibus brings both together in one fast, clean-room Android app.**
+> **Why Komnibus?** Publisher apps give you guided panel-by-panel reading and curated event reading orders — but trap you inside one catalog. Open-source readers give you freedom of sources — but leave you scrolling giant folders with no reading orders or smart panel zoom. **Komnibus brings both together in one fast, clean-room Android app.**
 
-Komibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial sources or copyrighted content**. Connect your own local comic archives, self-hosted Komga/Kavita/OPDS servers, community `.cbl` / JSON Reading Guides, or user-added Mihon/QuickJS extension repositories.
+Komnibus is strictly **clean-room**: it ships with **zero pre-bundled unofficial sources or copyrighted content**. Connect your own local comic archives, self-hosted Komga/Kavita/OPDS servers, community `.cbl` / JSON Reading Guides, or user-added Mihon/QuickJS extension repositories.
 
 ---
 
-## Why People Switch to Komibus
+## Why People Switch to Komnibus
 
-### 1. Cross-Series Reading Guides (1,700+ Built-In Orders + Editorial Discovery)
-Stop juggling browser tabs to figure out what issue to read next in a crossover event or 40-year character history.
-- **Editorial Reading Guides Magazine**: Not sure what to read tonight? Flip through **32 curated Staff-Pick Runs** in the Spotlight Hero Banner (covering Marvel, DC, Image, Dark Horse, Star Wars, and IDW events & character histories — all available offline), filter **Browse Runs by Vibe** (*Modern Entry*, *Street-Level Noir*, *Cosmic & Sci-Fi*, *Classic Origins*, *Mega Event*), and read punchy **"Why You Should Read It"** pitches before diving in.
-- **1,700+ Searchable Community Reading Orders**: Browse cleanly titled orders with zero cryptic acronyms by **Publisher → Section → Character / Event** (Marvel, DC, Image, Dark Horse, Star Wars, IDW, Valiant, Boom!, Indie & more) or import any `.cbl` or JSON reading list directly.
-- **Cross-Source Waterfall Resolver**: Tap any issue in a Reading Guide and Komibus automatically finds it across your **Library, local CBZ/CBR/CB7/PDF folders, Komga/OPDS servers, and installed sources** — even when an event jumps between completely different series.
-- **Seamless "Next in Event" Flow & Continue Reading Continuity**: Finish the last page of an issue launched from a guide and Komibus automatically checks off the step, resolves the next issue in the event, and transitions straight into it. Active Reading Orders carry their **cover artwork and `ORDER` badge** right into **Continue Reading**, plus a **Core Only** toggle if you want to skip tie-ins.
-
-### 2. On-Device Neural Smart Panel Auto-Read (`onnx-yolo13n-v3`)
+### 1. On-Device Neural Smart Panel Auto-Read (`onnx-yolo13n-v4.1`)
 Cinema-grade, panel-by-panel guided reading on **any** comic, manga, or graphic novel — 100% offline on your phone.
-- **Bundled Apache-2.0 Neural Detector**: Ships with an on-device **YOLO13n comic-panel & speech-bubble ONNX model** (~34–45 ms CPU inference per page) benchmarked across **129 real modern & classic comic pages** — handling borderless modern spreads, dark gutters, diagonal panels, corner insets, and vintage Golden/Silver Age scans with wide, breathing panel framing so dialogue, SFX, and edge artwork never get clipped.
-- **Recursive X-Y Reading Order (LTR & RTL)**: Automatically computes authentic comic (left-to-right) and manga (right-to-left) reading order across nested rows and columns.
-- **Clean Shadowless Framing & Interactive Panel Map**: Smooth camera zoom onto each panel without dark background shadows, tap **MAP** to view numbered bounding boxes across the whole page and jump straight to any panel, or toggle full-page overview anytime.
-- **Instant Cache + Fallback + Custom Models**: Results cache in SQLite for instant re-opens, fall back cleanly to a pure-Kotlin CV gutter detector when desired, and support loading custom `.onnx` panel models or JSON sidecars in Reader Settings.
+- **Hybrid Neural + Pixel-Gutter Engine**: Combines a bundled Apache-2.0 **YOLO13n comic-panel & speech-bubble ONNX model** (~34–45 ms CPU inference) with fast pixel-gutter CV refinement (~6 ms) to split merged panels, recover missed panels, and snap edges cleanly onto real gutters.
+- **Accurate Reading Order (LTR, RTL, T-Junctions & Double-Page Spreads)**: Non-overlapping squared `PanelBox` bounds feed a Recursive X-Y Layout Tree sorter that splits double-page spreads at the spine first and guarantees nested corner insets read *before* their surrounding splash.
+- **Fit-Whole-Panel Camera & Full-Page Establishing Shots**: Generous `95% × 90%` framing (up to `3.6x` zoom) with zero background shadow scrim, Full-Page establishing shot on forward page turns, instant cross-page camera snap, 2-finger pinch-to-zoom escape hatch, and background next-page panel prefetch.
+- **Interactive Panel Map**: Tap **MAP** to view crisp, collision-free numbered bounding boxes (`1..N`) across the whole page and jump straight to any panel.
+
+### 2. Cross-Series Reading Guides (1,745+ Built-In Orders + Export)
+Stop juggling browser tabs to figure out what issue to read next in a crossover event or 40-year character history.
+- **Editorial Reading Guides Magazine**: Flip through **32 curated offline Staff-Pick Runs**, filter **Browse Runs by Vibe** (*Modern Entry*, *Street-Level Noir*, *Cosmic & Sci-Fi*, *Classic Origins*, *Mega Event*), and read punchy **"Why You Should Read It"** pitches.
+- **1,700+ Searchable Community Orders**: Clean, plain-English titles with zero cryptic acronyms — browse by **Publisher → Section → Character / Event** or import/export standard **`.cbl` XML** and **`.json`** reading lists.
+- **Cross-Source Waterfall Resolver & Progress Tracking**: Tap any issue to resolve it across your Library, local archives, Komga/OPDS servers, and installed sources. Track `%` completion on both My Guides and Guide Detail, manually toggle individual issues, or mark all read/reset progress in one tap.
 
 ---
 
 ## Screenshots
 
-| Editorial Reading Guides | Event Guide & Core Filter | Full-Year Pull List Calendar | Reader & Thumbnail Scrubber |
-| :---: | :---: | :---: | :---: |
-| ![Reading Guides Magazine](docs/screenshots/guides_discover.png) | ![Event Reading Guide](docs/screenshots/guide_detail.png) | ![Pull List Calendar](docs/screenshots/pulllist_calendar.png) | ![Reader Scrubber](docs/screenshots/reader_scrubber.png) |
+*All screenshots below use **100% copyright-compliant** open-license comics ([Pepper&Carrot](https://www.peppercarrot.com/) by David Revoy, **CC-BY 4.0**) and **1940s Public Domain** Golden Age scans. See [Copyright & Artwork Attribution](#copyright--artwork-attribution).*
 
-| Comic Hero Dark (13 Pulp Themes) | Comic Hero Light | Power Reader & Smart Panel Settings |
-| :---: | :---: | :---: |
-| ![Comic Hero Dark](docs/screenshots/home_midnight_dark.png) | ![Comic Hero Light](docs/screenshots/home_silver_light.png) | ![Reader Settings](docs/screenshots/reader_settings.png) |
+| Smart Panel Interactive Map | Smart Panel Fit-Whole-Panel Zoom | Comic Hero Light (Default) | Comic Hero Dark |
+| :---: | :---: | :---: | :---: |
+| ![Smart Panel Map](docs/screenshots/smart_panel_map.png) | ![Smart Panel Zoom](docs/screenshots/smart_panel_zoom.png) | ![Comic Hero Light](docs/screenshots/home_hero_light.png) | ![Comic Hero Dark](docs/screenshots/home_hero_dark.png) |
+
+| Library, Shelves & Unread Badges | Reader Bookmarks & Scrubber | Editorial Reading Guides | Komnibus Hub & Updates |
+| :---: | :---: | :---: | :---: |
+| ![Library Shelves](docs/screenshots/library_shelves.png) | ![Reader Bookmarks](docs/screenshots/reader_hud_bookmarks.png) | ![Reading Guides](docs/screenshots/guides_discover.png) | ![Komnibus Hub](docs/screenshots/komnibus_hub.png) |
+
+| Event Guide & Export | Reader Settings |
+| :---: | :---: |
+| ![Guide Detail](docs/screenshots/guide_detail.png) | ![Reader Settings](docs/screenshots/reader_settings.png) |
 
 ---
 
-## Download
+## Download & Updates
 
 Grab the latest signed APK from [**GitHub Releases**](https://github.com/WaluigiSpagett/Komnibus/releases/latest):
 
 | Device Architecture | Recommended APK |
 | :--- | :--- |
-| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komibus-v1.0.2-arm64-v8a.apk` |
-| Older 32-bit ARM devices | `komibus-v1.0.2-armeabi-v7a.apk` |
-| Emulators / x86_64 Chromebooks | `komibus-v1.0.2-x86_64.apk` |
-| Unsure | `komibus-v1.0.2-universal.apk` |
+| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komnibus-v1.1.0-arm64-v8a.apk` |
+| Older 32-bit ARM devices | `komnibus-v1.1.0-armeabi-v7a.apk` |
+| Emulators / x86_64 Chromebooks | `komnibus-v1.1.0-x86_64.apk` |
+| Unsure | `komnibus-v1.1.0-universal.apk` |
 
 Verify checksums against the attached `SHA256SUMS.txt`.
+
+- **Built-In Update Checker**: Open the **Settings / Hub** icon on Home to check GitHub Releases, download the matching ABI APK, and install in-place.
+- **Obtainium Support**: Add `https://github.com/WaluigiSpagett/Komnibus` in [Obtainium](https://github.com/ImranR98/Obtainium) for automatic background release tracking.
 
 ---
 
 ## Everything Else Included
 
 ### Flagship 7-Mode Comic, Manga & Webtoon Reader
-- **7 Reading Modes**: Smart Panel Guided View (LTR/RTL), Single Page (LTR/RTL), 2-Page Spread (LTR/RTL with solo cover alignment & auto double-page splash detection), and Webtoon Vertical (automatic GPU-safe tall-strip slicing).
-- **Native Android 13+ AGSL GPU Page Curl**: Hardware-accelerated 3D page-turn shader with real-time curl shadow.
-- **Power Reader Controls**: Animated double-tap + bounded pinch-to-zoom, visual page-thumbnail scrubber strip, automatic uniform page-margin cropping, color filters (`Warm`, `Contrast`, `Gray`, `Invert`), night brightness dimmer, volume-key page turning, and keep-screen-awake.
+- **7 Reading Modes**: Smart Panel Guided View (LTR/RTL), Single Page (LTR/RTL), 2-Page Spread (LTR/RTL with solo cover alignment, center spine shadow & **Auto 2-Page Spread in Landscape**), and Webtoon Vertical (GPU-safe tall-strip slicing + **smooth Auto-Scroll** with Slow/Medium/Fast speeds).
+- **Power Reader Controls**: **Page Bookmarks** (gold badge on thumbnails + quick-jump chip row in Settings), **Customizable Tap Zones** (`Standard`, `Edges`, `L-Shape`, `Off`), native Android 13+ **AGSL GPU Page Curl**, pinch/double-tap zoom, thumbnail scrubber, auto-crop margins, color filters, night dimmer, and volume-key navigation.
+
+### Library Power Features & Daily-Driver Hub
+- **Organize Your Vault**: Custom **Shelves / Categories**, **Unread Count Badges**, **Sort Options** (`Title A–Z`, `Recently Read`, `Most Unread`, `Date Added`), and **Long-Press Multi-Select** (Mark Read/Unread, Assign Shelf, Remove).
+- **Download Queue & Storage Manager**: Live storage breakdown (`Downloaded Comics`, `Image & Page Cache`, `Neural Panel Models`), one-tap **Clear Cache**, **Delete All Downloads**, and per-item Cancel/Retry/Delete controls.
+- **First-Run Quick Start & Privacy-First Crash Export**: 3-step skippable onboarding guide plus zero-telemetry local uncaught-exception capture with automatic credential scrubbing and Copy/Share Markdown bug reports.
 
 ### Stylized Comic Hero UI or Clean Material 3 (Live Switchable)
-- **Comic Hero Mode**: Full-canvas Ben-Day halftone paper backdrops, crisp ink frames, masthead badges, and **13 distinct pulp palettes** (**6 Light** + **7 Dark**, including *Four-Color Classic*, *Brooding on Gargoyles*, and *Blind Justice Alley*).
+- **Comic Hero Mode**: Full-canvas Ben-Day halftone paper backdrops, crisp ink frames, masthead badges, and **13 distinct pulp palettes** (**6 Light** + **7 Dark**, including *Four-Color Classic* default, *Brooding on Gargoyles*, and *Blind Justice Alley*).
 - **Clean Material 3 Mode**: Minimalist, calm surfaces with zero comic ornaments and optional Material You wallpaper Dynamic Color.
 
-### Full-Year Pull List Calendar, Offline Mode & Release Alerts
-- Live Weekly Comic + AniList upcoming release calendar across the year with month jump pills, series/character/creator/publisher following, and opt-in release-day notifications.
-- **Automatic Offline Mode**: When you lose internet access, Home, Library, and Series pages automatically filter down to your downloaded and local offline comics (with a one-tap **Show All** toggle).
-
-### Extension-Agnostic Multi-Source Engine & Library Migration
+### Multi-Source Engine, Two-Way Komga Sync & Offline Mode
 - **Local Archives (`:source:local`)**: `.cbz`, `.cbr`, `.cb7`, `.pdf`, Android SAF folder scanning, `ComicInfo.xml` metadata extraction, natural page sorting, and cover thumbnail caching.
-- **Self-Hosted (`:source:selfhosted`)**: Native **Komga REST v1** (`X-API-Key` & Basic Auth, authenticated Coil 3 cover thumbnails, full multi-page book pagination, `booksMetadata` creators/year, and automatic `?convert=png` transcoding for TIFF/JXL/JP2/BMP) and **OPDS 1.2 + OPDS-PSE** (Kavita, Ubooquity, Calibre-Web).
+- **Self-Hosted (`:source:selfhosted`)**: Native **Komga REST v1** (`X-API-Key` & Basic Auth, **two-way read-progress sync** via `PATCH /api/v1/books/{id}/read-progress`, authenticated Coil 3 thumbnails, full book pagination, `booksMetadata`, and `?convert=png` transcoding) and **OPDS 1.2 + OPDS-PSE** (Kavita API-key auth, Ubooquity, Calibre-Web).
 - **Mihon / Tachiyomi Compatibility (`:source:mihon-compat`)**: Clean-room ABI shim, `index.min.json` repo parser, SHA-256 certificate trust store, `PathClassLoader` plugin loader, and `FileProvider` APK installer.
-- **Sandboxed QuickJS Plugins (`:source:quickjs`)**: Memory-capped (`32 MB` RAM), stateless (`CookieJar.NO_COOKIES`), SSRF-hardened JavaScript extension runtime with TypeScript SDK (`sdk/quickjs-ext-sdk/komibus-ext-sdk.d.ts`).
-- **Single & Batch Library Source Migration**: Transfer one comic or batch-migrate your entire library between sources while preserving read progress, page bookmarks, reading mode overrides, and Reading Guide bindings.
-- **Portable Sync & Backups (`:engine:sync`)**: Full two-way Tachiyomi/Mihon `.tachibk` import & export (library, chapter progress, history, categories & extension repos), **Save Directly to Google Drive**, automatic Android Google Cloud Backup, scheduled 24h daily backup folder with retention pruning (see [docs/GOOGLE_DRIVE_SETUP.md](docs/GOOGLE_DRIVE_SETUP.md)), JSON snapshots, and WebDAV sync.
+- **Sandboxed QuickJS Plugins (`:source:quickjs`)**: Memory-capped (`32 MB` RAM), stateless, SSRF-hardened JavaScript extension runtime with TypeScript SDK (`sdk/quickjs-ext-sdk/komnibus-ext-sdk.d.ts`).
+- **Single & Batch Library Source Migration**, **Full-Year Weekly Pull List Calendar**, **Automatic Offline Mode**, and **Portable `.tachibk` / Google Drive / Daily SAF / WebDAV Backups**.
 
 ---
 
@@ -88,24 +95,24 @@ Verify checksums against the attached `SHA256SUMS.txt`.
 ```text
 app/                  Single-activity Compose host, Hilt graph, Baseline Profile & R8 rules
 core/
-  model/              Domain models, format classifier & reading enums
+  model/              Domain models, tap-zone resolver, format classifier & reading enums
   database/           Room SQLite database (exported schemas)
-  datastore/          Preferences DataStore
-  network/            OkHttp, origin-scoped HostAuthRegistry, Coil 3 ImageLoader, WebViewCookieJar
-  ui/                 KomibusTheme (13 Comic Hero palettes + Clean M3) & editorial components
+  datastore/          Preferences DataStore (themes, shelves, bookmarks, onboarding)
+  network/            OkHttp, origin-scoped HostAuthRegistry, Coil 3 ImageLoader, connectivity observer
+  ui/                 KomnibusTheme (13 Comic Hero palettes + Clean M3) & editorial components
 source/
-  api/                Unified SourceDriver, ComicSource & SourceRegistry contracts
+  api/                Unified SourceDriver, ComicSource, ProgressSyncSource & SourceRegistry contracts
   local/              CBZ, CBR, CB7, PDF, ComicInfo.xml & SAF folder driver
-  selfhosted/         Native Komga REST v1 & OPDS 1.2 / OPDS-PSE driver
+  selfhosted/         Native Komga REST v1 (two-way sync) & OPDS 1.2 / OPDS-PSE driver
   mihon-compat/       Clean-room Mihon/Tachiyomi ABI & extension loader
   quickjs/            Sandboxed QuickJS runtime & JS host bridges
 engine/
   reader/             Spread planner, LRU bitmap pipeline, margin cropper, AGSL shader
-  smartpanel/         Bundled YOLO13n ONNX Smart Panel detector, Recursive X-Y sorter & CV fallback
+  smartpanel/         Bundled YOLO13n ONNX detector, Hybrid CV refinement & Recursive X-Y sorter
   resolver/           Cross-source title/issue resolver, GuideCoverResolver & batch SourceMigrationEngine
-  metadata/           Built-in CBL guide catalog, live NCBD/AniList calendar & release alerts
-  downloader/         WorkManager offline .cbz downloader
-  sync/               Snapshot merge engine, WebDAV sync, .tachibk importer/exporter & daily backups
+  metadata/           Built-in CBL guide catalog, .cbl/.json exporter, live Weekly/AniList calendar
+  downloader/         WorkManager offline .cbz downloader & StorageBreakdown manager
+  sync/               GitHub update checker, local crash log store, .tachibk & backup sync
 feature/
   home/ library/ pulllist/ guides/ extensions/ workdetail/ reader/
 sdk/
@@ -125,17 +132,16 @@ sdk/
 # Run Release lint checks
 ./gradlew :app:lintVitalRelease
 
-# Build & install Debug APK onto a connected device or emulator
-./gradlew :app:installDebug
-
 # Build R8-minified Split Release APKs with compiled ART Baseline Profile
 ./gradlew :app:assembleRelease
 ```
 
 ---
 
-## Acknowledgements & License
+## Copyright & Artwork Attribution
 
+- **Pepper&Carrot** comic pages shown in documentation screenshots are created by **David Revoy** ([peppercarrot.com](https://www.peppercarrot.com/)) and licensed under **[Creative Commons Attribution 4.0 International (CC-BY 4.0)](https://creativecommons.org/licenses/by/4.0/)**.
+- **Golden Age Classics** sample pages (*Daredevil* & *Zip Comics*, 1940s) are **Public Domain** works archived via the Internet Archive / Digital Comic Museum.
 - Bundled on-device Smart Panel ONNX model weights are adapted from [`Gunnm92/comic-panel-bubble-detection-yolo13n`](https://huggingface.co/Gunnm92/comic-panel-bubble-detection-yolo13n), licensed under **Apache License 2.0**.
 - Contributions, clean-room QuickJS plugins, and community reading guide packs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
 - See [CHANGELOG.md](CHANGELOG.md) for full release history.

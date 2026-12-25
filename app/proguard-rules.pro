@@ -1,12 +1,12 @@
 # ==============================================================================
-# Komibus R8 / ProGuard Release Hardening Rules
+# Komnibus R8 / ProGuard Release Hardening Rules
 # ==============================================================================
 
 -keepattributes *Annotation*, Signature, InnerClasses, EnclosingMethod, SourceFile, LineNumberTable
 
-# 1. Public Komibus extension & domain contracts
--keep class app.komibus.source.api.** { *; }
--keep class app.komibus.core.model.** { *; }
+# 1. Public Komnibus extension & domain contracts
+-keep class app.komnibus.source.api.** { *; }
+-keep class app.komnibus.core.model.** { *; }
 
 # 2. Clean-room Mihon / Tachiyomi runtime ABI
 # External extension APKs loaded via PathClassLoader bind reflectively to these host runtime types.
@@ -25,14 +25,14 @@
 
 # 3. Kotlinx Serialization (Navigation routes, Community Repos, Sync Snapshots, Sidecars)
 -keepattributes RuntimeVisibleAnnotations, AnnotationDefault
--keep,includedescriptorclasses class app.komibus.ui.**Route** { *; }
--keep,includedescriptorclasses class app.komibus.engine.metadata.** { *; }
--keep,includedescriptorclasses class app.komibus.engine.sync.** { *; }
--keep,includedescriptorclasses class app.komibus.engine.smartpanel.SidecarPanelMap** { *; }
--keep,includedescriptorclasses class app.komibus.source.mihon.Mihon** { *; }
--keep,includedescriptorclasses class app.komibus.source.local.LocalFolderConfig** { *; }
--keep,includedescriptorclasses class app.komibus.source.selfhosted.** { *; }
--keep,includedescriptorclasses class app.komibus.source.quickjs.** { *; }
+-keep,includedescriptorclasses class app.komnibus.ui.**Route** { *; }
+-keep,includedescriptorclasses class app.komnibus.engine.metadata.** { *; }
+-keep,includedescriptorclasses class app.komnibus.engine.sync.** { *; }
+-keep,includedescriptorclasses class app.komnibus.engine.smartpanel.SidecarPanelMap** { *; }
+-keep,includedescriptorclasses class app.komnibus.source.mihon.Mihon** { *; }
+-keep,includedescriptorclasses class app.komnibus.source.local.LocalFolderConfig** { *; }
+-keep,includedescriptorclasses class app.komnibus.source.selfhosted.** { *; }
+-keep,includedescriptorclasses class app.komnibus.source.quickjs.** { *; }
 -keepclassmembers class **$Companion {
     *** serializer(...);
 }

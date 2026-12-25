@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.engine.resolver"
+    namespace = "app.komnibus.engine.resolver"
     compileSdk = 36
 
     defaultConfig {

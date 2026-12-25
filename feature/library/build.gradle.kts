@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.feature.library"
+    namespace = "app.komnibus.feature.library"
     compileSdk = 36
 
     defaultConfig {
@@ -31,6 +31,7 @@ android {
 dependencies {
     implementation(project(":core:model"))
     implementation(project(":core:database"))
+    implementation(project(":core:datastore"))
     implementation(project(":core:network"))
     implementation(project(":core:ui"))
     implementation(project(":engine:resolver"))

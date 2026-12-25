@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "repoName": "Example Komibus QuickJS Plugin Repo",
+  "repoName": "Example Komnibus QuickJS Plugin Repo",
   "plugins": [
     {
       "id": "starter-public-domain",

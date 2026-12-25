@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.engine.metadata"
+    namespace = "app.komnibus.engine.metadata"
     compileSdk = 36
 
     defaultConfig {

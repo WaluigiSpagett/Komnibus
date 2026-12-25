@@ -30,6 +30,6 @@ interface ProgressListener {
 
 class JavaScriptEngine {
     fun <T> evaluate(script: String): T {
-        throw UnsupportedOperationException("JavaScriptEngine evaluation is not enabled in Komibus clean-room Mihon bridge")
+        throw UnsupportedOperationException("JavaScriptEngine evaluation is not enabled in Komnibus clean-room Mihon bridge")
     }
 }

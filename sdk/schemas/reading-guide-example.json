@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "id": "komibus-chronicles-starter-arc",
-  "title": "Komibus Chronicles: Starter Arc",
+  "id": "komnibus-chronicles-starter-arc",
+  "title": "Komnibus Chronicles: Starter Arc",
   "subtitle": "Example portable cross-series reading guide pack",
   "tags": ["Sci-Fi", "Event", "Starter"],
   "items": [
@@ -9,13 +9,13 @@
       "order": 1,
       "tier": "CORE",
       "canonical": {
-        "seriesTitle": "Komibus Chronicles",
+        "seriesTitle": "Komnibus Chronicles",
         "startYear": 2026,
-        "publisher": "Komibus Open Press",
+        "publisher": "Komnibus Open Press",
         "issueNumber": "1",
-        "aliases": ["Komibus_Chronicles_01"]
+        "aliases": ["Komnibus_Chronicles_01"]
       },
-      "note": "Start here — automatically resolves to your local Komibus_Chronicles_01.cbz!"
+      "note": "Start here — automatically resolves to your local Komnibus_Chronicles_01.cbz!"
     },
     {
       "order": 2,
@@ -23,7 +23,7 @@
       "canonical": {
         "seriesTitle": "Gutter Runner",
         "startYear": 2026,
-        "publisher": "Komibus Open Press",
+        "publisher": "Komnibus Open Press",
         "issueNumber": "1"
       },
       "note": "Optional tie-in exploring the origins of Gutter Runner."

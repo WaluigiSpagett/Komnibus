@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "app.komibus.engine.reader"
+    namespace = "app.komnibus.engine.reader"
     compileSdk = 36
 
     defaultConfig {

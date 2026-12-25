@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
-    <!-- Only includes Komibus Room DB and DataStore preferences; heavy downloads/comics/models are excluded automatically -->
+    <!-- Only includes Komnibus Room DB and DataStore preferences; heavy downloads/comics/models are excluded automatically -->
     <cloud-backup>
         <include domain="database" path="." />
         <include domain="file" path="datastore/" />
