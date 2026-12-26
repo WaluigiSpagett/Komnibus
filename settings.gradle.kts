@@ -42,6 +42,7 @@ include(":engine:resolver")
 include(":engine:metadata")
 include(":engine:smartpanel")
 include(":engine:sync")
+include(":engine:notes")
 
 include(":feature:home")
 include(":feature:library")

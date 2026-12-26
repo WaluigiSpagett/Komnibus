@@ -97,6 +97,8 @@ data class ReaderRoute(
     val workKey: String? = null,
     val workTitle: String? = null,
     val coverUrl: String? = null,
+    val initialPageIndex: Int? = null,
+    val highlightNoteId: String? = null,
 )
 
 private enum class TopLevelDestination(
@@ -112,7 +114,10 @@ private enum class TopLevelDestination(
 }
 
 @Composable
-fun KomnibusRoot() {
+fun KomnibusRoot(
+    pendingPartyInviteUri: String? = null,
+    onConsumePartyInvite: () -> Unit = {},
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -171,6 +176,21 @@ fun KomnibusRoot() {
                             ),
                         )
                     },
+                    onOpenReaderAtNote = { sourceId, workId, entryId, entryKey, title, pageIndex, noteId ->
+                        navController.navigate(
+                            ReaderRoute(
+                                sourceId = sourceId,
+                                workId = workId,
+                                entryId = entryId,
+                                entryKey = entryKey,
+                                title = title,
+                                initialPageIndex = pageIndex,
+                                highlightNoteId = noteId,
+                            ),
+                        )
+                    },
+                    pendingPartyInviteUri = pendingPartyInviteUri,
+                    onConsumePartyInvite = onConsumePartyInvite,
                 )
             }
             composable<GlobalSearchRoute> {
@@ -310,6 +330,19 @@ fun KomnibusRoot() {
                             ),
                         )
                     },
+                    onOpenReaderAtNote = { sourceId, workId, entryId, entryKey, title, pageIndex, noteId ->
+                        navController.navigate(
+                            ReaderRoute(
+                                sourceId = sourceId,
+                                workId = workId,
+                                entryId = entryId,
+                                entryKey = entryKey,
+                                title = title,
+                                initialPageIndex = pageIndex,
+                                highlightNoteId = noteId,
+                            ),
+                        )
+                    },
                 )
             }
             composable<ReaderRoute> { entry ->
@@ -325,6 +358,8 @@ fun KomnibusRoot() {
                     workKey = args.workKey,
                     workTitle = args.workTitle,
                     coverUrl = args.coverUrl,
+                    initialPageIndex = args.initialPageIndex,
+                    highlightNoteId = args.highlightNoteId,
                     onBack = { navController.popBackStack() },
                 )
             }

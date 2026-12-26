@@ -28,6 +28,13 @@ Stop juggling browser tabs to figure out what issue to read next in a crossover 
 - **1,700+ Searchable Community Orders**: Clean, plain-English titles with zero cryptic acronyms — browse by **Publisher → Section → Character / Event** or import/export standard **`.cbl` XML** and **`.json`** reading lists.
 - **Cross-Source Waterfall Resolver & Progress Tracking**: Tap any issue to resolve it across your Library, local archives, Komga/OPDS servers, and installed sources. Track `%` completion on both My Guides and Guide Detail, manually toggle individual issues, or mark all read/reset progress in one tap.
 
+### 3. Shared Comic Notes Party (`v1.2.0` — 100% Non-Destructive)
+Read together with a partner or friend by pinning translucent sticky notes, replies, and emoji reactions directly onto any comic, manga, Webtoon, or PDF page — **without ever modifying the underlying file**.
+- **Translucent Frosted-Glass Sticky Notes**: Pinned in normalized page-image coordinates so notes stay glued to the exact panel across Single Page, 2-Page Spreads, Webtoon vertical scroll, and Smart Panel zoom. **Press & hold** any note to peek underneath; drag the colored header bar to move your own notes.
+- **Zero-Developer-Backend Private GitHub Sync**: Uses **one private GitHub repo** for your entire party (folder-per-comic, per-author files = zero Git merge conflicts). Lightweight `git/trees` ETag `304` checks cost **0 API quota** when idle.
+- **QR Pairing, Backups & Rejoin Codes**: Share a Party Invite QR (or personal Recovery QR) so a partner can join in one tap without needing a GitHub account. Every member gets a personal rejoin code saved in the repo, and party credentials/notes are included in `.komnibus.json` backups.
+- **Visual Page Verification (`dHash`)**: Stores only tiny 64-bit perceptual hashes (zero copyrighted pixels) to auto-align notes across editions with extra cover/credits pages (`±2` pages) and prevent pasting notes onto mismatched artwork.
+
 ---
 
 ## Screenshots
@@ -54,10 +61,10 @@ Grab the latest signed APK from [**GitHub Releases**](https://github.com/Waluigi
 
 | Device Architecture | Recommended APK |
 | :--- | :--- |
-| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komnibus-v1.1.0-arm64-v8a.apk` |
-| Older 32-bit ARM devices | `komnibus-v1.1.0-armeabi-v7a.apk` |
-| Emulators / x86_64 Chromebooks | `komnibus-v1.1.0-x86_64.apk` |
-| Unsure | `komnibus-v1.1.0-universal.apk` |
+| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komnibus-v1.2.0-arm64-v8a.apk` |
+| Older 32-bit ARM devices | `komnibus-v1.2.0-armeabi-v7a.apk` |
+| Emulators / x86_64 Chromebooks | `komnibus-v1.2.0-x86_64.apk` |
+| Unsure | `komnibus-v1.2.0-universal.apk` |
 
 Verify checksums against the attached `SHA256SUMS.txt`.
 

@@ -16,6 +16,7 @@ import app.komnibus.core.model.LightThemePalette
 import app.komnibus.core.model.ReaderColorFilter
 import app.komnibus.core.model.ReaderTapZoneMode
 import app.komnibus.core.model.ReadingMode
+import app.komnibus.core.model.StickyNoteVisibilityMode
 import app.komnibus.core.model.ThemeColorMode
 import dagger.Module
 import dagger.Provides
@@ -57,6 +58,7 @@ data class UserPreferences(
     val autoLandscapeSpread: Boolean = true,
     val webtoonAutoScrollSpeed: Float = 1.0f,
     val pageBookmarks: Map<String, Set<Int>> = emptyMap(),
+    val stickyNoteVisibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
 )
 
 @Singleton
@@ -91,6 +93,7 @@ class UserPreferencesRepository @Inject constructor(
         val AUTO_LANDSCAPE_SPREAD = booleanPreferencesKey("auto_landscape_spread")
         val WEBTOON_AUTO_SCROLL_SPEED = floatPreferencesKey("webtoon_auto_scroll_speed")
         val PAGE_BOOKMARKS_ENCODED = stringPreferencesKey("page_bookmarks_encoded")
+        val STICKY_NOTE_VISIBILITY_MODE = stringPreferencesKey("sticky_note_visibility_mode")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -136,6 +139,9 @@ class UserPreferencesRepository @Inject constructor(
             autoLandscapeSpread = prefs[Keys.AUTO_LANDSCAPE_SPREAD] ?: true,
             webtoonAutoScrollSpeed = (prefs[Keys.WEBTOON_AUTO_SCROLL_SPEED] ?: 1.0f).coerceIn(0.4f, 2.5f),
             pageBookmarks = decodePageBookmarks(prefs[Keys.PAGE_BOOKMARKS_ENCODED]),
+            stickyNoteVisibilityMode = prefs[Keys.STICKY_NOTE_VISIBILITY_MODE]
+                ?.let { runCatching { StickyNoteVisibilityMode.valueOf(it) }.getOrNull() }
+                ?: StickyNoteVisibilityMode.FULL_STICKIES,
         )
     }
 
@@ -317,6 +323,10 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setWebtoonAutoScrollSpeed(speed: Float) {
         dataStore.edit { it[Keys.WEBTOON_AUTO_SCROLL_SPEED] = speed.coerceIn(0.4f, 2.5f) }
+    }
+
+    suspend fun setStickyNoteVisibilityMode(mode: StickyNoteVisibilityMode) {
+        dataStore.edit { it[Keys.STICKY_NOTE_VISIBILITY_MODE] = mode.name }
     }
 
     suspend fun togglePageBookmark(entryId: String, pageIndex: Int): Boolean {

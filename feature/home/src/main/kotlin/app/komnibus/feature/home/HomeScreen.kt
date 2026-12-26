@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Card
@@ -494,12 +495,26 @@ fun HomeScreen(
         guideItemId: String?,
         coverUrl: String?,
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onOpenReaderAtNote: (
+        sourceId: String,
+        workId: String,
+        entryId: String,
+        entryKey: String,
+        title: String,
+        pageIndex: Int,
+        noteId: String,
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    pendingPartyInviteUri: String? = null,
+    onConsumePartyInvite: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
+    notesPartyViewModel: NotesPartyViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val partyState by notesPartyViewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showAppHubSheet by remember { mutableStateOf(false) }
+    var showNotesPartySheet by remember(pendingPartyInviteUri) { mutableStateOf(!pendingPartyInviteUri.isNullOrBlank()) }
     var replayOnboarding by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -530,6 +545,17 @@ fun HomeScreen(
                 actions = {
                     IconButton(onClick = onOpenGlobalSearch) {
                         Icon(Icons.Rounded.Search, contentDescription = "Global Search")
+                    }
+                    IconButton(onClick = { showNotesPartySheet = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Group,
+                            contentDescription = "Comic Notes Party",
+                            tint = if (partyState.activeParty != null) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                        )
                     }
                     IconButton(onClick = { showAppearanceSheet = true }) {
                         Icon(Icons.Rounded.Palette, contentDescription = "Appearance and Style")
@@ -682,6 +708,85 @@ fun HomeScreen(
                                     onDismiss = { dismissContinueItem(item) },
                                     modifier = Modifier.width(328.dp),
                                 )
+                            }
+                        }
+                    }
+                }
+
+                if (partyState.recentNotes.isNotEmpty()) {
+                    item {
+                        SectionHeader(
+                            title = "Recent Party Notes",
+                            actionLabel = if (partyState.activeParty != null) "Party" else "Set Up",
+                            onActionClick = { showNotesPartySheet = true },
+                        )
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(partyState.recentNotes, key = { it.note.id }) { item ->
+                                val note = item.note
+                                val accent = Color(note.authorColorHex)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .width(216.dp)
+                                        .clickable {
+                                            if (item.sourceId != null && item.workId != null && item.entryId != null && item.entryKey != null) {
+                                                onOpenReaderAtNote(
+                                                    item.sourceId,
+                                                    item.workId,
+                                                    item.entryId,
+                                                    item.entryKey,
+                                                    item.entryTitle ?: note.issueLabel,
+                                                    note.pageIndex,
+                                                    note.id,
+                                                )
+                                            } else {
+                                                showNotesPartySheet = true
+                                            }
+                                        },
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(10.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accent),
+                                            )
+                                            Text(
+                                                text = "${note.authorName} • p.${note.pageIndex + 1}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = accent,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Text(
+                                            text = note.seriesTitle,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = note.body,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -908,6 +1013,28 @@ fun HomeScreen(
             onSelectDarkPalette = viewModel::setDarkThemePalette,
             onToggleDynamicColor = viewModel::setUseDynamicColor,
             onDismiss = { showAppearanceSheet = false },
+        )
+    }
+
+    if (showNotesPartySheet) {
+        NotesPartySheet(
+            activeParty = partyState.activeParty,
+            syncedComicCount = partyState.syncedComicCount,
+            totalNoteCount = partyState.totalNoteCount,
+            isBusy = partyState.isBusy,
+            statusMessage = partyState.statusMessage,
+            pendingInviteUri = pendingPartyInviteUri,
+            availableSharedSources = partyState.availableSharedSources,
+            onDismiss = {
+                showNotesPartySheet = false
+                onConsumePartyInvite()
+            },
+            onCreateParty = notesPartyViewModel::createParty,
+            onJoinParty = notesPartyViewModel::joinParty,
+            onRejoinParty = notesPartyViewModel::rejoinParty,
+            onSyncNow = notesPartyViewModel::syncNow,
+            onLeaveParty = notesPartyViewModel::leaveParty,
+            onConsumePendingInvite = onConsumePartyInvite,
         )
     }
 

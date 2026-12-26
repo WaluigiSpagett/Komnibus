@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -40,12 +41,25 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.shape.CircleShape
+import app.komnibus.core.database.dao.NotesDao
+import app.komnibus.core.model.PageNote
+import app.komnibus.engine.notes.ComicIdentityResolver
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +117,7 @@ data class WorkDetailUiState(
     val isOfflineLocalSource: Boolean = false,
     val isOffline: Boolean = false,
     val showAllWhenOffline: Boolean = false,
+    val seriesNotes: List<PageNote> = emptyList(),
 ) {
     val visibleEntries: List<Entry>
         get() = if (isOffline && !isOfflineLocalSource && !showAllWhenOffline) {
@@ -119,6 +134,8 @@ class WorkDetailViewModel @Inject constructor(
     private val entryDao: EntryDao,
     private val downloadManager: KomnibusDownloadManager,
     private val connectivityObserver: NetworkConnectivityObserver,
+    private val notesDao: NotesDao,
+    private val comicIdentityResolver: ComicIdentityResolver,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(WorkDetailUiState())
@@ -156,6 +173,16 @@ class WorkDetailViewModel @Inject constructor(
             launch {
                 entryDao.observeEntriesForWork(workId).collect { list ->
                     _uiState.update { it.copy(entries = list.map { e -> e.toDomain() }) }
+                }
+            }
+            launch {
+                workDao.observeWork(workId).collect { entity ->
+                    val title = entity?.title ?: return@collect
+                    val prefix = comicIdentityResolver.computeCanonicalIssueKey(title, "", null)
+                        .substringBefore("#") + "#%"
+                    notesDao.observeNotesForSeries(prefix, title).collect { noteRows ->
+                        _uiState.update { it.copy(seriesNotes = noteRows.map { r -> r.toDomain() }) }
+                    }
                 }
             }
 
@@ -315,6 +342,15 @@ fun WorkDetailScreen(
     workKey: String,
     onBack: () -> Unit,
     onOpenReader: (sourceId: String, workId: String, entryId: String, entryKey: String, title: String) -> Unit,
+    onOpenReaderAtNote: (
+        sourceId: String,
+        workId: String,
+        entryId: String,
+        entryKey: String,
+        title: String,
+        pageIndex: Int,
+        noteId: String,
+    ) -> Unit = { sId, wId, eId, eKey, t, _, _ -> onOpenReader(sId, wId, eId, eKey, t) },
     onMigrateWork: (workId: String) -> Unit = {},
     viewModel: WorkDetailViewModel = hiltViewModel(),
 ) {
@@ -323,6 +359,7 @@ fun WorkDetailScreen(
     }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var showSeriesNotesSheet by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -341,6 +378,15 @@ fun WorkDetailScreen(
                 },
                 actions = {
                     val activeWork = state.work
+                    if (state.seriesNotes.isNotEmpty()) {
+                        IconButton(onClick = { showSeriesNotesSheet = true }) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.StickyNote2,
+                                contentDescription = "Series notes (${state.seriesNotes.size})",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
                     if (activeWork != null) {
                         IconButton(onClick = { onMigrateWork(activeWork.id) }) {
                             Icon(
@@ -784,6 +830,90 @@ fun WorkDetailScreen(
                         )
                     }
                 }
+                }
+            }
+        }
+    }
+
+    if (showSeriesNotesSheet) {
+        val activeWork = state.work
+        val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+        ModalBottomSheet(
+            onDismissRequest = { showSeriesNotesSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Series Notes (${state.seriesNotes.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Black,
+                )
+                state.seriesNotes.forEach { note ->
+                    val matchedEntry = state.entries.firstOrNull { e ->
+                        activeWork != null &&
+                            e.title.equals(note.issueLabel, ignoreCase = true)
+                    } ?: state.entries.firstOrNull()
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = activeWork != null && matchedEntry != null) {
+                                if (activeWork != null && matchedEntry != null) {
+                                    showSeriesNotesSheet = false
+                                    onOpenReaderAtNote(
+                                        activeWork.sourceId,
+                                        activeWork.id,
+                                        matchedEntry.id,
+                                        matchedEntry.sourceKey,
+                                        matchedEntry.title,
+                                        note.pageIndex,
+                                        note.id,
+                                    )
+                                }
+                            },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 4.dp)
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(note.authorColorHex)),
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "${note.authorName} • ${note.issueLabel} • p.${note.pageIndex + 1}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = note.body,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = fmt.format(Date(note.updatedAtEpochMs)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }

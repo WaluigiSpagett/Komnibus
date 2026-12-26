@@ -61,8 +61,11 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.platform.LocalConfiguration
 import app.komnibus.core.model.ReaderTapAction
@@ -130,14 +133,32 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import app.komnibus.core.database.dao.EntryDao
+import app.komnibus.core.database.dao.NotesDao
 import app.komnibus.core.database.dao.ReadingGuideDao
 import app.komnibus.core.database.dao.WorkDao
+import app.komnibus.core.database.entity.NotePageOffsetEntity
+import app.komnibus.core.database.entity.NoteReactionEntity
+import app.komnibus.core.database.entity.NoteReplyEntity
+import app.komnibus.core.database.entity.PageNoteEntity
 import app.komnibus.core.database.entity.toDomain
 import app.komnibus.core.database.entity.toEntity
 import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.ComicFormat
 import app.komnibus.core.model.ComicFormatClassifier
 import app.komnibus.core.model.DownloadState
+import app.komnibus.core.model.NoteColorPalette
+import app.komnibus.core.model.NoteThread
+import app.komnibus.core.model.StickyNoteVisibilityMode
+import app.komnibus.engine.notes.ComicIdentityResolver
+import app.komnibus.engine.notes.NotesSyncCoordinator
+import app.komnibus.engine.notes.NotesSyncStatus
+import app.komnibus.engine.notes.PageImageRectMapper
+import app.komnibus.engine.notes.PageVisualHasher
+import app.komnibus.engine.notes.VisualAlignmentResult
+import app.komnibus.feature.reader.notes.CreateStickyNoteSheet
+import app.komnibus.feature.reader.notes.NoteThreadSheet
+import app.komnibus.feature.reader.notes.ReaderNotesOverlay
+import java.util.UUID
 import app.komnibus.core.model.Entry
 import app.komnibus.core.model.EntryType
 import app.komnibus.core.model.PanelBox
@@ -231,6 +252,17 @@ data class ReaderUiState(
     val guideContext: GuideEventContext? = null,
     val showEndOfIssueBanner: Boolean = false,
     val dimensionsByPage: Map<Int, PageDimensions> = emptyMap(),
+    val noteThreads: List<NoteThread> = emptyList(),
+    val stickyNoteVisibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
+    val activePartyId: String? = null,
+    val myAuthorId: String = "local-reader",
+    val myDisplayName: String = "You",
+    val myPinColorHex: Long = NoteColorPalette.HERO_RED,
+    val notePageOffset: Int = 0,
+    val autoOffsetSuggestion: Int? = null,
+    val notesSyncStatusText: String? = null,
+    val highlightNoteId: String? = null,
+    val pageVisualHashes: Map<Int, Long> = emptyMap(),
 ) {
     val isOnLastPage: Boolean
         get() = pages.isNotEmpty() && currentPageIndex >= pages.lastIndex
@@ -267,6 +299,10 @@ class ReaderViewModel @Inject constructor(
     private val preferencesRepository: UserPreferencesRepository,
     private val downloadManager: KomnibusDownloadManager,
     private val smartPanelEngine: HybridSmartPanelEngine,
+    private val notesDao: NotesDao,
+    private val notesSyncCoordinator: NotesSyncCoordinator,
+    private val comicIdentityResolver: ComicIdentityResolver,
+    private val pageVisualHasher: PageVisualHasher,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ReaderUiState())
@@ -280,8 +316,15 @@ class ReaderViewModel @Inject constructor(
     private var activeEntryId: String? = null
     private var activeSourceId: String? = null
     private var activeEntryKey: String? = null
+    private var activeCanonicalIssueKey: String = ""
+    private var activeComicSlug: String = ""
+    private var activeFileFingerprint: String? = null
+    private var activeSeriesTitle: String = ""
+    private var activeIssueLabel: String = ""
     private var openJob: Job? = null
     private var progressSyncJob: Job? = null
+    private var notesObserveJob: Job? = null
+    private var notesTickerJob: Job? = null
     private var completedGuideItemIds = mutableSetOf<String>()
 
     fun open(
@@ -295,6 +338,8 @@ class ReaderViewModel @Inject constructor(
         workKey: String? = null,
         workTitle: String? = null,
         coverUrl: String? = null,
+        initialPageIndex: Int? = null,
+        highlightNoteId: String? = null,
     ) {
         if (activeEntryId == entryId && pipeline != null && _uiState.value.guideContext?.currentItem?.id == guideItemId) return
         openJob?.cancel()
@@ -442,7 +487,8 @@ class ReaderViewModel @Inject constructor(
                     else -> prefs.defaultWesternReadingMode
                 }
                 val pageList = source.getPageList(entryKey)
-                val resumePage = (savedEntry?.lastPageRead ?: 0).coerceIn(0, (pageList.size - 1).coerceAtLeast(0))
+                val resumePage = (initialPageIndex ?: savedEntry?.lastPageRead ?: 0)
+                    .coerceIn(0, (pageList.size - 1).coerceAtLeast(0))
                 val newPipeline = PageBitmapPipeline(
                     source = source,
                     pages = pageList,
@@ -480,12 +526,26 @@ class ReaderViewModel @Inject constructor(
                         autoLandscapeSpread = prefs.autoLandscapeSpread,
                         webtoonAutoScrollSpeed = prefs.webtoonAutoScrollSpeed,
                         bookmarkedPages = prefs.pageBookmarks[entryId] ?: emptySet(),
+                        stickyNoteVisibilityMode = prefs.stickyNoteVisibilityMode,
+                        highlightNoteId = highlightNoteId,
                         previousEntry = prevEntry,
                         nextEntry = nextEntry,
                         guideContext = guideCtx,
                         showEndOfIssueBanner = showBannerNow,
                     )
                 }
+                // Bind Shared Non-Destructive Page Notes (non-blocking)
+                activeSeriesTitle = work.title
+                activeIssueLabel = savedEntry?.title?.ifBlank { title } ?: title
+                activeCanonicalIssueKey = comicIdentityResolver.computeCanonicalIssueKey(
+                    seriesTitle = work.title,
+                    entryTitle = activeIssueLabel,
+                    issueNumber = savedEntry?.number,
+                )
+                val localFileCandidate = offlineArchive ?: File(entryKey).takeIf { it.exists() && it.isFile }
+                activeFileFingerprint = localFileCandidate?.let { comicIdentityResolver.computeFastFileFingerprint(it) }
+                activeComicSlug = comicIdentityResolver.computeComicSlug(activeCanonicalIssueKey, activeFileFingerprint)
+                startNotesSession(entryId, activeCanonicalIssueKey, activeFileFingerprint)
                 if (pageList.isNotEmpty()) {
                     entryDao.updateProgress(
                         entryId = entryId,
@@ -895,6 +955,270 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setVolumeKeyNavigation(enabled) }
     }
 
+    private fun startNotesSession(entryId: String, canonicalIssueKey: String, fileFingerprint: String?) {
+        notesObserveJob?.cancel()
+        notesTickerJob?.cancel()
+
+        notesObserveJob = viewModelScope.launch {
+            launch {
+                notesDao.observeActiveParty().collect { party ->
+                    _uiState.update {
+                        it.copy(
+                            activePartyId = party?.partyId,
+                            myAuthorId = party?.authorId ?: "local-reader",
+                            myDisplayName = party?.displayName ?: "You",
+                            myPinColorHex = party?.pinColorHex ?: NoteColorPalette.HERO_RED,
+                        )
+                    }
+                }
+            }
+            launch {
+                notesSyncCoordinator.status.collect { status ->
+                    val label = when (status) {
+                        NotesSyncStatus.Idle -> null
+                        NotesSyncStatus.Syncing -> "Syncing party notes…"
+                        is NotesSyncStatus.Synced -> "Notes synced"
+                        is NotesSyncStatus.Error -> status.message
+                    }
+                    _uiState.update { it.copy(notesSyncStatusText = label) }
+                }
+            }
+            launch {
+                notesDao.observePageOffset(entryId).collect { offsetRow ->
+                    _uiState.update { it.copy(notePageOffset = offsetRow?.pageOffset ?: 0) }
+                }
+            }
+            launch {
+                kotlinx.coroutines.flow.combine(
+                    notesDao.observeNotesForIssue(canonicalIssueKey, fileFingerprint),
+                    notesDao.observeAllActiveReplies(),
+                    notesDao.observeAllActiveReactions(),
+                ) { notes, replies, reactions ->
+                    val repliesByNote = replies.groupBy { it.noteId }
+                    val reactionsByNote = reactions.groupBy { it.noteId }
+                    notes.map { n ->
+                        NoteThread(
+                            note = n.toDomain(),
+                            replies = repliesByNote[n.id].orEmpty().map { it.toDomain() },
+                            reactions = reactionsByNote[n.id].orEmpty().map { it.toDomain() },
+                        )
+                    }
+                }.collect { threads ->
+                    _uiState.update { it.copy(noteThreads = threads) }
+                }
+            }
+        }
+
+        // Session-based sync: pull on comic open, check every 2 minutes while reading
+        notesTickerJob = viewModelScope.launch {
+            if (notesDao.getActiveParty() != null) {
+                notesSyncCoordinator.syncOnComicOpen()
+            }
+            while (true) {
+                kotlinx.coroutines.delay(120_000L)
+                if (notesDao.getActiveParty() != null) {
+                    notesSyncCoordinator.syncNow(minIntervalMs = 90_000L, scheduleRetryOnFailure = false)
+                }
+            }
+        }
+    }
+
+    fun onReaderSessionPaused() {
+        viewModelScope.launch {
+            if (notesDao.getActiveParty() != null) {
+                notesSyncCoordinator.syncOnSessionEnd()
+            }
+        }
+    }
+
+    fun recordPageVisualHash(pageIndex: Int, page: DecodedPage) {
+        if (_uiState.value.pageVisualHashes.containsKey(pageIndex)) return
+        val bmp = page.slices.firstOrNull() ?: return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            val hash = runCatching { pageVisualHasher.computeFullPageDHash(bmp) }.getOrNull() ?: return@launch
+            _uiState.update { st ->
+                val updatedHashes = st.pageVisualHashes + (pageIndex to hash)
+                var suggestion: Int? = st.autoOffsetSuggestion
+                if (st.notePageOffset == 0) {
+                    val partnerNotes = st.noteThreads.map { it.note }.filter { it.authorId != st.myAuthorId && it.pageVisualHash != null }
+                    for (note in partnerNotes) {
+                        val res = PageVisualHasher.resolveNotePageAlignment(note, note.pageIndex, updatedHashes)
+                        if (res is VisualAlignmentResult.MatchedShifted) {
+                            suggestion = res.offset
+                            break
+                        }
+                    }
+                }
+                st.copy(pageVisualHashes = updatedHashes, autoOffsetSuggestion = suggestion)
+            }
+        }
+    }
+
+    fun createStickyNote(pageIndex: Int, xNorm: Float, yNorm: Float, body: String) {
+        val st = _uiState.value
+        val now = System.currentTimeMillis()
+        val clamped = PageImageRectMapper.clampStickyPosition(xNorm, yNorm)
+        val partyId = st.activePartyId ?: "local-party"
+        val noteId = UUID.randomUUID().toString()
+        val slug = activeComicSlug.ifBlank {
+            comicIdentityResolver.computeComicSlug(activeCanonicalIssueKey.ifBlank { st.workId }, activeFileFingerprint)
+        }
+        val issueKey = activeCanonicalIssueKey.ifBlank { st.workId }
+        val storedPageIndex = (pageIndex - st.notePageOffset).coerceAtLeast(0)
+
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val decoded = pipeline?.let { runCatching { it.loadPage(pageIndex, sliceForWebtoon = false) }.getOrNull() }
+            val bmp = decoded?.slices?.firstOrNull()
+            val pageHash = bmp?.let { runCatching { pageVisualHasher.computeFullPageDHash(it) }.getOrNull() }
+            val patchHash = bmp?.let { runCatching { pageVisualHasher.computePatchDHash(it, clamped.x, clamped.y) }.getOrNull() }
+
+            val entity = PageNoteEntity(
+                id = noteId,
+                partyId = partyId,
+                comicSlug = slug,
+                canonicalIssueKey = issueKey,
+                fileFingerprint = activeFileFingerprint,
+                seriesTitle = activeSeriesTitle.ifBlank { st.title },
+                issueLabel = activeIssueLabel.ifBlank { st.title },
+                pageIndex = storedPageIndex,
+                xNorm = clamped.x,
+                yNorm = clamped.y,
+                widthNorm = 0.44f,
+                pageVisualHash = pageHash,
+                patchVisualHash = patchHash,
+                authorId = st.myAuthorId,
+                authorName = st.myDisplayName,
+                authorColorHex = st.myPinColorHex,
+                body = body.trim(),
+                inkStrokes = emptyList(),
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+                deletedAtEpochMs = null,
+            )
+            notesDao.upsertNote(entity)
+            if (st.activePartyId != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 2_000L, scheduleRetryOnFailure = true)
+            }
+        }
+    }
+
+    fun updateStickyNote(noteId: String, newBody: String) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val existing = notesDao.getNoteById(noteId) ?: return@launch
+            notesDao.upsertNote(
+                existing.copy(body = newBody.trim(), updatedAtEpochMs = System.currentTimeMillis()),
+            )
+        }
+    }
+
+    fun moveStickyNote(noteId: String, xNorm: Float, yNorm: Float) {
+        val clamped = PageImageRectMapper.clampStickyPosition(xNorm, yNorm)
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val existing = notesDao.getNoteById(noteId) ?: return@launch
+            notesDao.upsertNote(
+                existing.copy(xNorm = clamped.x, yNorm = clamped.y, updatedAtEpochMs = System.currentTimeMillis()),
+            )
+        }
+    }
+
+    fun deleteStickyNote(noteId: String) {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val existing = notesDao.getNoteById(noteId) ?: return@launch
+            notesDao.upsertNote(existing.copy(updatedAtEpochMs = now, deletedAtEpochMs = now))
+            if (_uiState.value.activePartyId != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 2_000L, scheduleRetryOnFailure = true)
+            }
+        }
+    }
+
+    fun addNoteReply(noteId: String, body: String) {
+        val st = _uiState.value
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val parent = notesDao.getNoteById(noteId) ?: return@launch
+            notesDao.upsertReply(
+                NoteReplyEntity(
+                    id = UUID.randomUUID().toString(),
+                    noteId = noteId,
+                    partyId = parent.partyId,
+                    comicSlug = parent.comicSlug,
+                    authorId = st.myAuthorId,
+                    authorName = st.myDisplayName,
+                    authorColorHex = st.myPinColorHex,
+                    body = body.trim(),
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    deletedAtEpochMs = null,
+                ),
+            )
+            if (st.activePartyId != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 2_000L, scheduleRetryOnFailure = true)
+            }
+        }
+    }
+
+    fun deleteNoteReply(replyId: String) {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val existing = notesDao.getReplyById(replyId) ?: return@launch
+            notesDao.upsertReply(existing.copy(updatedAtEpochMs = now, deletedAtEpochMs = now))
+        }
+    }
+
+    fun toggleNoteReaction(noteId: String, emoji: String) {
+        val st = _uiState.value
+        val now = System.currentTimeMillis()
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val parent = notesDao.getNoteById(noteId) ?: return@launch
+            val existing = notesDao.getReaction(noteId, st.myAuthorId, emoji)
+            val nextRemoved = if (existing == null) false else !existing.removed
+            notesDao.upsertReaction(
+                NoteReactionEntity(
+                    noteId = noteId,
+                    partyId = parent.partyId,
+                    comicSlug = parent.comicSlug,
+                    authorId = st.myAuthorId,
+                    authorName = st.myDisplayName,
+                    emoji = emoji,
+                    updatedAtEpochMs = now,
+                    removed = nextRemoved,
+                ),
+            )
+            if (st.activePartyId != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 2_000L, scheduleRetryOnFailure = true)
+            }
+        }
+    }
+
+    fun cycleStickyNoteVisibility() {
+        val next = when (_uiState.value.stickyNoteVisibilityMode) {
+            StickyNoteVisibilityMode.FULL_STICKIES -> StickyNoteVisibilityMode.COLLAPSED_PINS
+            StickyNoteVisibilityMode.COLLAPSED_PINS -> StickyNoteVisibilityMode.HIDDEN
+            StickyNoteVisibilityMode.HIDDEN -> StickyNoteVisibilityMode.FULL_STICKIES
+        }
+        _uiState.update { it.copy(stickyNoteVisibilityMode = next) }
+        viewModelScope.launch { preferencesRepository.setStickyNoteVisibilityMode(next) }
+    }
+
+    fun adjustNotePageOffset(delta: Int) {
+        val entryId = activeEntryId ?: return
+        val next = (_uiState.value.notePageOffset + delta).coerceIn(-5, 5)
+        _uiState.update { it.copy(notePageOffset = next, autoOffsetSuggestion = null) }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            notesDao.upsertPageOffset(NotePageOffsetEntity(entryId, next, System.currentTimeMillis()))
+        }
+    }
+
+    fun applyAutoOffsetSuggestion() {
+        val suggestion = _uiState.value.autoOffsetSuggestion ?: return
+        adjustNotePageOffset(suggestion - _uiState.value.notePageOffset)
+    }
+
+    fun dismissAutoOffsetSuggestion() {
+        _uiState.update { it.copy(autoOffsetSuggestion = null) }
+    }
+
     fun openSibling(entry: Entry) {
         val st = _uiState.value
         open(
@@ -907,6 +1231,8 @@ class ReaderViewModel @Inject constructor(
     }
 
     override fun onCleared() {
+        notesObserveJob?.cancel()
+        notesTickerJob?.cancel()
         pipeline?.clear()
         super.onCleared()
     }
@@ -925,10 +1251,12 @@ fun ReaderScreen(
     workKey: String? = null,
     workTitle: String? = null,
     coverUrl: String? = null,
+    initialPageIndex: Int? = null,
+    highlightNoteId: String? = null,
     onBack: () -> Unit,
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
-    LaunchedEffect(sourceId, workId, entryId, entryKey, guideId, guideItemId, workKey, workTitle, coverUrl) {
+    LaunchedEffect(sourceId, workId, entryId, entryKey, guideId, guideItemId, workKey, workTitle, coverUrl, initialPageIndex, highlightNoteId) {
         viewModel.open(
             sourceId = sourceId,
             workId = workId,
@@ -940,6 +1268,8 @@ fun ReaderScreen(
             workKey = workKey,
             workTitle = workTitle,
             coverUrl = coverUrl,
+            initialPageIndex = initialPageIndex,
+            highlightNoteId = highlightNoteId,
         )
     }
 
@@ -948,6 +1278,23 @@ fun ReaderScreen(
     var showHud by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var webtoonAutoScrollActive by remember(entryId) { mutableStateOf(false) }
+    var placingStickyMode by remember(entryId) { mutableStateOf(false) }
+    var pendingStickyDraft by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
+    var activeNoteThreadId by remember(highlightNoteId) { mutableStateOf(highlightNoteId) }
+
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                viewModel.onReaderSessionPaused()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.onReaderSessionPaused()
+        }
+    }
 
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp * 1.15f
@@ -1030,6 +1377,16 @@ fun ReaderScreen(
                     autoScrollActive = webtoonAutoScrollActive,
                     autoScrollSpeed = state.webtoonAutoScrollSpeed,
                     onStopAutoScroll = { webtoonAutoScrollActive = false },
+                    noteThreads = state.noteThreads,
+                    notePageOffset = state.notePageOffset,
+                    pageVisualHashes = state.pageVisualHashes,
+                    visibilityMode = state.stickyNoteVisibilityMode,
+                    myAuthorId = state.myAuthorId,
+                    highlightNoteId = state.highlightNoteId,
+                    onOpenThread = { activeNoteThreadId = it.note.id },
+                    onMoveNote = viewModel::moveStickyNote,
+                    onPageDecoded = viewModel::recordPageVisualHash,
+                    onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
                     loadPage = viewModel::loadDecodedPage,
                     onCurrentPageChanged = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onToggleHud = { showHud = !showHud },
@@ -1044,6 +1401,15 @@ fun ReaderScreen(
                     cropGeneration = state.cropGeneration,
                     colorFilter = state.colorFilter.toComposeColorFilter(),
                     showFloatingPill = !showHud && !state.showEndOfIssueBanner,
+                    noteThreads = state.noteThreads,
+                    notePageOffset = state.notePageOffset,
+                    pageVisualHashes = state.pageVisualHashes,
+                    visibilityMode = state.stickyNoteVisibilityMode,
+                    myAuthorId = state.myAuthorId,
+                    highlightNoteId = state.highlightNoteId,
+                    onOpenThread = { activeNoteThreadId = it.note.id },
+                    onMoveNote = viewModel::moveStickyNote,
+                    onPageDecoded = viewModel::recordPageVisualHash,
                     loadPage = viewModel::loadDecodedPage,
                     loadPanels = viewModel::loadPanelsForPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
@@ -1060,6 +1426,16 @@ fun ReaderScreen(
                     pageCurlEnabled = state.pageCurlEnabled,
                     cropGeneration = state.cropGeneration,
                     colorFilter = state.colorFilter.toComposeColorFilter(),
+                    noteThreads = state.noteThreads,
+                    notePageOffset = state.notePageOffset,
+                    pageVisualHashes = state.pageVisualHashes,
+                    visibilityMode = state.stickyNoteVisibilityMode,
+                    myAuthorId = state.myAuthorId,
+                    highlightNoteId = state.highlightNoteId,
+                    onOpenThread = { activeNoteThreadId = it.note.id },
+                    onMoveNote = viewModel::moveStickyNote,
+                    onPageDecoded = viewModel::recordPageVisualHash,
+                    onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
                     loadPage = viewModel::loadDecodedPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onToggleHud = { showHud = !showHud },
@@ -1175,6 +1551,16 @@ fun ReaderScreen(
                         )
                     }
                     val isBookmarked = state.currentPageIndex in state.bookmarkedPages
+                    IconButton(onClick = {
+                        placingStickyMode = !placingStickyMode
+                        if (placingStickyMode) showHud = false
+                    }) {
+                        Icon(
+                            imageVector = Icons.Rounded.NoteAdd,
+                            contentDescription = "Drop sticky note",
+                            tint = if (placingStickyMode) Color(0xFFFBBF24) else Color.White,
+                        )
+                    }
                     IconButton(onClick = viewModel::toggleBookmarkCurrentPage) {
                         Icon(
                             imageVector = if (isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
@@ -1197,6 +1583,116 @@ fun ReaderScreen(
                 },
                 )
             }
+        }
+
+        // Placement crosshair hint banner when user tapped "+ Sticky Note"
+        AnimatedVisibility(
+            visible = placingStickyMode,
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(90)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 12.dp),
+        ) {
+            Surface(
+                color = Color(0xE614181F),
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.5.dp, Color(0xFFFBBF24)),
+                modifier = Modifier.clickable { placingStickyMode = false },
+            ) {
+                Text(
+                    text = "Tap anywhere on the page to pin a sticky note • Tap here to cancel",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
+
+        // Auto-offset alignment suggestion banner when dHash matches a shifted edition (±1/±2 pages)
+        AnimatedVisibility(
+            visible = state.autoOffsetSuggestion != null && !placingStickyMode,
+            enter = fadeIn(tween(110)),
+            exit = fadeOut(tween(90)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = if (showHud) 68.dp else 12.dp),
+        ) {
+            val shift = state.autoOffsetSuggestion ?: 0
+            Surface(
+                color = Color(0xEB0F172A),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, ReaderHudAccent.copy(alpha = 0.8f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Partner notes match ${if (shift > 0) "+$shift" else shift} page",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Surface(
+                        color = ReaderHudAccent,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.clickable(onClick = viewModel::applyAutoOffsetSuggestion),
+                    ) {
+                        Text(
+                            text = "Align",
+                            color = Color(0xFF04121F),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                    Text(
+                        text = "Dismiss",
+                        color = Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.clickable(onClick = viewModel::dismissAutoOffsetSuggestion),
+                    )
+                }
+            }
+        }
+
+        // Full-screen 1-shot tap interceptor when placing a sticky note
+        if (placingStickyMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(state.currentPageIndex, state.dimensionsByPage) {
+                        detectTapGestures { tap ->
+                            val dims = state.dimensionsByPage[state.currentPageIndex]
+                            val rect = if (state.readingMode.isVertical && dims != null) {
+                                PageImageRectMapper.computeFillWidthRect(
+                                    containerWidth = size.width.toFloat(),
+                                    imageWidth = dims.width.toFloat(),
+                                    imageHeight = dims.height.toFloat(),
+                                )
+                            } else if (dims != null) {
+                                PageImageRectMapper.computeFitRect(
+                                    containerWidth = size.width.toFloat(),
+                                    containerHeight = size.height.toFloat(),
+                                    imageWidth = dims.width.toFloat(),
+                                    imageHeight = dims.height.toFloat(),
+                                )
+                            } else {
+                                app.komnibus.engine.notes.MappedRect(0f, 0f, size.width.toFloat(), size.height.toFloat())
+                            }
+                            val norm = PageImageRectMapper.viewportToNormalized(tap.x, tap.y, rect)
+                            placingStickyMode = false
+                            if (norm != null) {
+                                pendingStickyDraft = Triple(state.currentPageIndex, norm.x, norm.y)
+                            }
+                        }
+                    },
+            )
         }
 
         // Stacked Bottom Controls: End-of-Issue Transition Card cleanly above Bottom Scrubber HUD
@@ -1265,6 +1761,42 @@ fun ReaderScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            if (state.noteThreads.isNotEmpty()) {
+                                val visLabel = when (state.stickyNoteVisibilityMode) {
+                                    StickyNoteVisibilityMode.FULL_STICKIES -> "STICKIES ${state.noteThreads.size}"
+                                    StickyNoteVisibilityMode.COLLAPSED_PINS -> "PINS ${state.noteThreads.size}"
+                                    StickyNoteVisibilityMode.HIDDEN -> "NOTES OFF"
+                                }
+                                Surface(
+                                    color = when (state.stickyNoteVisibilityMode) {
+                                        StickyNoteVisibilityMode.FULL_STICKIES -> Color(0xFFFBBF24).copy(alpha = 0.22f)
+                                        StickyNoteVisibilityMode.COLLAPSED_PINS -> ReaderHudAccent.copy(alpha = 0.20f)
+                                        StickyNoteVisibilityMode.HIDDEN -> Color.White.copy(alpha = 0.12f)
+                                    },
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        when (state.stickyNoteVisibilityMode) {
+                                            StickyNoteVisibilityMode.FULL_STICKIES -> Color(0xFFFBBF24)
+                                            StickyNoteVisibilityMode.COLLAPSED_PINS -> ReaderHudAccent
+                                            StickyNoteVisibilityMode.HIDDEN -> Color.White.copy(alpha = 0.35f)
+                                        },
+                                    ),
+                                    modifier = Modifier.clickable(onClick = viewModel::cycleStickyNoteVisibility),
+                                ) {
+                                    Text(
+                                        text = visLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Black,
+                                        color = when (state.stickyNoteVisibilityMode) {
+                                            StickyNoteVisibilityMode.FULL_STICKIES -> Color(0xFFFDE68A)
+                                            StickyNoteVisibilityMode.COLLAPSED_PINS -> ReaderHudAccent
+                                            StickyNoteVisibilityMode.HIDDEN -> Color.White.copy(alpha = 0.7f)
+                                        },
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                             if (state.readingMode.isSmartPanel) {
                                 Text(
                                     text = "Smart Panel",
@@ -1333,6 +1865,37 @@ fun ReaderScreen(
                 }
             }
         }
+    }
+
+    val draft = pendingStickyDraft
+    if (draft != null) {
+        CreateStickyNoteSheet(
+            pageNumber = draft.first + 1,
+            authorName = state.myDisplayName,
+            authorColorHex = state.myPinColorHex,
+            onDismiss = { pendingStickyDraft = null },
+            onSave = { body ->
+                viewModel.createStickyNote(draft.first, draft.second, draft.third, body)
+                pendingStickyDraft = null
+            },
+        )
+    }
+
+    val openThread = activeNoteThreadId?.let { id -> state.noteThreads.firstOrNull { it.note.id == id } }
+    if (openThread != null) {
+        NoteThreadSheet(
+            thread = openThread,
+            myAuthorId = state.myAuthorId,
+            currentPageOffset = state.notePageOffset,
+            syncStatusText = state.notesSyncStatusText,
+            onDismiss = { activeNoteThreadId = null },
+            onEditNote = viewModel::updateStickyNote,
+            onDeleteNote = viewModel::deleteStickyNote,
+            onAddReply = viewModel::addNoteReply,
+            onDeleteReply = viewModel::deleteNoteReply,
+            onToggleReaction = viewModel::toggleNoteReaction,
+            onAdjustPageOffset = viewModel::adjustNotePageOffset,
+        )
     }
 
     if (showSettingsSheet) {
@@ -1660,6 +2223,16 @@ private fun PagedSpreadReader(
     pageCurlEnabled: Boolean,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    noteThreads: List<NoteThread> = emptyList(),
+    notePageOffset: Int = 0,
+    pageVisualHashes: Map<Int, Long> = emptyMap(),
+    visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
+    myAuthorId: String = "local-reader",
+    highlightNoteId: String? = null,
+    onOpenThread: (NoteThread) -> Unit = {},
+    onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
+    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     onPageSelected: (Int) -> Unit,
     onToggleHud: () -> Unit,
@@ -1714,26 +2287,41 @@ private fun PagedSpreadReader(
         latestOnPageSelected(prev.primaryPageIndex)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { tapOffset ->
-                        if (targetZoom > 1.05f) {
-                            targetZoom = 1f
-                            panOffset = Offset.Zero
-                        } else {
-                            val newZoom = 2.4f
-                            val maxX = (size.width * (newZoom - 1f)) * 0.5f
-                            val maxY = (size.height * (newZoom - 1f)) * 0.5f
-                            val dx = ((size.width * 0.5f - tapOffset.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
-                            val dy = ((size.height * 0.5f - tapOffset.y) * (newZoom - 1f)).coerceIn(-maxY, maxY)
-                            targetZoom = newZoom
-                            panOffset = Offset(dx, dy)
-                        }
-                    },
-                    onTap = { tapOffset ->
+                    val pages = activeSpread.visualPageIndices
+                    val latestLongPress by rememberUpdatedState(onLongPressCreate)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onDoubleTap = { tapOffset ->
+                                        if (targetZoom > 1.05f) {
+                                            targetZoom = 1f
+                                            panOffset = Offset.Zero
+                                        } else {
+                                            val newZoom = 2.4f
+                                            val maxX = (size.width * (newZoom - 1f)) * 0.5f
+                                            val maxY = (size.height * (newZoom - 1f)) * 0.5f
+                                            val dx = ((size.width * 0.5f - tapOffset.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
+                                            val dy = ((size.height * 0.5f - tapOffset.y) * (newZoom - 1f)).coerceIn(-maxY, maxY)
+                                            targetZoom = newZoom
+                                            panOffset = Offset(dx, dy)
+                                        }
+                                    },
+                                    onLongPress = { tapOffset ->
+                                        val curPages = latestSpreads.getOrNull(latestSpreadIdx)?.visualPageIndices.orEmpty()
+                                        if (curPages.isEmpty()) return@detectTapGestures
+                                        val unzoomedX = size.width * 0.5f + (tapOffset.x - panOffset.x - size.width * 0.5f) / animatedZoom.coerceAtLeast(0.1f)
+                                        val unzoomedY = size.height * 0.5f + (tapOffset.y - panOffset.y - size.height * 0.5f) / animatedZoom.coerceAtLeast(0.1f)
+                                        val halfCount = curPages.size.coerceAtLeast(1)
+                                        val slotW = size.width.toFloat() / halfCount
+                                        val slotIdx = (unzoomedX / slotW).toInt().coerceIn(0, halfCount - 1)
+                                        val localX = (unzoomedX - slotIdx * slotW)
+                                        val normX = (localX / slotW).coerceIn(0.02f, 0.98f)
+                                        val normY = (unzoomedY / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
+                                        latestLongPress(curPages[slotIdx], normX, normY)
+                                    },
+                                    onTap = { tapOffset ->
                         val xFrac = tapOffset.x / size.width.toFloat().coerceAtLeast(1f)
                         val yFrac = tapOffset.y / size.height.toFloat().coerceAtLeast(1f)
                         when (resolveReaderTapAction(xFrac, yFrac, latestIsRtl, latestTapZoneMode)) {
@@ -1826,6 +2414,16 @@ private fun PagedSpreadReader(
             spread = activeSpread,
             cropGeneration = cropGeneration,
             colorFilter = colorFilter,
+            noteThreads = noteThreads,
+            notePageOffset = notePageOffset,
+            pageVisualHashes = pageVisualHashes,
+            visibilityMode = visibilityMode,
+            myAuthorId = myAuthorId,
+            highlightNoteId = highlightNoteId,
+            onOpenThread = onOpenThread,
+            onMoveNote = onMoveNote,
+            onPageDecoded = onPageDecoded,
+            onLongPressCreate = onLongPressCreate,
             loadPage = loadPage,
             modifier = Modifier
                 .fillMaxSize()
@@ -1860,6 +2458,16 @@ private fun SpreadContentView(
     spread: ReaderSpread,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    noteThreads: List<NoteThread> = emptyList(),
+    notePageOffset: Int = 0,
+    pageVisualHashes: Map<Int, Long> = emptyMap(),
+    visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
+    myAuthorId: String = "local-reader",
+    highlightNoteId: String? = null,
+    onOpenThread: (NoteThread) -> Unit = {},
+    onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
+    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     modifier: Modifier = Modifier,
 ) {
@@ -1885,6 +2493,7 @@ private fun SpreadContentView(
                 loadState = PageDecodeState.Loading
                 val result = loadPage(pageIdx)
                 loadState = if (result != null && result.slices.isNotEmpty()) {
+                    onPageDecoded(pageIdx, result)
                     PageDecodeState.Loaded(result)
                 } else {
                     PageDecodeState.Failed
@@ -1899,13 +2508,32 @@ private fun SpreadContentView(
                 when (val s = loadState) {
                     is PageDecodeState.Loading -> CircularProgressIndicator()
                     is PageDecodeState.Loaded -> {
+                        val bmp = s.page.slices.first()
                         Image(
-                            bitmap = s.page.slices.first().asImageBitmap(),
+                            bitmap = bmp.asImageBitmap(),
                             contentDescription = "Page ${pageIdx + 1}",
                             contentScale = ContentScale.Fit,
                             colorFilter = colorFilter,
                             modifier = Modifier.fillMaxSize(),
                         )
+                        val pageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == pageIdx }
+                        if (pageNotes.isNotEmpty()) {
+                            val (matched, unmatched) = pageNotes.partition { t ->
+                                val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
+                                alignment !is VisualAlignmentResult.Unmatched
+                            }
+                            ReaderNotesOverlay(
+                                threads = matched,
+                                unmatchedThreads = unmatched,
+                                visibilityMode = visibilityMode,
+                                myAuthorId = myAuthorId,
+                                imageWidth = bmp.width,
+                                imageHeight = bmp.height,
+                                highlightedNoteId = highlightNoteId,
+                                onOpenThread = onOpenThread,
+                                onMoveNote = onMoveNote,
+                            )
+                        }
                     }
                     is PageDecodeState.Failed -> {
                         Column(
@@ -1937,6 +2565,16 @@ private fun WebtoonVerticalReader(
     autoScrollActive: Boolean = false,
     autoScrollSpeed: Float = 1.0f,
     onStopAutoScroll: () -> Unit = {},
+    noteThreads: List<NoteThread> = emptyList(),
+    notePageOffset: Int = 0,
+    pageVisualHashes: Map<Int, Long> = emptyMap(),
+    visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
+    myAuthorId: String = "local-reader",
+    highlightNoteId: String? = null,
+    onOpenThread: (NoteThread) -> Unit = {},
+    onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
+    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     onCurrentPageChanged: (Int) -> Unit,
     onToggleHud: () -> Unit,
@@ -2019,6 +2657,16 @@ private fun WebtoonVerticalReader(
                             panX = ((size.width * 0.5f - tap.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
                         }
                     },
+                    onLongPress = { tap ->
+                        val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                            tap.y.toInt() in item.offset..(item.offset + item.size)
+                        } ?: listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                        if (hitItem != null) {
+                            val nx = (tap.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
+                            val ny = ((tap.y - hitItem.offset) / hitItem.size.toFloat().coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
+                            onLongPressCreate(hitItem.index, nx, ny)
+                        }
+                    },
                     onTap = {
                         if (autoScrollActive) onStopAutoScroll()
                         onToggleHud()
@@ -2050,6 +2698,7 @@ private fun WebtoonVerticalReader(
                 loadState = PageDecodeState.Loading
                 val result = loadPage(pageIdx)
                 loadState = if (result != null && result.slices.isNotEmpty()) {
+                    onPageDecoded(pageIdx, result)
                     PageDecodeState.Loaded(result)
                 } else {
                     PageDecodeState.Failed
@@ -2057,14 +2706,38 @@ private fun WebtoonVerticalReader(
             }
             when (val s = loadState) {
                 is PageDecodeState.Loaded -> {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        s.page.slices.forEach { slice ->
-                            Image(
-                                bitmap = slice.asImageBitmap(),
-                                contentDescription = "Strip page ${pageIdx + 1}",
-                                contentScale = ContentScale.FillWidth,
-                                colorFilter = colorFilter,
-                                modifier = Modifier.fillMaxWidth(),
+                    val pageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == pageIdx }
+                    val totalBmpW = s.page.slices.first().width
+                    val totalBmpH = s.page.slices.sumOf { it.height }
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            s.page.slices.forEach { slice ->
+                                Image(
+                                    bitmap = slice.asImageBitmap(),
+                                    contentDescription = "Strip page ${pageIdx + 1}",
+                                    contentScale = ContentScale.FillWidth,
+                                    colorFilter = colorFilter,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                        if (pageNotes.isNotEmpty()) {
+                            val (matched, unmatched) = pageNotes.partition { t ->
+                                val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
+                                alignment !is VisualAlignmentResult.Unmatched
+                            }
+                            ReaderNotesOverlay(
+                                threads = matched,
+                                unmatchedThreads = unmatched,
+                                visibilityMode = visibilityMode,
+                                myAuthorId = myAuthorId,
+                                imageWidth = totalBmpW,
+                                imageHeight = totalBmpH,
+                                isFillWidthWebtoon = true,
+                                highlightedNoteId = highlightNoteId,
+                                onOpenThread = onOpenThread,
+                                onMoveNote = onMoveNote,
+                                modifier = Modifier.matchParentSize(),
                             )
                         }
                     }
@@ -2111,6 +2784,15 @@ private fun SmartPanelGuidedReader(
     cropGeneration: Int,
     colorFilter: ColorFilter?,
     showFloatingPill: Boolean,
+    noteThreads: List<NoteThread> = emptyList(),
+    notePageOffset: Int = 0,
+    pageVisualHashes: Map<Int, Long> = emptyMap(),
+    visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
+    myAuthorId: String = "local-reader",
+    highlightNoteId: String? = null,
+    onOpenThread: (NoteThread) -> Unit = {},
+    onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     loadPanels: suspend (Int, DecodedPage, Boolean) -> List<PanelBox>,
     onPageSelected: (Int) -> Unit,
@@ -2137,6 +2819,7 @@ private fun SmartPanelGuidedReader(
         loadState = PageDecodeState.Loading
         val loaded = loadPage(currentPageIndex)
         if (loaded != null && loaded.slices.isNotEmpty()) {
+            onPageDecoded(currentPageIndex, loaded)
             loadState = PageDecodeState.Loaded(loaded)
             val detected = loadPanels(currentPageIndex, loaded, isRtl)
             panels = detected
@@ -2404,6 +3087,24 @@ private fun SmartPanelGuidedReader(
                     colorFilter = colorFilter,
                     modifier = Modifier.fillMaxSize(),
                 )
+                val panelPageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == currentPageIndex }
+                if (panelPageNotes.isNotEmpty()) {
+                    val (matched, unmatched) = panelPageNotes.partition { t ->
+                        val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, currentPageIndex, pageVisualHashes)
+                        alignment !is VisualAlignmentResult.Unmatched
+                    }
+                    ReaderNotesOverlay(
+                        threads = matched,
+                        unmatchedThreads = unmatched,
+                        visibilityMode = visibilityMode,
+                        myAuthorId = myAuthorId,
+                        imageWidth = bmp.width,
+                        imageHeight = bmp.height,
+                        highlightedNoteId = highlightNoteId,
+                        onOpenThread = onOpenThread,
+                        onMoveNote = onMoveNote,
+                    )
+                }
                 // Interactive Panel Map Overlay: draws numbered detected bounding boxes over full page!
                 if (showPanelMapOverlay && panels.isNotEmpty()) {
                     Canvas(modifier = Modifier.fillMaxSize()) {

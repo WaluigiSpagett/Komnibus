@@ -1,6 +1,10 @@
 package app.komnibus.engine.sync
 
 import app.komnibus.core.model.Entry
+import app.komnibus.core.model.NoteReaction
+import app.komnibus.core.model.NoteReply
+import app.komnibus.core.model.NotesPartyMembership
+import app.komnibus.core.model.PageNote
 import app.komnibus.core.model.PullRule
 import app.komnibus.core.model.ReadingGuide
 import app.komnibus.core.model.ReadingGuideItem
@@ -13,7 +17,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class KomnibusSyncSnapshot(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val exportedAtEpochMs: Long,
     val works: List<Work> = emptyList(),
     val entries: List<Entry> = emptyList(),
@@ -21,6 +25,10 @@ data class KomnibusSyncSnapshot(
     val guideItems: List<ReadingGuideItem> = emptyList(),
     val pullRules: List<PullRule> = emptyList(),
     val repos: List<SubscribedRepo> = emptyList(),
+    val notesParties: List<NotesPartyMembership> = emptyList(),
+    val pageNotes: List<PageNote> = emptyList(),
+    val noteReplies: List<NoteReply> = emptyList(),
+    val noteReactions: List<NoteReaction> = emptyList(),
 )
 
 /**
@@ -77,6 +85,42 @@ object SyncMergeEngine {
             a.copy(enabled = a.enabled || b.enabled, lastSyncedEpochMs = latestSync)
         }
 
+        val mergedParties = mergeById(local.notesParties, remote.notesParties, { it.partyId }) { a, b ->
+            val newer = if ((b.lastSyncedAtEpochMs ?: 0L) > (a.lastSyncedAtEpochMs ?: 0L)) b else a
+            newer.copy(
+                githubToken = a.githubToken.ifBlank { b.githubToken }.ifBlank { newer.githubToken },
+                isActive = a.isActive || b.isActive,
+                sharedSources = if (newer.sharedSources.isNotEmpty()) newer.sharedSources else a.sharedSources,
+            )
+        }
+
+        val mergedNotes = mergeById(local.pageNotes, remote.pageNotes, { it.id }) { a, b ->
+            when {
+                b.updatedAtEpochMs > a.updatedAtEpochMs -> b
+                a.updatedAtEpochMs > b.updatedAtEpochMs -> a
+                b.deletedAtEpochMs != null && a.deletedAtEpochMs == null -> b
+                else -> a
+            }
+        }
+
+        val mergedReplies = mergeById(local.noteReplies, remote.noteReplies, { it.id }) { a, b ->
+            when {
+                b.updatedAtEpochMs > a.updatedAtEpochMs -> b
+                a.updatedAtEpochMs > b.updatedAtEpochMs -> a
+                b.deletedAtEpochMs != null && a.deletedAtEpochMs == null -> b
+                else -> a
+            }
+        }
+
+        val mergedReactions = mergeById(local.noteReactions, remote.noteReactions, { "${it.noteId}|${it.authorId}|${it.emoji}" }) { a, b ->
+            when {
+                b.updatedAtEpochMs > a.updatedAtEpochMs -> b
+                a.updatedAtEpochMs > b.updatedAtEpochMs -> a
+                b.removed && !a.removed -> b
+                else -> a
+            }
+        }
+
         return KomnibusSyncSnapshot(
             schemaVersion = maxOf(local.schemaVersion, remote.schemaVersion),
             exportedAtEpochMs = maxOf(local.exportedAtEpochMs, remote.exportedAtEpochMs),
@@ -86,6 +130,10 @@ object SyncMergeEngine {
             guideItems = mergedGuideItems,
             pullRules = mergedPullRules,
             repos = mergedRepos,
+            notesParties = mergedParties,
+            pageNotes = mergedNotes,
+            noteReplies = mergedReplies,
+            noteReactions = mergedReactions,
         )
     }
 

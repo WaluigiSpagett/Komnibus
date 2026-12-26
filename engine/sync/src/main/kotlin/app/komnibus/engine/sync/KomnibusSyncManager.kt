@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.documentfile.provider.DocumentFile
 import app.komnibus.core.database.KomnibusTransactionRunner
 import app.komnibus.core.database.dao.EntryDao
+import app.komnibus.core.database.dao.NotesDao
 import app.komnibus.core.database.dao.PullListDao
 import app.komnibus.core.database.dao.ReadingGuideDao
 import app.komnibus.core.database.dao.SubscribedRepoDao
@@ -87,6 +88,7 @@ class KomnibusSyncManager @Inject constructor(
     private val readingGuideDao: ReadingGuideDao,
     private val pullListDao: PullListDao,
     private val repoDao: SubscribedRepoDao,
+    private val notesDao: NotesDao,
     private val okHttpClient: OkHttpClient,
     private val googleDriveClient: GoogleDriveBackupClient,
     private val dataStore: DataStore<Preferences>,
@@ -220,9 +222,9 @@ class KomnibusSyncManager @Inject constructor(
         saveGoogleDriveConfig(updated)
     }
 
-    suspend fun exportLocalSnapshot(): KomnibusSyncSnapshot = withContext(Dispatchers.IO) {
+    suspend fun exportLocalSnapshot(includePartyTokens: Boolean = true): KomnibusSyncSnapshot = withContext(Dispatchers.IO) {
         KomnibusSyncSnapshot(
-            schemaVersion = 1,
+            schemaVersion = 2,
             exportedAtEpochMs = System.currentTimeMillis(),
             works = workDao.getAll().map { it.toDomain() },
             entries = entryDao.getAll().map { it.toDomain() },
@@ -230,6 +232,13 @@ class KomnibusSyncManager @Inject constructor(
             guideItems = readingGuideDao.getAllItems().map { it.toDomain() },
             pullRules = pullListDao.observeRules().first().map { it.toDomain() },
             repos = repoDao.observeAll().first().map { it.toDomain() },
+            notesParties = notesDao.getAllParties().map { party ->
+                val domain = party.toDomain()
+                if (includePartyTokens) domain else domain.copy(githubToken = "")
+            },
+            pageNotes = notesDao.getAllNotes().map { it.toDomain() },
+            noteReplies = notesDao.getAllReplies().map { it.toDomain() },
+            noteReactions = notesDao.getAllReactions().map { it.toDomain() },
         )
     }
 
@@ -566,6 +575,18 @@ class KomnibusSyncManager @Inject constructor(
             }
             snapshot.pullRules.forEach { pullListDao.upsertRule(it.toEntity()) }
             snapshot.repos.forEach { repoDao.upsert(it.toEntity()) }
+            if (snapshot.notesParties.isNotEmpty()) {
+                notesDao.upsertParties(snapshot.notesParties.map { it.toEntity() })
+            }
+            if (snapshot.pageNotes.isNotEmpty()) {
+                notesDao.upsertNotes(snapshot.pageNotes.map { it.toEntity() })
+            }
+            if (snapshot.noteReplies.isNotEmpty()) {
+                notesDao.upsertReplies(snapshot.noteReplies.map { it.toEntity() })
+            }
+            if (snapshot.noteReactions.isNotEmpty()) {
+                notesDao.upsertReactions(snapshot.noteReactions.map { it.toEntity() })
+            }
         }
     }
 }

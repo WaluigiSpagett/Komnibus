@@ -37,6 +37,7 @@ dependencies {
     implementation(project(":engine:downloader"))
     implementation(project(":engine:resolver"))
     implementation(project(":engine:sync"))
+    implementation(project(":engine:notes"))
     implementation(project(":source:api"))
 
     implementation(libs.coil.compose)

@@ -78,6 +78,7 @@ jobs:
             > - Unsure: **`komnibus-${{ github.ref_name }}-universal.apk`**
 
             ### Highlights
+            - **Shared Comic Notes Party (`v1.2.0`)**: Drop translucent frosted-glass sticky notes on any comic, manga, Webtoon, or PDF page **without ever modifying the underlying file**. Press & hold any note to peek underneath, add two-way replies & emoji reactions, and sync conflict-free across **one private GitHub repo** (per-author files + ETag `304` zero-quota checks + QR pairing + backup & per-person rejoin-code recovery). Includes `dHash` visual page checks with automatic `±2` edition alignment!
             - **Unified Komnibus Branding**: Renamed everywhere (`app.komnibus`, masthead, docs, and release APKs).
             - **13 Comic Hero Palettes + Clean Material 3**: 6 Light & 7 Dark distinct pulp colorways (including *Four-Color Classic* default, *Blind Justice Alley*, and *Brooding on Gargoyles*) with Ben-Day halftone paper backdrops — or switch instantly to minimalist Material 3.
             - **Neural Smart Panel Guided Reader (`onnx-yolo13n-v4.1`)**: Bundled Apache-2.0 YOLO13n comic-panel & speech-bubble ONNX detector with hybrid pixel-gutter CV refinement, double-page spread spine splitting, nested corner-inset priority, Fit-Whole-Panel framing, Full-Page establishing shots on page turns, non-overlapping interactive Panel Map badges, and pinch-to-zoom escape hatch.

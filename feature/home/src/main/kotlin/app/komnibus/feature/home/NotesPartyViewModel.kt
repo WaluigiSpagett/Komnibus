@@ -1,0 +1,317 @@
+package app.komnibus.feature.home
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import app.komnibus.core.database.dao.EntryDao
+import app.komnibus.core.database.dao.NotesDao
+import app.komnibus.core.database.dao.SubscribedRepoDao
+import app.komnibus.core.database.dao.WorkDao
+import app.komnibus.core.database.entity.toDomain
+import app.komnibus.core.database.entity.toEntity
+import app.komnibus.core.model.NotesPartyMembership
+import app.komnibus.core.model.PageNote
+import app.komnibus.core.model.PartyMemberProfile
+import app.komnibus.core.model.SharedSourceInvite
+import app.komnibus.engine.notes.ComicIdentityResolver
+import app.komnibus.engine.notes.GitHubNotesTransport
+import app.komnibus.engine.notes.NotesSyncCoordinator
+import app.komnibus.engine.notes.PartyQrCodec
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.util.UUID
+import javax.inject.Inject
+
+data class RecentPartyNoteCardData(
+    val note: PageNote,
+    val sourceId: String?,
+    val workId: String?,
+    val entryId: String?,
+    val entryKey: String?,
+    val entryTitle: String?,
+)
+
+data class NotesPartyUiState(
+    val activeParty: NotesPartyMembership? = null,
+    val syncedComicCount: Int = 0,
+    val totalNoteCount: Int = 0,
+    val recentNotes: List<RecentPartyNoteCardData> = emptyList(),
+    val availableSharedSources: List<SharedSourceInvite> = emptyList(),
+    val isBusy: Boolean = false,
+    val statusMessage: String? = null,
+)
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+@HiltViewModel
+class NotesPartyViewModel @Inject constructor(
+    private val notesDao: NotesDao,
+    private val repoDao: SubscribedRepoDao,
+    private val workDao: WorkDao,
+    private val entryDao: EntryDao,
+    private val transport: GitHubNotesTransport,
+    private val syncCoordinator: NotesSyncCoordinator,
+    private val comicIdentityResolver: ComicIdentityResolver,
+) : ViewModel() {
+
+    private val busyFlow = MutableStateFlow(false)
+    private val statusFlow = MutableStateFlow<String?>(null)
+
+    private val partyStatsFlow = notesDao.observeActiveParty().flatMapLatest { party ->
+        if (party == null) {
+            flowOf(Triple(null, 0, 0))
+        } else {
+            combine(
+                notesDao.observeSyncedComicCount(party.partyId),
+                notesDao.observeTotalNoteCount(party.partyId),
+            ) { comics, total ->
+                Triple(party.toDomain(), comics, total)
+            }
+        }
+    }
+
+    val uiState: StateFlow<NotesPartyUiState> = combine(
+        partyStatsFlow,
+        notesDao.observeRecentNotes(10),
+        workDao.observeAll(),
+        repoDao.observeAll(),
+        combine(busyFlow, statusFlow) { busy, msg -> busy to msg },
+    ) { (party, comicCount, noteCount), recentNotes, works, repos, (busy, msg) ->
+        val worksByNorm = works.associateBy { it.title.lowercase().trim() }
+        val entriesAll = entryDao.getAll()
+        val entriesByWorkId = entriesAll.groupBy { it.workId }
+
+        val cards = recentNotes.map { nEntity ->
+            val note = nEntity.toDomain()
+            val work = worksByNorm[note.seriesTitle.lowercase().trim()]
+                ?: works.firstOrNull { note.canonicalIssueKey.startsWith(comicIdentityResolver.computeCanonicalIssueKey(it.title, "", null).substringBefore("#")) }
+            val matchedEntry = work?.let { w ->
+                entriesByWorkId[w.id].orEmpty().firstOrNull { e ->
+                    comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number) == note.canonicalIssueKey
+                } ?: entriesByWorkId[w.id]?.firstOrNull()
+            }
+            RecentPartyNoteCardData(
+                note = note,
+                sourceId = work?.sourceId,
+                workId = work?.id,
+                entryId = matchedEntry?.id,
+                entryKey = matchedEntry?.sourceKey,
+                entryTitle = matchedEntry?.title ?: note.issueLabel,
+            )
+        }
+
+        val shareableRepos = repos.map { r ->
+            SharedSourceInvite(kind = "REPO", name = r.name, url = r.indexUrl, repoKind = r.kind)
+        }
+
+        NotesPartyUiState(
+            activeParty = party,
+            syncedComicCount = comicCount,
+            totalNoteCount = noteCount,
+            recentNotes = cards,
+            availableSharedSources = shareableRepos,
+            isBusy = busy,
+            statusMessage = msg,
+        )
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, NotesPartyUiState())
+
+    fun createParty(
+        partyName: String,
+        displayName: String,
+        colorHex: Long,
+        repoSpec: String,
+        githubToken: String,
+        includeSharedSources: Boolean,
+    ) {
+        val parts = repoSpec.trim().removePrefix("https://github.com/").trim('/').split('/')
+        if (parts.size < 2) {
+            statusFlow.value = "Enter repo as owner/repo (e.g. WaluigiSpagett/komnibus-notes)."
+            return
+        }
+        val owner = parts[0].trim()
+        val repo = parts[1].trim().removeSuffix(".git")
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            busyFlow.value = true
+            statusFlow.value = "Verifying GitHub repository…"
+            val shared = if (includeSharedSources) uiState.value.availableSharedSources else emptyList()
+            val draft = NotesPartyMembership(
+                partyId = UUID.randomUUID().toString().take(12),
+                partyName = partyName,
+                repoOwner = owner,
+                repoName = repo,
+                branch = "main",
+                githubToken = githubToken.trim(),
+                authorId = UUID.randomUUID().toString().take(10),
+                rejoinCode = GitHubNotesTransport.generateRejoinCode(displayName),
+                displayName = displayName,
+                pinColorHex = colorHex,
+                isActive = true,
+                sharedSources = shared,
+                createdAtEpochMs = now,
+            )
+            transport.verifyAndInitRepo(draft)
+                .onSuccess { initialized ->
+                    notesDao.deactivateAllParties()
+                    notesDao.upsertParty(initialized.toEntity())
+                    statusFlow.value = "Party created! Your rejoin code is ${initialized.rejoinCode}."
+                    syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false)
+                }
+                .onFailure { err ->
+                    statusFlow.value = err.message ?: "Could not initialize GitHub repo."
+                }
+            busyFlow.value = false
+        }
+    }
+
+    fun joinParty(
+        inviteInput: String,
+        displayName: String,
+        colorHex: Long,
+        tokenOverride: String,
+    ) {
+        val payload = PartyQrCodec.decodeInviteUri(inviteInput).getOrElse { err ->
+            statusFlow.value = err.message ?: "Invalid party invite link or QR."
+            return
+        }
+        val resolvedToken = tokenOverride.ifBlank { payload.token }.trim()
+        if (resolvedToken.isBlank()) {
+            statusFlow.value = "This invite requires a GitHub token to join."
+            return
+        }
+        viewModelScope.launch {
+            busyFlow.value = true
+            statusFlow.value = "Joining ${payload.partyName}…"
+            val draft = NotesPartyMembership(
+                partyId = payload.partyId,
+                partyName = payload.partyName,
+                repoOwner = payload.repoOwner,
+                repoName = payload.repoName,
+                branch = payload.branch.ifBlank { "main" },
+                githubToken = resolvedToken,
+                authorId = UUID.randomUUID().toString().take(10),
+                rejoinCode = GitHubNotesTransport.generateRejoinCode(displayName),
+                displayName = displayName,
+                pinColorHex = colorHex,
+                isActive = true,
+                sharedSources = payload.sharedSources,
+                createdAtEpochMs = System.currentTimeMillis(),
+            )
+            transport.verifyAndInitRepo(draft)
+                .onSuccess { joined ->
+                    notesDao.deactivateAllParties()
+                    notesDao.upsertParty(joined.toEntity())
+                    // Auto-import any shared repository sources bundled in the Party invite
+                    val existingUrls = repoDao.observeAll().first().map { "${it.kind}:${it.indexUrl}" }.toSet()
+                    var importedSources = 0
+                    for (src in joined.sharedSources) {
+                        val kind = src.repoKind ?: continue
+                        if ("$kind:${src.url}" !in existingUrls && src.url.startsWith("http")) {
+                            repoDao.upsert(
+                                app.komnibus.core.database.entity.SubscribedRepoEntity(
+                                    id = UUID.randomUUID().toString().take(12),
+                                    kind = kind,
+                                    name = src.name.ifBlank { "Shared Source" },
+                                    indexUrl = src.url,
+                                    enabled = true,
+                                    lastSyncedEpochMs = null,
+                                ),
+                            )
+                            importedSources += 1
+                        }
+                    }
+                    val report = syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false).getOrNull()
+                    val sourceNote = if (importedSources > 0) " • Added $importedSources shared source(s)" else ""
+                    statusFlow.value = "Joined! Rejoin code: ${joined.rejoinCode}" +
+                        (report?.let { " • Pulled ${it.pulledFiles} file(s)" } ?: "") + sourceNote + "."
+                }
+                .onFailure { err ->
+                    statusFlow.value = err.message ?: "Could not join party."
+                }
+            busyFlow.value = false
+        }
+    }
+
+    fun rejoinParty(
+        repoSpec: String,
+        githubToken: String,
+        rejoinCode: String,
+    ) {
+        val parts = repoSpec.trim().removePrefix("https://github.com/").trim('/').split('/')
+        if (parts.size < 2) {
+            statusFlow.value = "Enter repo as owner/repo."
+            return
+        }
+        val owner = parts[0].trim()
+        val repo = parts[1].trim().removeSuffix(".git")
+        val code = rejoinCode.trim().uppercase()
+        viewModelScope.launch {
+            busyFlow.value = true
+            statusFlow.value = "Looking up $code in $owner/$repo…"
+            val manifest = transport.fetchPartyManifest(owner, repo, "main", githubToken).getOrElse { err ->
+                statusFlow.value = err.message ?: "Could not read party manifest."
+                busyFlow.value = false
+                return@launch
+            }
+            val member: PartyMemberProfile = transport.fetchMemberRejoinProfile(owner, repo, "main", githubToken, code)
+                .getOrElse { err ->
+                    statusFlow.value = err.message ?: "Rejoin code $code not found."
+                    busyFlow.value = false
+                    return@launch
+                }
+            val membership = NotesPartyMembership(
+                partyId = manifest.partyId,
+                partyName = manifest.partyName,
+                repoOwner = owner,
+                repoName = repo,
+                branch = "main",
+                githubToken = githubToken.trim(),
+                authorId = member.authorId,
+                rejoinCode = member.rejoinCode,
+                displayName = member.displayName,
+                pinColorHex = member.pinColorHex,
+                isActive = true,
+                sharedSources = manifest.sharedSources,
+                createdAtEpochMs = member.joinedAtEpochMs,
+            )
+            notesDao.deactivateAllParties()
+            notesDao.upsertParty(membership.toEntity())
+            val report = syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false).getOrNull()
+            statusFlow.value = "Welcome back, ${member.displayName}! Pulled ${report?.pulledFiles ?: 0} comic file(s)."
+            busyFlow.value = false
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            busyFlow.value = true
+            statusFlow.value = "Syncing with GitHub…"
+            syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = true)
+                .onSuccess { r ->
+                    statusFlow.value = if (r.notModifiedTree && r.pushedFiles == 0) {
+                        "Already up to date (304 • 0 API quota used)."
+                    } else {
+                        "Synced! Pulled ${r.pulledFiles}, pushed ${r.pushedFiles} file(s)."
+                    }
+                }
+                .onFailure { err ->
+                    statusFlow.value = err.message ?: "Sync failed — notes stay safe locally."
+                }
+            busyFlow.value = false
+        }
+    }
+
+    fun leaveParty() {
+        viewModelScope.launch {
+            notesDao.deactivateAllParties()
+            statusFlow.value = "Disconnected from party. Your local notes remain safe on device."
+        }
+    }
+}

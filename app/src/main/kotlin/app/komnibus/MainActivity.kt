@@ -20,6 +20,7 @@ import app.komnibus.core.ui.theme.KomnibusTheme
 import app.komnibus.engine.sync.KomnibusSyncManager
 import app.komnibus.ui.KomnibusRoot
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -32,10 +33,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var syncManager: KomnibusSyncManager
 
+    private val pendingPartyInviteUri = MutableStateFlow<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            handleOAuthIntent(intent)
+            handleDeepLinkIntent(intent)
         }
         enableEdgeToEdge()
         setContent {
@@ -55,6 +58,7 @@ class MainActivity : ComponentActivity() {
                 }
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
+            val inviteUri by pendingPartyInviteUri.collectAsStateWithLifecycle()
             KomnibusTheme(
                 visualStyle = prefs.visualStyle,
                 themeColorMode = prefs.themeColorMode,
@@ -62,7 +66,10 @@ class MainActivity : ComponentActivity() {
                 darkThemePalette = prefs.darkThemePalette,
                 dynamicColor = prefs.useDynamicColor,
             ) {
-                KomnibusRoot()
+                KomnibusRoot(
+                    pendingPartyInviteUri = inviteUri,
+                    onConsumePartyInvite = { pendingPartyInviteUri.value = null },
+                )
             }
         }
     }
@@ -70,11 +77,16 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        handleOAuthIntent(intent)
+        handleDeepLinkIntent(intent)
     }
 
-    private fun handleOAuthIntent(intent: Intent?) {
+    private fun handleDeepLinkIntent(intent: Intent?) {
         val data = intent?.data ?: return
+        if (data.scheme == "app.komnibus" && data.host == "notes" && data.path == "/join") {
+            pendingPartyInviteUri.value = data.toString()
+            intent.data = null
+            return
+        }
         if (data.scheme == "app.komnibus" && data.path == "/oauth2redirect") {
             intent.data = null
             lifecycleScope.launch {

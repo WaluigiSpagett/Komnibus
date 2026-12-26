@@ -6,11 +6,13 @@ import app.komnibus.core.model.ComicFormat
 import app.komnibus.core.model.DownloadState
 import app.komnibus.core.model.EntryType
 import app.komnibus.core.model.GuideItemTier
+import app.komnibus.core.model.InkStroke
 import app.komnibus.core.model.PanelBox
 import app.komnibus.core.model.PublicationStatus
 import app.komnibus.core.model.PullRuleKind
 import app.komnibus.core.model.ReadingMode
 import app.komnibus.core.model.RepoKind
+import app.komnibus.core.model.SharedSourceInvite
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -39,6 +41,20 @@ class KomnibusTypeConverters {
     @TypeConverter
     fun toPanelBoxes(raw: String): List<PanelBox> =
         if (raw.isBlank()) emptyList() else dbJson.decodeFromString(raw)
+
+    @TypeConverter
+    fun fromInkStrokes(strokes: List<InkStroke>): String = dbJson.encodeToString(strokes)
+
+    @TypeConverter
+    fun toInkStrokes(raw: String): List<InkStroke> =
+        if (raw.isBlank()) emptyList() else runCatching { dbJson.decodeFromString<List<InkStroke>>(raw) }.getOrDefault(emptyList())
+
+    @TypeConverter
+    fun fromSharedSourceInvites(sources: List<SharedSourceInvite>): String = dbJson.encodeToString(sources)
+
+    @TypeConverter
+    fun toSharedSourceInvites(raw: String): List<SharedSourceInvite> =
+        if (raw.isBlank()) emptyList() else runCatching { dbJson.decodeFromString<List<SharedSourceInvite>>(raw) }.getOrDefault(emptyList())
 
     @TypeConverter fun fromComicFormat(v: ComicFormat): String = v.name
     @TypeConverter fun toComicFormat(v: String): ComicFormat = ComicFormat.valueOf(v)

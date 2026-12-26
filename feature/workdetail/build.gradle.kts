@@ -35,6 +35,7 @@ dependencies {
     implementation(project(":core:ui"))
     implementation(project(":source:api"))
     implementation(project(":engine:downloader"))
+    implementation(project(":engine:notes"))
 
     implementation(libs.coil.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

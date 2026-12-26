@@ -15,8 +15,8 @@ android {
         applicationId = "app.komnibus"
         minSdk = 33
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.1.0"
+        versionCode = 17
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -105,6 +105,7 @@ dependencies {
     implementation(project(":engine:metadata"))
     implementation(project(":engine:smartpanel"))
     implementation(project(":engine:sync"))
+    implementation(project(":engine:notes"))
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.hilt.work)

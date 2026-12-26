@@ -27,6 +27,7 @@ xz = "1.11"
 junrar = "7.5.10"
 onnxruntime = "1.21.0"
 profileinstaller = "1.4.1"
+zxingCore = "3.5.3"
 
 coroutines = "1.11.0"
 serializationJson = "1.8.1"
@@ -69,6 +70,7 @@ tukaani-xz = { group = "org.tukaani", name = "xz", version.ref = "xz" }
 junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" }
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
+zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
 
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }

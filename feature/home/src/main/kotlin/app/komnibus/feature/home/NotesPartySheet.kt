@@ -1,0 +1,741 @@
+package app.komnibus.feature.home
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
+import app.komnibus.core.model.NoteColorPalette
+import app.komnibus.core.model.NotesPartyMembership
+import app.komnibus.core.model.PartyMemberProfile
+import app.komnibus.core.model.SharedSourceInvite
+import app.komnibus.engine.notes.PartyInvitePayload
+import app.komnibus.engine.notes.PartyQrCodec
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class PartyTab(val label: String) {
+    CREATE("Create"),
+    JOIN("Join"),
+    REJOIN("Rejoin"),
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun NotesPartySheet(
+    activeParty: NotesPartyMembership?,
+    syncedComicCount: Int,
+    totalNoteCount: Int,
+    isBusy: Boolean,
+    statusMessage: String?,
+    pendingInviteUri: String? = null,
+    availableSharedSources: List<SharedSourceInvite>,
+    onDismiss: () -> Unit,
+    onCreateParty: (
+        partyName: String,
+        displayName: String,
+        colorHex: Long,
+        repoSpec: String,
+        githubToken: String,
+        includeSharedSources: Boolean,
+    ) -> Unit,
+    onJoinParty: (
+        inviteInput: String,
+        displayName: String,
+        colorHex: Long,
+        tokenOverride: String,
+    ) -> Unit,
+    onRejoinParty: (
+        repoSpec: String,
+        githubToken: String,
+        rejoinCode: String,
+    ) -> Unit,
+    onSyncNow: () -> Unit,
+    onLeaveParty: () -> Unit,
+    onConsumePendingInvite: () -> Unit = {},
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val fmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Group,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Comic Notes Party",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Black,
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Close")
+                }
+            }
+
+            if (!statusMessage.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp),
+                    )
+                }
+            }
+
+            if (activeParty != null) {
+                ActivePartyDashboard(
+                    party = activeParty,
+                    syncedComicCount = syncedComicCount,
+                    totalNoteCount = totalNoteCount,
+                    isBusy = isBusy,
+                    fmt = fmt,
+                    onSyncNow = onSyncNow,
+                    onLeaveParty = onLeaveParty,
+                    onShareQr = { includeRejoinCode ->
+                        scope.launch {
+                            val payload = PartyInvitePayload(
+                                partyId = activeParty.partyId,
+                                partyName = activeParty.partyName,
+                                repoOwner = activeParty.repoOwner,
+                                repoName = activeParty.repoName,
+                                branch = activeParty.branch,
+                                token = activeParty.githubToken,
+                                rejoinCode = if (includeRejoinCode) activeParty.rejoinCode else null,
+                                sharedSources = activeParty.sharedSources,
+                            )
+                            val uri = PartyQrCodec.encodeInviteUri(payload)
+                            shareQrBitmap(
+                                context = context,
+                                uri = uri,
+                                fileName = if (includeRejoinCode) "komnibus_recovery_${activeParty.rejoinCode}.png" else "komnibus_party_invite.png",
+                                title = if (includeRejoinCode) "Save My Komnibus Recovery QR" else "Share Komnibus Party QR",
+                            )
+                        }
+                    },
+                )
+            } else {
+                var selectedTab by remember(pendingInviteUri) {
+                    mutableStateOf(if (!pendingInviteUri.isNullOrBlank()) PartyTab.JOIN else PartyTab.CREATE)
+                }
+                Text(
+                    text = "Share translucent sticky notes, replies & reactions across every comic using your own private GitHub repo. Zero developer servers, zero modified CBZ/PDF files.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PartyTab.entries.forEach { tab ->
+                        FilterChip(
+                            selected = selectedTab == tab,
+                            onClick = { selectedTab = tab },
+                            label = { Text(tab.label, maxLines = 1) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                when (selectedTab) {
+                    PartyTab.CREATE -> {
+                        var partyName by remember { mutableStateOf("Reading Club") }
+                        var displayName by remember { mutableStateOf("") }
+                        var repoSpec by remember { mutableStateOf("") }
+                        var token by remember { mutableStateOf("") }
+                        var selectedColor by remember { mutableLongStateOf(NoteColorPalette.HERO_RED) }
+                        var includeSources by remember { mutableStateOf(availableSharedSources.isNotEmpty()) }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "Quick Setup (1 private repo for ALL comics)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    text = "1. Create a private GitHub repo (e.g. komnibus-notes).\n2. Create a Fine-Grained Token scoped ONLY to that repo with Contents: Read & write.\n3. Paste owner/repo & token below — your token is NEVER committed to GitHub.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = partyName,
+                            onValueChange = { partyName = it },
+                            label = { Text("Party name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it },
+                            label = { Text("Your display name") },
+                            placeholder = { Text("Will") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        NoteColorPickerRow(selectedColor = selectedColor, onSelect = { selectedColor = it })
+                        OutlinedTextField(
+                            value = repoSpec,
+                            onValueChange = { repoSpec = it },
+                            label = { Text("GitHub repo (owner/repo)") },
+                            placeholder = { Text("WaluigiSpagett/komnibus-notes") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = { token = it },
+                            label = { Text("Fine-grained GitHub token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (availableSharedSources.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.clickable { includeSources = !includeSources },
+                            ) {
+                                Checkbox(checked = includeSources, onCheckedChange = { includeSources = it })
+                                Text(
+                                    text = "Include ${availableSharedSources.size} subscribed source(s) in invite QR",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        Button(
+                            enabled = !isBusy && displayName.isNotBlank() && repoSpec.contains("/") && token.isNotBlank(),
+                            onClick = {
+                                onCreateParty(
+                                    partyName.ifBlank { "Reading Club" }.trim(),
+                                    displayName.trim(),
+                                    selectedColor,
+                                    repoSpec.trim(),
+                                    token.trim(),
+                                    includeSources,
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Verify & Create Party")
+                            }
+                        }
+                    }
+
+                    PartyTab.JOIN -> {
+                        var inviteInput by remember(pendingInviteUri) {
+                            mutableStateOf(pendingInviteUri.orEmpty())
+                        }
+                        var displayName by remember { mutableStateOf("") }
+                        var tokenOverride by remember { mutableStateOf("") }
+                        var selectedColor by remember { mutableLongStateOf(NoteColorPalette.MIDNIGHT_BLUE) }
+
+                        val qrImagePicker = rememberLauncherForActivityResult(
+                            ActivityResultContracts.GetContent(),
+                        ) { uri: Uri? ->
+                            if (uri != null) {
+                                runCatching {
+                                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                                        val bmp = BitmapFactory.decodeStream(stream)
+                                            ?: error("Could not decode image")
+                                        PartyQrCodec.decodeQrFromBitmap(bmp).getOrThrow()
+                                    } ?: error("Could not read image")
+                                }.onSuccess { decoded ->
+                                    inviteInput = decoded
+                                    Toast.makeText(context, "Party QR decoded!", Toast.LENGTH_SHORT).show()
+                                }.onFailure {
+                                    Toast.makeText(context, "No valid Komnibus QR found in that image.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { qrImagePicker.launch("image/*") },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Pick Party QR Screenshot")
+                        }
+                        OutlinedTextField(
+                            value = inviteInput,
+                            onValueChange = { inviteInput = it },
+                            label = { Text("Invite link (app.komnibus://notes/join?...)") },
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it },
+                            label = { Text("Your display name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        NoteColorPickerRow(selectedColor = selectedColor, onSelect = { selectedColor = it })
+                        OutlinedTextField(
+                            value = tokenOverride,
+                            onValueChange = { tokenOverride = it },
+                            label = { Text("Own GitHub token (optional collaborator override)") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            enabled = !isBusy && inviteInput.isNotBlank() && displayName.isNotBlank(),
+                            onClick = {
+                                onConsumePendingInvite()
+                                onJoinParty(
+                                    inviteInput.trim(),
+                                    displayName.trim(),
+                                    selectedColor,
+                                    tokenOverride.trim(),
+                                )
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Join Party")
+                            }
+                        }
+                    }
+
+                    PartyTab.REJOIN -> {
+                        var repoSpec by remember { mutableStateOf("") }
+                        var token by remember { mutableStateOf("") }
+                        var rejoinCode by remember { mutableStateOf("") }
+
+                        val recoveryQrPicker = rememberLauncherForActivityResult(
+                            ActivityResultContracts.GetContent(),
+                        ) { uri: Uri? ->
+                            if (uri != null) {
+                                runCatching {
+                                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                                        val bmp = BitmapFactory.decodeStream(stream)
+                                            ?: error("Could not decode image")
+                                        val raw = PartyQrCodec.decodeQrFromBitmap(bmp).getOrThrow()
+                                        PartyQrCodec.decodeInviteUri(raw).getOrThrow()
+                                    } ?: error("Could not read image")
+                                }.onSuccess { payload ->
+                                    repoSpec = "${payload.repoOwner}/${payload.repoName}"
+                                    if (payload.token.isNotBlank()) token = payload.token
+                                    if (!payload.rejoinCode.isNullOrBlank()) rejoinCode = payload.rejoinCode!!
+                                    Toast.makeText(context, "Recovery QR loaded!", Toast.LENGTH_SHORT).show()
+                                }.onFailure {
+                                    Toast.makeText(context, "Could not read recovery QR.", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "Reinstalled Komnibus or got a new phone? Load your saved Recovery QR or enter your repo + personal Rejoin Code to reclaim your exact author identity and notes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedButton(
+                            onClick = { recoveryQrPicker.launch("image/*") },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Load Personal Recovery QR")
+                        }
+                        OutlinedTextField(
+                            value = repoSpec,
+                            onValueChange = { repoSpec = it },
+                            label = { Text("GitHub repo (owner/repo)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = token,
+                            onValueChange = { token = it },
+                            label = { Text("GitHub token") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = rejoinCode,
+                            onValueChange = { rejoinCode = it.uppercase() },
+                            label = { Text("Your Rejoin Code (e.g. WILL-4829)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Button(
+                            enabled = !isBusy && repoSpec.contains("/") && token.isNotBlank() && rejoinCode.isNotBlank(),
+                            onClick = { onRejoinParty(repoSpec.trim(), token.trim(), rejoinCode.trim().uppercase()) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("Rejoin & Download Notes")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActivePartyDashboard(
+    party: NotesPartyMembership,
+    syncedComicCount: Int,
+    totalNoteCount: Int,
+    isBusy: Boolean,
+    fmt: SimpleDateFormat,
+    onSyncNow: () -> Unit,
+    onLeaveParty: () -> Unit,
+    onShareQr: (includeRejoinCode: Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    val inviteUri = remember(party) {
+        PartyQrCodec.encodeInviteUri(
+            PartyInvitePayload(
+                partyId = party.partyId,
+                partyName = party.partyName,
+                repoOwner = party.repoOwner,
+                repoName = party.repoName,
+                branch = party.branch,
+                token = party.githubToken,
+                sharedSources = party.sharedSources,
+            ),
+        )
+    }
+    val qrBitmap = remember(inviteUri) {
+        runCatching { PartyQrCodec.renderQrBitmap(inviteUri, 384) }.getOrNull()
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, Color(party.pinColorHex).copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(Color(party.pinColorHex)),
+                )
+                Text(
+                    text = party.partyName,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Black,
+                )
+            }
+            Text(
+                text = "Repo: ${party.repoOwner}/${party.repoName} (${party.branch})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                text = "You: ${party.displayName} • $totalNoteCount notes across $syncedComicCount comic(s)",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = party.lastSyncedAtEpochMs?.let { "Last synced: ${fmt.format(Date(it))}" }
+                    ?: "Not synced yet — tap Sync Now or open a comic.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    // Rejoin Code Card
+    Surface(
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column {
+                Text(
+                    text = "YOUR PERSONAL REJOIN CODE",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    text = party.rejoinCode,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Black,
+                )
+            }
+            IconButton(
+                onClick = {
+                    val cb = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cb.setPrimaryClip(ClipData.newPlainText("Komnibus Rejoin Code", party.rejoinCode))
+                    Toast.makeText(context, "Copied ${party.rejoinCode}", Toast.LENGTH_SHORT).show()
+                },
+            ) {
+                Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy rejoin code")
+            }
+        }
+    }
+
+    // Live Partner Invite QR
+    if (qrBitmap != null) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Surface(
+                color = Color.White,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Image(
+                    bitmap = qrBitmap.asImageBitmap(),
+                    contentDescription = "Party Invite QR Code",
+                    modifier = Modifier
+                        .size(176.dp)
+                        .padding(8.dp),
+                )
+            }
+            Text(
+                text = "Partner can pick this QR screenshot or scan it to join your party (no GitHub account needed).",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Button(
+            enabled = !isBusy,
+            onClick = onSyncNow,
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (isBusy) "Syncing…" else "Sync Now", maxLines = 1)
+        }
+        OutlinedButton(
+            onClick = { onShareQr(false) },
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Share QR", maxLines = 1)
+        }
+    }
+
+    OutlinedButton(
+        onClick = { onShareQr(true) },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(modifier = Modifier.width(8.dp))
+        Text("Save Personal Recovery QR")
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+    ) {
+        TextButton(onClick = onLeaveParty) {
+            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Disconnect Party (notes stay local)", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@Composable
+private fun NoteColorPickerRow(
+    selectedColor: Long,
+    onSelect: (Long) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = "Pin color:",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+        )
+        NoteColorPalette.all.forEach { (_, hex) ->
+            val selected = hex == selectedColor
+            Box(
+                modifier = Modifier
+                    .size(if (selected) 30.dp else 24.dp)
+                    .clip(CircleShape)
+                    .background(Color(hex))
+                    .border(
+                        width = if (selected) 2.5.dp else 1.dp,
+                        color = if (selected) MaterialTheme.colorScheme.onSurface else Color.White.copy(alpha = 0.7f),
+                        shape = CircleShape,
+                    )
+                    .clickable { onSelect(hex) },
+            )
+        }
+    }
+}
+
+private fun shareQrBitmap(
+    context: Context,
+    uri: String,
+    fileName: String,
+    title: String,
+) {
+    runCatching {
+        val bmp = PartyQrCodec.renderQrBitmap(uri, 512)
+        val dir = File(context.cacheDir, "backups").apply { mkdirs() }
+        val file = File(dir, fileName)
+        FileOutputStream(file).use { out ->
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        }
+        val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/png"
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            putExtra(Intent.EXTRA_TEXT, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, title))
+    }.onFailure { err ->
+        Toast.makeText(context, "Could not share QR: ${err.message}", Toast.LENGTH_SHORT).show()
+    }
+}
