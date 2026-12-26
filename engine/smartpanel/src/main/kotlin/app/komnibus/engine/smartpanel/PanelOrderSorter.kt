@@ -22,9 +22,9 @@ object PanelOrderSorter {
         if (panels.size <= 1) return panels.mapIndexed { i, b -> b.copy(orderIndex = i) }
 
         val ordered = if (isDoubleSpread) {
-            splitDoubleSpread(panels, isRtl) ?: recursiveSort(panels, isRtl)
+            splitDoubleSpread(panels, isRtl) ?: recursiveSort(panels, isRtl, isDoubleSpread = true)
         } else {
-            recursiveSort(panels, isRtl)
+            recursiveSort(panels, isRtl, isDoubleSpread = false)
         }
         return ordered.mapIndexed { index, box -> box.copy(orderIndex = index) }
     }
@@ -59,11 +59,24 @@ object PanelOrderSorter {
 
         val (leftGroup, rightGroup) = bestSplit ?: return null
         val (first, second) = if (isRtl) rightGroup to leftGroup else leftGroup to rightGroup
-        return recursiveSort(first, isRtl) + recursiveSort(second, isRtl)
+        return recursiveSort(first, isRtl, isDoubleSpread = false) + recursiveSort(second, isRtl, isDoubleSpread = false)
     }
 
-    private fun recursiveSort(panels: List<PanelBox>, isRtl: Boolean): List<PanelBox> {
+    private fun recursiveSort(
+        panels: List<PanelBox>,
+        isRtl: Boolean,
+        isDoubleSpread: Boolean = false,
+    ): List<PanelBox> {
         if (panels.size <= 1) return panels
+
+        // On double-page spreads, once any cross-spine banner has been peeled off above,
+        // prefer splitting at the center spine before slicing horizontally across both pages.
+        if (isDoubleSpread &&
+            panels.any { it.right <= 0.52f } &&
+            panels.any { it.left >= 0.48f }
+        ) {
+            splitDoubleSpread(panels, isRtl)?.let { return it }
+        }
 
         // 1. Try horizontal cut (top-to-bottom full tiers)
         val ys = panels.flatMap { listOf(it.top, it.bottom) }.distinct().sorted()
@@ -81,7 +94,7 @@ object PanelOrderSorter {
                 }
             }
             if (crossing == 0 && above.isNotEmpty() && below.isNotEmpty()) {
-                return recursiveSort(above, isRtl) + recursiveSort(below, isRtl)
+                return recursiveSort(above, isRtl, isDoubleSpread) + recursiveSort(below, isRtl, isDoubleSpread)
             }
         }
 
@@ -102,14 +115,14 @@ object PanelOrderSorter {
             }
             if (crossing == 0 && leftGroup.isNotEmpty() && rightGroup.isNotEmpty()) {
                 val (first, second) = if (isRtl) rightGroup to leftGroup else leftGroup to rightGroup
-                return recursiveSort(first, isRtl) + recursiveSort(second, isRtl)
+                return recursiveSort(first, isRtl, false) + recursiveSort(second, isRtl, false)
             }
         }
 
         // 3. Minimum-crossing split fallback for staggered rows / single overlapping panel
         if (panels.size >= 3) {
             findSingleCrossingSplit(panels, isRtl, ys, xs)?.let { (first, second) ->
-                return recursiveSort(first, isRtl) + recursiveSort(second, isRtl)
+                return recursiveSort(first, isRtl, isDoubleSpread) + recursiveSort(second, isRtl, isDoubleSpread)
             }
         }
 

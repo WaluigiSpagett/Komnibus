@@ -166,6 +166,32 @@ class BuiltInGuidesAndCalendarTest {
     }
 
     @Test
+    fun `curated movie prep and movie-based reading guides include Doomsday Time Runs Out and clean badges`() {
+        val packs = BuiltInGuidesDirectory.CURATED_PACKS
+        val movieEntries = packs.filter { it.first.isMovieGuide }
+        assertTrue("Expected at least 10 curated movie guides, got ${movieEntries.size}", movieEntries.size >= 10)
+        assertTrue("VIBE_FILTERS must include Movies & TV", "Movies & TV" in BuiltInGuidesDirectory.VIBE_FILTERS)
+        for ((entry, pack) in movieEntries) {
+            assertFalse("Movie guide ${entry.id} needs a release badge", entry.movieReleaseBadge.isNullOrBlank())
+            assertEquals("Movie guide ${entry.id} should use Movie Prep section", "Movie Prep", entry.section)
+            assertEquals("Movie guide ${entry.id} should use Movies & TV vibe", "Movies & TV", entry.vibeTag)
+            assertTrue("Movie guide ${entry.id} must have issues", pack.items.size >= 8)
+        }
+
+        val doomsdayPair = packs.firstOrNull { it.first.id == "curated-movie-avengers-doomsday" }
+        assertTrue("Expected Doomsday guide to exist", doomsdayPair != null)
+        val doomsdayItems = doomsdayPair!!.second.items
+        val seriesTitles = doomsdayItems.map { it.canonical.seriesTitle }
+        assertTrue("Doomsday guide should include Books of Doom", "Books of Doom" in seriesTitles)
+        assertTrue("Doomsday guide should include New Avengers", "New Avengers" in seriesTitles)
+        assertTrue("Doomsday guide should include Avengers #35 (Time Runs Out start)", doomsdayItems.any { it.canonical.seriesTitle == "Avengers" && it.canonical.issueNumber == "35" })
+        assertTrue("Doomsday guide should include Avengers #44 (Time Runs Out finale)", doomsdayItems.any { it.canonical.seriesTitle == "Avengers" && it.canonical.issueNumber == "44" })
+        assertTrue("Doomsday guide should culminate in Secret Wars #1", doomsdayItems.last().canonical.seriesTitle == "Secret Wars" && doomsdayItems.last().canonical.issueNumber == "1")
+        // Verify strictly increasing order numbers
+        assertEquals((1..doomsdayItems.size).toList(), doomsdayItems.map { it.order })
+    }
+
+    @Test
     fun `parses AniList upcoming NOT_YET_RELEASED manga with startDate`() {
         val raw = """
             {

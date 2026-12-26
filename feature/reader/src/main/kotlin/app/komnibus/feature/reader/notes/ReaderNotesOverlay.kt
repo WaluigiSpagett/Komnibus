@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -132,14 +133,19 @@ fun ReaderNotesOverlay(
 
             when (visibilityMode) {
                 StickyNoteVisibilityMode.COLLAPSED_PINS -> {
+                    val pinSizePx = with(density) { 30.dp.toPx() }
+                    val minPinX = imageRect.left.roundToInt()
+                    val maxPinX = (imageRect.right - pinSizePx).roundToInt().coerceAtLeast(minPinX)
+                    val minPinY = imageRect.top.roundToInt()
+                    val maxPinY = (imageRect.bottom - pinSizePx).roundToInt().coerceAtLeast(minPinY)
                     CollapsedStickyPin(
                         thread = thread,
                         isHighlighted = isHighlighted,
                         modifier = Modifier
                             .offset {
                                 IntOffset(
-                                    x = (mapped.x - with(density) { 15.dp.toPx() }).roundToInt().coerceIn(0, (viewportW - with(density) { 30.dp.toPx() }).toInt().coerceAtLeast(0)),
-                                    y = (mapped.y - with(density) { 15.dp.toPx() }).roundToInt().coerceIn(0, (viewportH - with(density) { 30.dp.toPx() }).toInt().coerceAtLeast(0)),
+                                    x = (mapped.x - pinSizePx * 0.5f).roundToInt().coerceIn(minPinX, maxPinX),
+                                    y = (mapped.y - pinSizePx * 0.5f).roundToInt().coerceIn(minPinY, maxPinY),
                                 )
                             },
                         onClick = { onOpenThread(thread) },
@@ -147,20 +153,26 @@ fun ReaderNotesOverlay(
                 }
 
                 StickyNoteVisibilityMode.FULL_STICKIES -> {
-                    var dragOffsetX by remember(note.id) { mutableFloatStateOf(0f) }
-                    var dragOffsetY by remember(note.id) { mutableFloatStateOf(0f) }
-                    val stickyWidthDp = with(density) {
-                        (imageRect.width * note.widthNorm.coerceIn(0.30f, 0.56f)).toDp().coerceIn(132.dp, 224.dp)
-                    }
-                    val stickyWidthPx = with(density) { stickyWidthDp.toPx() }
-                    val estHeightPx = with(density) { 104.dp.toPx() }
+                    var dragOffsetX by remember(note.id, note.xNorm, note.yNorm) { mutableFloatStateOf(0f) }
+                    var dragOffsetY by remember(note.id, note.xNorm, note.yNorm) { mutableFloatStateOf(0f) }
+                    var measuredHeightPx by remember(note.id) { mutableFloatStateOf(0f) }
+                    val minWidthPx = with(density) { 96.dp.toPx() }
+                    val insetPx = with(density) { 2.dp.toPx() }
 
-                    val clampedLeft = (mapped.x + dragOffsetX)
-                        .roundToInt()
-                        .coerceIn(6, (viewportW - stickyWidthPx - 6).roundToInt().coerceAtLeast(6))
-                    val clampedTop = (mapped.y + dragOffsetY)
-                        .roundToInt()
-                        .coerceIn(6, (viewportH - estHeightPx - 6).roundToInt().coerceAtLeast(6))
+                    val cardRect = PageImageRectMapper.computeStickyCardRect(
+                        xNorm = note.xNorm,
+                        yNorm = note.yNorm,
+                        widthNorm = note.widthNorm,
+                        imageRect = imageRect,
+                        measuredHeightPx = measuredHeightPx.takeIf { it > 0f },
+                        minWidthPx = minWidthPx,
+                        insetPx = insetPx,
+                        dragOffsetX = dragOffsetX,
+                        dragOffsetY = dragOffsetY,
+                    )
+                    val stickyWidthDp = with(density) { cardRect.width.toDp() }
+                    val clampedLeft = cardRect.left.roundToInt()
+                    val clampedTop = cardRect.top.roundToInt()
 
                     FrostedStickyNoteCard(
                         thread = thread,
@@ -168,6 +180,7 @@ fun ReaderNotesOverlay(
                         isHighlighted = isHighlighted,
                         modifier = Modifier
                             .width(stickyWidthDp)
+                            .onSizeChanged { if (it.height > 0) measuredHeightPx = it.height.toFloat() }
                             .offset { IntOffset(clampedLeft, clampedTop) },
                         onTap = { onOpenThread(thread) },
                         onDragDelta = { dx, dy ->
@@ -176,8 +189,8 @@ fun ReaderNotesOverlay(
                         },
                         onDragFinished = {
                             val newNorm = PageImageRectMapper.viewportToNormalized(
-                                viewportX = mapped.x + dragOffsetX,
-                                viewportY = mapped.y + dragOffsetY,
+                                viewportX = cardRect.left,
+                                viewportY = cardRect.top,
                                 imageRect = imageRect,
                                 viewportWidth = viewportW,
                                 viewportHeight = viewportH,

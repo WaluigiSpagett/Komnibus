@@ -46,6 +46,7 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RemoveDone
@@ -174,6 +175,9 @@ data class GuidesCatalogUiState(
     val curatedEditorialRuns: List<GuideDirectoryEntry>
         get() = catalogEntries.filter { it.isCuratedOffline }
 
+    val moviePrepGuides: List<GuideDirectoryEntry>
+        get() = curatedEditorialRuns.filter { it.isMovieGuide }
+
     val filteredEditorialRuns: List<GuideDirectoryEntry>
         get() = if (selectedVibe == "All Runs") {
             curatedEditorialRuns
@@ -249,6 +253,7 @@ data class GuidesCatalogUiState(
                         entry.subgroup.lowercase().contains(q) ||
                         entry.vibeTag.lowercase().contains(q) ||
                         entry.whyRead.lowercase().contains(q) ||
+                        (entry.movieReleaseBadge?.lowercase()?.contains(q) == true) ||
                         (entry.subtitle?.lowercase()?.contains(q) == true)
                 }
                 .take(180)
@@ -741,7 +746,7 @@ fun GuidesScreen(
                             onValueChange = viewModel::updateSearchQuery,
                             placeholder = {
                                 Text(
-                                    text = "Search Spider-Man, Batman, noir, cosmic, X-Men...",
+                                    text = "Search Doomsday, Hickman, Batman, Supergirl, noir...",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -974,6 +979,29 @@ private fun CatalogHierarchyBrowser(
                     }
                 }
 
+                // 1b. Dedicated Upcoming Movie Prep & Screen-to-Page Carousel
+                if (state.moviePrepGuides.isNotEmpty()) {
+                    item {
+                        SectionHeader(title = "Read Before the Movie")
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            items(state.moviePrepGuides, key = { "movie_${it.id}" }) { entry ->
+                                EditorialGuideCard(
+                                    entry = entry,
+                                    coverUrl = state.coversByGuideId[entry.id],
+                                    isAdded = entry.id in importedGuideIds,
+                                    isImporting = entry.id in state.importingIds,
+                                    onClick = {
+                                        if (entry.id in importedGuideIds) onOpenGuide(entry.id) else onAddGuide(entry)
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // 2. Pick a Vibe / Mood Shelf
                 item {
                     SectionHeader(title = "Browse Runs by Vibe")
@@ -1051,6 +1079,7 @@ private fun CatalogHierarchyBrowser(
                 item { SectionHeader(title = "${state.browsePublisher} Collections") }
                 items(state.sectionSummariesForPublisher, key = { it.name }) { sec ->
                     val icon = when (sec.name) {
+                        "Movie Prep" -> Icons.Rounded.Movie
                         "Character Histories" -> Icons.Rounded.Person
                         "Teams" -> Icons.Rounded.Groups
                         "Major Events" -> Icons.Rounded.AutoAwesome
@@ -1179,7 +1208,7 @@ private fun SpotlightHeroBanner(
                             border = BorderStroke(1.dp, Color(0xFF101218)),
                         ) {
                             Text(
-                                text = "STAFF PICK",
+                                text = entry.movieReleaseBadge ?: "STAFF PICK",
                                 color = Color(0xFF101218),
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Black,
@@ -1471,13 +1500,30 @@ private fun EditorialGuideCard(
                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
                                 )
                             }
-                            entry.eraLabel?.let { era ->
-                                Text(
-                                    text = era,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.85f),
-                                    fontWeight = FontWeight.Bold,
-                                )
+                            if (!entry.movieReleaseBadge.isNullOrBlank()) {
+                                Surface(
+                                    color = Color(0xFFFFCC00),
+                                    shape = RoundedCornerShape(4.dp),
+                                ) {
+                                    Text(
+                                        text = entry.movieReleaseBadge.orEmpty(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color(0xFF101218),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                    )
+                                }
+                            } else {
+                                entry.eraLabel?.let { era ->
+                                    Text(
+                                        text = era,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
                             }
                         }
                         Text(

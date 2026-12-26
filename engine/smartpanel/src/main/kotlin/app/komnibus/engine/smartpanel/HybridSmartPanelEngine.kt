@@ -85,13 +85,13 @@ class HybridSmartPanelEngine @Inject constructor(
         val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
         val mlActive = mlEnabled && mlDetector.isModelInstalled
 
-        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v4.1 neural cache entries)
+        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v4.2 neural / pre-v3.1 CV cache entries)
         panelCacheDao.getPanels(cacheKey, pageIndex)
             ?.takeIf { cached ->
                 cached.panels.isNotEmpty() && when {
                     cached.detectorVersion == "sidecar-v1" -> true
-                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v4.1")
-                    else -> cached.detectorVersion.startsWith("cv-v3") || cached.detectorVersion == "fallback-quadrant"
+                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v4.2")
+                    else -> cached.detectorVersion.startsWith("cv-v3.1") || cached.detectorVersion == "fallback-quadrant"
                 }
             }
             ?.let { return@withContext it.panels }
@@ -106,12 +106,27 @@ class HybridSmartPanelEngine @Inject constructor(
 
         // 3. Primary Neural Comic Panel + Speech-Bubble Detector + Hybrid Pixel-Gutter CV Refinement
         if (mlActive) {
+            val spreadHalfResult = if (isDoubleSpread && bitmap.width >= 128) {
+                detectCleanSpineDoubleSpread(bitmap, isRtl)
+            } else {
+                null
+            }
+            if (spreadHalfResult != null) {
+                val (ordered, avgConf) = spreadHalfResult
+                cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.2-split")
+                return@withContext ordered
+            }
+
             val rawMl = mlDetector.detectRaw(bitmap)
             if (rawMl != null && rawMl.first.isNotEmpty()) {
                 val (rawPanels, avgConf) = rawMl
-                val refined = refineWithPixels(bitmap, rawPanels)
+                val refined = refineWithPixels(bitmap, rawPanels, isDoubleSpread = isDoubleSpread)
                 val squared = ClassicCvPanelDetector.squareAndAlignBoxes(refined)
-                val ordered = PanelOrderSorter.sort(squared, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
+                val cleaned = OnnxYoloPanelPostProcessor.deduplicateAndUnwrap(
+                    panels = squared,
+                    isDoubleSpread = isDoubleSpread,
+                )
+                val ordered = PanelOrderSorter.sort(cleaned, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
                 val isSingleFullSplash = ordered.size == 1 &&
                     (ordered[0].width * ordered[0].height) >= 0.65f
                 if (ordered.size >= 2 || pageIndex == 0 || isSingleFullSplash) {
@@ -119,13 +134,13 @@ class HybridSmartPanelEngine @Inject constructor(
                         PanelDetectionResult(
                             panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = avgConf)),
                             confidence = avgConf,
-                            detectorId = "onnx-yolo13n-v4.1-cover",
+                            detectorId = "onnx-yolo13n-v4.2-cover",
                         )
                     } else {
                         PanelDetectionResult(
                             panels = ordered,
                             confidence = avgConf,
-                            detectorId = "onnx-yolo13n-v4.1",
+                            detectorId = "onnx-yolo13n-v4.2",
                         )
                     }
                     cachePanels(cacheKey, pageIndex, resultToStore.panels, resultToStore.detectorId)
@@ -159,14 +174,16 @@ class HybridSmartPanelEngine @Inject constructor(
 
         val isSplashOrCover = pageIndex == 0 && cvResult.panels.size < 2
         val finalResult = when {
-            cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 -> cvResult
+            cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 -> cvResult.copy(
+                detectorId = "cv-v3.1",
+            )
             isSplashOrCover -> PanelDetectionResult(
                 panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = 0.9f)),
                 confidence = 0.9f,
-                detectorId = "cv-v3-cover",
+                detectorId = "cv-v3.1-cover",
             )
             else -> PanelDetectionResult(
-                panels = PanelOrderSorter.fallbackQuadrants(bitmap.width > bitmap.height * 1.15f, isRtl),
+                panels = PanelOrderSorter.fallbackQuadrants(isDoubleSpread, isRtl),
                 confidence = 0.5f,
                 detectorId = "fallback-quadrant",
             )
@@ -176,7 +193,75 @@ class HybridSmartPanelEngine @Inject constructor(
         finalResult.panels
     }
 
-    private fun refineWithPixels(bitmap: Bitmap, rawPanels: List<PanelBox>): List<PanelBox> {
+    private suspend fun detectCleanSpineDoubleSpread(
+        bitmap: Bitmap,
+        isRtl: Boolean,
+    ): Pair<List<PanelBox>, Float>? {
+        val fullRaw = mlDetector.detectRaw(bitmap)
+        val hasCrossSpinePanel = fullRaw?.first?.any { box ->
+            val area = box.width * box.height
+            box.left < 0.46f && box.right > 0.54f && area < 0.85f
+        } == true
+        if (hasCrossSpinePanel) return null
+
+        val softwareBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            bitmap
+        }
+        val spineX = softwareBmp.width / 2
+        if (spineX < 64 || softwareBmp.width - spineX < 64) {
+            if (softwareBmp !== bitmap) softwareBmp.recycle()
+            return null
+        }
+
+        val leftBmp = Bitmap.createBitmap(softwareBmp, 0, 0, spineX, softwareBmp.height)
+        val rightBmp = Bitmap.createBitmap(softwareBmp, spineX, 0, softwareBmp.width - spineX, softwareBmp.height)
+        return try {
+            val spineNorm = spineX.toFloat() / softwareBmp.width.toFloat()
+            val leftRaw = mlDetector.detectRaw(leftBmp)
+            val rightRaw = mlDetector.detectRaw(rightBmp)
+            if (leftRaw == null || rightRaw == null || leftRaw.first.isEmpty() || rightRaw.first.isEmpty()) {
+                return null
+            }
+
+            val leftOrdered = refineSortHalf(leftBmp, leftRaw.first, isRtl)
+                .map { b ->
+                    b.copy(
+                        left = (b.left * spineNorm).coerceIn(0f, 0.99f),
+                        right = (b.right * spineNorm).coerceIn((b.left * spineNorm) + 0.01f, 1f),
+                    )
+                }
+            val rightOrdered = refineSortHalf(rightBmp, rightRaw.first, isRtl)
+                .map { b ->
+                    val mappedL = (spineNorm + b.left * (1f - spineNorm)).coerceIn(0f, 0.99f)
+                    val mappedR = (spineNorm + b.right * (1f - spineNorm)).coerceIn(mappedL + 0.01f, 1f)
+                    b.copy(left = mappedL, right = mappedR)
+                }
+
+            val combined = (if (isRtl) rightOrdered + leftOrdered else leftOrdered + rightOrdered)
+                .mapIndexed { idx, box -> box.copy(orderIndex = idx) }
+            val avgConf = ((leftRaw.second + rightRaw.second) * 0.5f).coerceIn(0f, 1f)
+            if (combined.size >= 2) combined to avgConf else null
+        } finally {
+            leftBmp.recycle()
+            rightBmp.recycle()
+            if (softwareBmp !== bitmap) softwareBmp.recycle()
+        }
+    }
+
+    private fun refineSortHalf(halfBmp: Bitmap, rawPanels: List<PanelBox>, isRtl: Boolean): List<PanelBox> {
+        val refined = refineWithPixels(halfBmp, rawPanels, isDoubleSpread = false)
+        val squared = ClassicCvPanelDetector.squareAndAlignBoxes(refined)
+        val cleaned = OnnxYoloPanelPostProcessor.deduplicateAndUnwrap(squared, isDoubleSpread = false)
+        return PanelOrderSorter.sort(cleaned, isRtl = isRtl, isDoubleSpread = false)
+    }
+
+    private fun refineWithPixels(
+        bitmap: Bitmap,
+        rawPanels: List<PanelBox>,
+        isDoubleSpread: Boolean = bitmap.width > bitmap.height * 1.15f,
+    ): List<PanelBox> {
         val softwareBmp = if (bitmap.config == Bitmap.Config.HARDWARE) {
             bitmap.copy(Bitmap.Config.ARGB_8888, false)
         } else {
@@ -194,6 +279,7 @@ class HybridSmartPanelEngine @Inject constructor(
                 width = scaled.width,
                 height = scaled.height,
                 mlPanels = rawPanels,
+                isDoubleSpread = isDoubleSpread,
             )
         } catch (_: Throwable) {
             rawPanels

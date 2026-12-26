@@ -114,6 +114,140 @@ object PageImageRectMapper {
     }
 
     /**
+     * Computes the exact rendered slot rect for a single page or one side of a two-page spread.
+     */
+    fun spreadSlotRect(
+        containerWidth: Float,
+        containerHeight: Float,
+        slotCount: Int,
+        slotIndex: Int,
+        gapPx: Float,
+    ): MappedRect {
+        val safeW = containerWidth.coerceAtLeast(1f)
+        val safeH = containerHeight.coerceAtLeast(1f)
+        if (slotCount <= 1) return MappedRect(0f, 0f, safeW, safeH)
+        val safeGap = gapPx.coerceAtLeast(0f)
+        val slotW = ((safeW - safeGap * (slotCount - 1)).coerceAtLeast(1f)) / slotCount
+        val idx = slotIndex.coerceIn(0, slotCount - 1)
+        return MappedRect(
+            left = idx * (slotW + safeGap),
+            top = 0f,
+            width = slotW,
+            height = safeH,
+        )
+    }
+
+    /**
+     * Translates a viewport tap/long-press inside Paged / 2-Page Spread mode (accounting for
+     * live center-pivoted zoom/pan, center hinge gutter, and `ContentScale.Fit` letterboxing)
+     * into the exact normalized page-image coordinate `(0f..1f)` on the targeted comic page.
+     */
+    fun spreadViewportToPageNormalized(
+        viewportX: Float,
+        viewportY: Float,
+        containerWidth: Float,
+        containerHeight: Float,
+        visualPageIndices: List<Int>,
+        dimensionsByPage: Map<Int, Pair<Int, Int>>,
+        gapPx: Float,
+        scale: Float = 1f,
+        translationX: Float = 0f,
+        translationY: Float = 0f,
+    ): Pair<Int, NormalizedPoint>? {
+        if (visualPageIndices.isEmpty() || containerWidth <= 0f || containerHeight <= 0f) return null
+        val safeScale = scale.coerceAtLeast(0.01f)
+        val cx = containerWidth * 0.5f
+        val cy = containerHeight * 0.5f
+        val unzoomedX = cx + (viewportX - translationX - cx) / safeScale
+        val unzoomedY = cy + (viewportY - translationY - cy) / safeScale
+
+        val slotCount = visualPageIndices.size
+        val slotIdx = if (slotCount == 1) {
+            0
+        } else {
+            val slot0 = spreadSlotRect(containerWidth, containerHeight, slotCount, 0, gapPx)
+            if (unzoomedX <= slot0.right + gapPx * 0.5f) 0 else (slotCount - 1)
+        }
+        val slot = spreadSlotRect(containerWidth, containerHeight, slotCount, slotIdx, gapPx)
+        val pageIdx = visualPageIndices[slotIdx]
+        val dims = dimensionsByPage[pageIdx]
+        val imageRect = if (dims != null && dims.first > 0 && dims.second > 0) {
+            computeFitRect(slot.width, slot.height, dims.first.toFloat(), dims.second.toFloat())
+        } else {
+            MappedRect(0f, 0f, slot.width, slot.height)
+        }
+        val localX = unzoomedX - slot.left
+        val localY = unzoomedY - slot.top
+        val norm = NormalizedPoint(
+            x = ((localX - imageRect.left) / imageRect.width.coerceAtLeast(1f)).coerceIn(0f, 1f),
+            y = ((localY - imageRect.top) / imageRect.height.coerceAtLeast(1f)).coerceIn(0f, 1f),
+        )
+        return pageIdx to norm
+    }
+
+    /**
+     * Translates a viewport tap/long-press inside Webtoon vertical mode (accounting for
+     * horizontal pinch/double-tap zoom, panX, and LazyColumn item offset) into normalized
+     * page-image coordinates `(0f..1f)`.
+     */
+    fun webtoonViewportToPageNormalized(
+        viewportX: Float,
+        viewportY: Float,
+        containerWidth: Float,
+        itemOffsetY: Float,
+        itemHeightPx: Float,
+        scale: Float = 1f,
+        translationX: Float = 0f,
+    ): NormalizedPoint {
+        val safeW = containerWidth.coerceAtLeast(1f)
+        val safeScale = scale.coerceAtLeast(0.01f)
+        val cx = safeW * 0.5f
+        val unzoomedX = cx + (viewportX - translationX - cx) / safeScale
+        return NormalizedPoint(
+            x = (unzoomedX / safeW).coerceIn(0f, 1f),
+            y = ((viewportY - itemOffsetY) / itemHeightPx.coerceAtLeast(1f)).coerceIn(0f, 1f),
+        )
+    }
+
+    /**
+     * Computes a sticky note card's exact rendered rect strictly inside [imageRect]
+     * so both position and width stay proportional to the comic page across every device.
+     */
+    fun computeStickyCardRect(
+        xNorm: Float,
+        yNorm: Float,
+        widthNorm: Float,
+        imageRect: MappedRect,
+        measuredHeightPx: Float?,
+        minWidthPx: Float,
+        insetPx: Float = 0f,
+        dragOffsetX: Float = 0f,
+        dragOffsetY: Float = 0f,
+    ): MappedRect {
+        val safeInset = insetPx.coerceAtLeast(0f)
+        val maxCardW = (imageRect.width - safeInset * 2f).coerceAtLeast(1f)
+        val targetW = (imageRect.width * widthNorm.coerceIn(0.28f, 0.56f))
+            .coerceIn(minOf(minWidthPx, imageRect.width * 0.85f), maxCardW)
+        val maxCardH = (imageRect.height - safeInset * 2f).coerceAtLeast(1f)
+        val cardH = (measuredHeightPx?.takeIf { it > 0f } ?: (imageRect.height * 0.14f))
+            .coerceAtMost(maxCardH)
+
+        val rawLeft = imageRect.left + xNorm.coerceIn(0f, 1f) * imageRect.width + dragOffsetX
+        val rawTop = imageRect.top + yNorm.coerceIn(0f, 1f) * imageRect.height + dragOffsetY
+        val minLeft = imageRect.left + safeInset
+        val maxLeft = (imageRect.right - targetW - safeInset).coerceAtLeast(minLeft)
+        val minTop = imageRect.top + safeInset
+        val maxTop = (imageRect.bottom - cardH - safeInset).coerceAtLeast(minTop)
+
+        return MappedRect(
+            left = rawLeft.coerceIn(minLeft, maxLeft),
+            top = rawTop.coerceIn(minTop, maxTop),
+            width = targetW,
+            height = cardH,
+        )
+    }
+
+    /**
      * Keeps a sticky note card horizontally and vertically within the page bounds.
      */
     fun clampStickyPosition(

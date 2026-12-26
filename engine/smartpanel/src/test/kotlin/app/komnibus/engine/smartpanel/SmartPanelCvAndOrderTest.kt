@@ -155,4 +155,49 @@ class SmartPanelCvAndOrderTest {
         )
         assertTrue("Recovered bottom-right panel must be index 3", ordered[3].centerX > 0.5f && ordered[3].centerY > 0.5f)
     }
+
+    @Test
+    fun `refineMlPanelsWithPixels never splits a wrapper box that already contains child panels on a spread`() {
+        val w = 800
+        val h = 600
+        val white = 0xFFFFFFFF.toInt()
+        val pixels = IntArray(w * h) { white }
+
+        fun fillRect(x1: Int, y1: Int, x2: Int, y2: Int, color: Int) {
+            for (y in y1 until y2) {
+                for (x in x1 until x2) {
+                    pixels[y * w + x] = color
+                }
+            }
+        }
+
+        // Left page: 2 stacked panels
+        fillRect(20, 20, 380, 290, 0xFF2A70B0.toInt())
+        fillRect(20, 310, 380, 580, 0xFF2E946C.toInt())
+        // Right page: 2 stacked rows, top row split into 2 panels
+        fillRect(420, 20, 590, 290, 0xFFD64541.toInt())
+        fillRect(610, 20, 780, 290, 0xFFEBA834.toInt())
+        fillRect(420, 310, 780, 580, 0xFF6A4C93.toInt())
+
+        val mlBoxes = listOf(
+            app.komnibus.core.model.PanelBox(0.025f, 0.033f, 0.475f, 0.483f, 0, 0.94f),
+            app.komnibus.core.model.PanelBox(0.025f, 0.517f, 0.475f, 0.967f, 1, 0.94f),
+            // Wrapper box over top row of Page 2 (area ~0.20, contains both right-top children!)
+            app.komnibus.core.model.PanelBox(0.525f, 0.033f, 0.975f, 0.483f, 2, 0.85f),
+            app.komnibus.core.model.PanelBox(0.525f, 0.033f, 0.737f, 0.483f, 3, 0.92f),
+            app.komnibus.core.model.PanelBox(0.762f, 0.033f, 0.975f, 0.483f, 4, 0.92f),
+            app.komnibus.core.model.PanelBox(0.525f, 0.517f, 0.975f, 0.967f, 5, 0.93f),
+        )
+
+        val refined = ClassicCvPanelDetector.refineMlPanelsWithPixels(
+            pixels = pixels,
+            width = w,
+            height = h,
+            mlPanels = mlBoxes,
+            isDoubleSpread = true,
+        )
+        assertEquals("Should return exactly 5 real panels with zero wrapper duplicates", 5, refined.size)
+        val p2Panels = refined.filter { it.centerX >= 0.5f }
+        assertEquals("Page 2 must have exactly 3 panels, not duplicated", 3, p2Panels.size)
+    }
 }

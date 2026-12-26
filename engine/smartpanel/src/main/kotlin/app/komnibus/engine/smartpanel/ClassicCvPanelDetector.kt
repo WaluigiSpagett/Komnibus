@@ -159,9 +159,10 @@ object ClassicCvPanelDetector {
         }
 
         // Stage 4: Square & align edges across rows/columns + apply gutter-safe non-overlapping breathing pad
-        val squared = squareAndAlignBoxes(normalized)
         val isDoubleSpread = width > height * 1.15f
-        val ordered = PanelOrderSorter.sort(squared, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
+        val squared = squareAndAlignBoxes(normalized)
+        val cleaned = OnnxYoloPanelPostProcessor.deduplicateAndUnwrap(squared, isDoubleSpread = isDoubleSpread)
+        val ordered = PanelOrderSorter.sort(cleaned, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
         return PanelDetectionResult(
             panels = ordered,
             confidence = confidence,
@@ -181,6 +182,7 @@ object ClassicCvPanelDetector {
         width: Int,
         height: Int,
         mlPanels: List<PanelBox>,
+        isDoubleSpread: Boolean = width > height * 1.15f,
     ): List<PanelBox> {
         if (mlPanels.isEmpty() || width < 32 || height < 32 || pixels.size < width * height) {
             return mlPanels
@@ -202,15 +204,26 @@ object ClassicCvPanelDetector {
             )
         }.filter { it.width >= 4 && it.height >= 4 }
 
-        // 1. Merged-Panel Gutter Split
+        // 1. Merged-Panel Gutter Split (never split a box that already contains another detected panel)
         val splitRects = mutableListOf<RawRect>()
+        val splitConfs = mutableListOf<Float>()
         val minSubArea = (totalArea * 0.045f).toInt()
+        val splitAreaThreshold = if (isDoubleSpread) 0.16f else 0.24f
         val minHRun = max(3, (height * 0.012f).toInt())
         val minVRun = max(3, (width * 0.012f).toInt())
 
-        for (r in rawRects) {
+        for ((rIdx, r) in rawRects.withIndex()) {
+            val baseConf = mlPanels.getOrNull(rIdx)?.confidence ?: 0.85f
             val areaFrac = r.area.toFloat() / totalArea
-            if (areaFrac >= 0.24f) {
+            val containsExistingPanel = rawRects.indices.any { otherIdx ->
+                if (otherIdx == rIdx) return@any false
+                val other = rawRects[otherIdx]
+                val interW = (min(r.right, other.right) - max(r.left, other.left)).coerceAtLeast(0)
+                val interH = (min(r.bottom, other.bottom) - max(r.top, other.top)).coerceAtLeast(0)
+                val interArea = interW * interH
+                interArea.toFloat() / other.area.coerceAtLeast(1) >= 0.45f
+            }
+            if (areaFrac >= splitAreaThreshold && !containsExistingPanel) {
                 val hGutter = findBestHorizontalGutter(
                     pixels = pixels,
                     imgW = width,
@@ -239,7 +252,9 @@ object ClassicCvPanelDetector {
                         botR.height >= height * MIN_PANEL_HEIGHT_FRAC
                     ) {
                         splitRects += topR
+                        splitConfs += baseConf
                         splitRects += botR
+                        splitConfs += baseConf
                         didSplit = true
                     }
                 }
@@ -251,15 +266,19 @@ object ClassicCvPanelDetector {
                         rightR.width >= width * MIN_PANEL_WIDTH_FRAC
                     ) {
                         splitRects += leftR
+                        splitConfs += baseConf
                         splitRects += rightR
+                        splitConfs += baseConf
                         didSplit = true
                     }
                 }
                 if (!didSplit) {
                     splitRects += r
+                    splitConfs += baseConf
                 }
             } else {
                 splitRects += r
+                splitConfs += baseConf
             }
         }
 
@@ -388,8 +407,8 @@ object ClassicCvPanelDetector {
             )
         }
 
-        return snapped.mapIndexed { idx, r ->
-            val origConf = mlPanels.getOrNull(idx)?.confidence ?: 0.85f
+        val snappedPanels = snapped.mapIndexed { idx, r ->
+            val origConf = splitConfs.getOrNull(idx) ?: 0.85f
             val l = (r.left.toFloat() / width).coerceIn(0f, 0.98f)
             val t = (r.top.toFloat() / height).coerceIn(0f, 0.98f)
             PanelBox(
@@ -401,6 +420,10 @@ object ClassicCvPanelDetector {
                 confidence = origConf,
             )
         }
+        return OnnxYoloPanelPostProcessor.deduplicateAndUnwrap(
+            panels = snappedPanels,
+            isDoubleSpread = isDoubleSpread,
+        )
     }
 
     private fun computeBorderUniformity(pixels: IntArray, width: Int, height: Int, bgColor: Int): Float {

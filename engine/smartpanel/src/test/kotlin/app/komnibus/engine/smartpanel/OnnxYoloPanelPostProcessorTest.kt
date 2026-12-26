@@ -181,4 +181,46 @@ class OnnxYoloPanelPostProcessorTest {
         assertEquals(2, orderedRtl.size)
         assertTrue("RTL top-right corner inset must read BEFORE surrounding splash", orderedRtl[0].width < orderedRtl[1].width)
     }
+
+    @Test
+    fun `double-page spread suppresses half-page and tier wrappers under 0_38 area while keeping page 2 children`() {
+        // Real-world failure mode from Plastic Man #10 spread (pm10_06_07_spread.jpg):
+        // Right-page top tier wrapper area=0.20 swallows 2 real child panels on Page 2
+        val halfPageWrapper = ScoredBox(0.50f, 0.02f, 0.99f, 0.98f, 0.78f) // area ~0.47
+        val tierWrapper = ScoredBox(0.506f, 0.013f, 0.995f, 0.422f, 0.853f) // area ~0.20
+        val p2TopLeft = ScoredBox(0.51f, 0.02f, 0.74f, 0.41f, 0.93f)
+        val p2TopRight = ScoredBox(0.76f, 0.02f, 0.99f, 0.41f, 0.92f)
+        val p2BotLeft = ScoredBox(0.51f, 0.45f, 0.74f, 0.95f, 0.91f)
+        val p2BotRight = ScoredBox(0.76f, 0.45f, 0.99f, 0.95f, 0.90f)
+
+        val unwrapped = OnnxYoloPanelPostProcessor.suppressGiantWrappers(
+            listOf(halfPageWrapper, tierWrapper, p2TopLeft, p2TopRight, p2BotLeft, p2BotRight),
+            isDoubleSpread = true,
+        )
+        assertEquals("Both half-page and tier wrappers must be removed", 4, unwrapped.size)
+        assertTrue(halfPageWrapper !in unwrapped)
+        assertTrue(tierWrapper !in unwrapped)
+    }
+
+    @Test
+    fun `double-page spread with cross-spine banner reads banner then all of page 1 then all of page 2`() {
+        val banner = app.komnibus.core.model.PanelBox(0.02f, 0.02f, 0.98f, 0.22f, 0, 0.95f)
+        val l1 = app.komnibus.core.model.PanelBox(0.02f, 0.25f, 0.24f, 0.60f, 1, 0.94f)
+        val l2 = app.komnibus.core.model.PanelBox(0.26f, 0.25f, 0.48f, 0.60f, 2, 0.93f)
+        val l3 = app.komnibus.core.model.PanelBox(0.02f, 0.63f, 0.48f, 0.96f, 3, 0.92f)
+        val r1 = app.komnibus.core.model.PanelBox(0.52f, 0.25f, 0.74f, 0.60f, 4, 0.91f)
+        val r2 = app.komnibus.core.model.PanelBox(0.76f, 0.25f, 0.98f, 0.60f, 5, 0.90f)
+        val r3 = app.komnibus.core.model.PanelBox(0.52f, 0.63f, 0.98f, 0.96f, 6, 0.89f)
+
+        val ltr = PanelOrderSorter.sort(listOf(r3, l3, r1, l2, banner, r2, l1), isRtl = false, isDoubleSpread = true)
+        assertEquals(7, ltr.size)
+        assertTrue("Banner must come first", ltr[0].width > 0.9f)
+        assertTrue("Indices 1..3 must ALL be on left page", (1..3).all { ltr[it].centerX < 0.5f })
+        assertTrue("Indices 4..6 must ALL be on right page", (4..6).all { ltr[it].centerX > 0.5f })
+
+        val rtl = PanelOrderSorter.sort(listOf(r3, l3, r1, l2, banner, r2, l1), isRtl = true, isDoubleSpread = true)
+        assertTrue("Banner must come first in RTL", rtl[0].width > 0.9f)
+        assertTrue("Indices 1..3 must ALL be on right page in RTL", (1..3).all { rtl[it].centerX > 0.5f })
+        assertTrue("Indices 4..6 must ALL be on left page in RTL", (4..6).all { rtl[it].centerX < 0.5f })
+    }
 }

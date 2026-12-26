@@ -188,6 +188,10 @@ import app.komnibus.engine.resolver.ResolvedIssueCandidate
 import app.komnibus.engine.resolver.SmartSourceResolver
 import app.komnibus.engine.smartpanel.HybridSmartPanelEngine
 import app.komnibus.engine.smartpanel.MlModelStatus
+import app.komnibus.engine.smartpanel.SmartPanelCameraPose
+import app.komnibus.engine.smartpanel.SmartPanelNavigationPlanner
+import app.komnibus.engine.smartpanel.SmartPanelStepResult
+import app.komnibus.engine.smartpanel.SmartPanelStop
 import app.komnibus.source.api.ComicSource
 import app.komnibus.source.api.EntryStub
 import app.komnibus.source.api.FilterList
@@ -1581,6 +1585,11 @@ fun ReaderScreen(
                     onOpenThread = { activeNoteThreadId = it.note.id },
                     onMoveNote = viewModel::moveStickyNote,
                     onPageDecoded = viewModel::recordPageVisualHash,
+                    placingStickyMode = placingStickyMode,
+                    onPlaceStickyNote = { pageIdx, nx, ny ->
+                        placingStickyMode = false
+                        pendingStickyDraft = Triple(pageIdx, nx, ny)
+                    },
                     onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
                     loadPage = viewModel::loadDecodedPage,
                     onCurrentPageChanged = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
@@ -1605,6 +1614,12 @@ fun ReaderScreen(
                     onOpenThread = { activeNoteThreadId = it.note.id },
                     onMoveNote = viewModel::moveStickyNote,
                     onPageDecoded = viewModel::recordPageVisualHash,
+                    placingStickyMode = placingStickyMode,
+                    onPlaceStickyNote = { pageIdx, nx, ny ->
+                        placingStickyMode = false
+                        pendingStickyDraft = Triple(pageIdx, nx, ny)
+                    },
+                    onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
                     loadPage = viewModel::loadDecodedPage,
                     loadPanels = viewModel::loadPanelsForPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
@@ -1621,6 +1636,7 @@ fun ReaderScreen(
                     pageCurlEnabled = effectivePageCurl,
                     eInkModeEnabled = state.eInkModeEnabled,
                     hingeGutterDp = hingeGutterDp,
+                    dimensionsByPage = state.dimensionsByPage,
                     cropGeneration = state.cropGeneration,
                     colorFilter = effectiveColorFilter.toComposeColorFilter(),
                     noteThreads = state.noteThreads,
@@ -1632,6 +1648,11 @@ fun ReaderScreen(
                     onOpenThread = { activeNoteThreadId = it.note.id },
                     onMoveNote = viewModel::moveStickyNote,
                     onPageDecoded = viewModel::recordPageVisualHash,
+                    placingStickyMode = placingStickyMode,
+                    onPlaceStickyNote = { pageIdx, nx, ny ->
+                        placingStickyMode = false
+                        pendingStickyDraft = Triple(pageIdx, nx, ny)
+                    },
                     onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
                     loadPage = viewModel::loadDecodedPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
@@ -1856,40 +1877,6 @@ fun ReaderScreen(
                     )
                 }
             }
-        }
-
-        // Full-screen 1-shot tap interceptor when placing a sticky note
-        if (placingStickyMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(state.currentPageIndex, state.dimensionsByPage) {
-                        detectTapGestures { tap ->
-                            val dims = state.dimensionsByPage[state.currentPageIndex]
-                            val rect = if (state.readingMode.isVertical && dims != null) {
-                                PageImageRectMapper.computeFillWidthRect(
-                                    containerWidth = size.width.toFloat(),
-                                    imageWidth = dims.width.toFloat(),
-                                    imageHeight = dims.height.toFloat(),
-                                )
-                            } else if (dims != null) {
-                                PageImageRectMapper.computeFitRect(
-                                    containerWidth = size.width.toFloat(),
-                                    containerHeight = size.height.toFloat(),
-                                    imageWidth = dims.width.toFloat(),
-                                    imageHeight = dims.height.toFloat(),
-                                )
-                            } else {
-                                app.komnibus.engine.notes.MappedRect(0f, 0f, size.width.toFloat(), size.height.toFloat())
-                            }
-                            val norm = PageImageRectMapper.viewportToNormalized(tap.x, tap.y, rect)
-                            placingStickyMode = false
-                            if (norm != null) {
-                                pendingStickyDraft = Triple(state.currentPageIndex, norm.x, norm.y)
-                            }
-                        }
-                    },
-            )
         }
 
         // Stacked Bottom Controls: End-of-Issue Transition Card cleanly above Bottom Scrubber HUD
@@ -2528,6 +2515,7 @@ private fun PagedSpreadReader(
     pageCurlEnabled: Boolean,
     eInkModeEnabled: Boolean = false,
     hingeGutterDp: androidx.compose.ui.unit.Dp = 0.dp,
+    dimensionsByPage: Map<Int, PageDimensions> = emptyMap(),
     cropGeneration: Int,
     colorFilter: ColorFilter?,
     noteThreads: List<NoteThread> = emptyList(),
@@ -2539,6 +2527,8 @@ private fun PagedSpreadReader(
     onOpenThread: (NoteThread) -> Unit = {},
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
+    placingStickyMode: Boolean = false,
+    onPlaceStickyNote: (Int, Float, Float) -> Unit = { _, _, _ -> },
     onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     onPageSelected: (Int) -> Unit,
@@ -2594,41 +2584,77 @@ private fun PagedSpreadReader(
         latestOnPageSelected(prev.primaryPageIndex)
     }
 
-                    val pages = activeSpread.visualPageIndices
-                    val latestLongPress by rememberUpdatedState(onLongPressCreate)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onDoubleTap = { tapOffset ->
-                                        if (targetZoom > 1.05f) {
-                                            targetZoom = 1f
-                                            panOffset = Offset.Zero
-                                        } else {
-                                            val newZoom = 2.4f
-                                            val maxX = (size.width * (newZoom - 1f)) * 0.5f
-                                            val maxY = (size.height * (newZoom - 1f)) * 0.5f
-                                            val dx = ((size.width * 0.5f - tapOffset.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
-                                            val dy = ((size.height * 0.5f - tapOffset.y) * (newZoom - 1f)).coerceIn(-maxY, maxY)
-                                            targetZoom = newZoom
-                                            panOffset = Offset(dx, dy)
-                                        }
-                                    },
-                                    onLongPress = { tapOffset ->
-                                        val curPages = latestSpreads.getOrNull(latestSpreadIdx)?.visualPageIndices.orEmpty()
-                                        if (curPages.isEmpty()) return@detectTapGestures
-                                        val unzoomedX = size.width * 0.5f + (tapOffset.x - panOffset.x - size.width * 0.5f) / animatedZoom.coerceAtLeast(0.1f)
-                                        val unzoomedY = size.height * 0.5f + (tapOffset.y - panOffset.y - size.height * 0.5f) / animatedZoom.coerceAtLeast(0.1f)
-                                        val halfCount = curPages.size.coerceAtLeast(1)
-                                        val slotW = size.width.toFloat() / halfCount
-                                        val slotIdx = (unzoomedX / slotW).toInt().coerceIn(0, halfCount - 1)
-                                        val localX = (unzoomedX - slotIdx * slotW)
-                                        val normX = (localX / slotW).coerceIn(0.02f, 0.98f)
-                                        val normY = (unzoomedY / size.height.toFloat().coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
-                                        latestLongPress(curPages[slotIdx], normX, normY)
-                                    },
-                                    onTap = { tapOffset ->
+    val density = LocalDensity.current
+    val gapPx = with(density) { if (hingeGutterDp > 0.dp) hingeGutterDp.toPx() else 2.dp.toPx() }
+    val dimPairs = remember(dimensionsByPage) {
+        dimensionsByPage.mapValues { it.value.width to it.value.height }
+    }
+    val latestLongPress by rememberUpdatedState(onLongPressCreate)
+    val latestPlacingStickyMode by rememberUpdatedState(placingStickyMode)
+    val latestOnPlaceStickyNote by rememberUpdatedState(onPlaceStickyNote)
+    val latestDimPairs by rememberUpdatedState(dimPairs)
+    val latestGapPx by rememberUpdatedState(gapPx)
+    val latestAnimatedZoom by rememberUpdatedState(animatedZoom)
+    val latestPanOffset by rememberUpdatedState(panOffset)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = { tapOffset ->
+                        if (latestPlacingStickyMode) return@detectTapGestures
+                        if (targetZoom > 1.05f) {
+                            targetZoom = 1f
+                            panOffset = Offset.Zero
+                        } else {
+                            val newZoom = 2.4f
+                            val maxX = (size.width * (newZoom - 1f)) * 0.5f
+                            val maxY = (size.height * (newZoom - 1f)) * 0.5f
+                            val dx = ((size.width * 0.5f - tapOffset.x) * (newZoom - 1f)).coerceIn(-maxX, maxX)
+                            val dy = ((size.height * 0.5f - tapOffset.y) * (newZoom - 1f)).coerceIn(-maxY, maxY)
+                            targetZoom = newZoom
+                            panOffset = Offset(dx, dy)
+                        }
+                    },
+                    onLongPress = { tapOffset ->
+                        val curPages = latestSpreads.getOrNull(latestSpreadIdx)?.visualPageIndices.orEmpty()
+                        val mapped = PageImageRectMapper.spreadViewportToPageNormalized(
+                            viewportX = tapOffset.x,
+                            viewportY = tapOffset.y,
+                            containerWidth = size.width.toFloat(),
+                            containerHeight = size.height.toFloat(),
+                            visualPageIndices = curPages,
+                            dimensionsByPage = latestDimPairs,
+                            gapPx = latestGapPx,
+                            scale = latestAnimatedZoom,
+                            translationX = latestPanOffset.x,
+                            translationY = latestPanOffset.y,
+                        )
+                        if (mapped != null) {
+                            latestLongPress(mapped.first, mapped.second.x, mapped.second.y)
+                        }
+                    },
+                    onTap = { tapOffset ->
+                        if (latestPlacingStickyMode) {
+                            val curPages = latestSpreads.getOrNull(latestSpreadIdx)?.visualPageIndices.orEmpty()
+                            val mapped = PageImageRectMapper.spreadViewportToPageNormalized(
+                                viewportX = tapOffset.x,
+                                viewportY = tapOffset.y,
+                                containerWidth = size.width.toFloat(),
+                                containerHeight = size.height.toFloat(),
+                                visualPageIndices = curPages,
+                                dimensionsByPage = latestDimPairs,
+                                gapPx = latestGapPx,
+                                scale = latestAnimatedZoom,
+                                translationX = latestPanOffset.x,
+                                translationY = latestPanOffset.y,
+                            )
+                            if (mapped != null) {
+                                latestOnPlaceStickyNote(mapped.first, mapped.second.x, mapped.second.y)
+                            }
+                            return@detectTapGestures
+                        }
                         val xFrac = tapOffset.x / size.width.toFloat().coerceAtLeast(1f)
                         val yFrac = tapOffset.y / size.height.toFloat().coerceAtLeast(1f)
                         when (resolveReaderTapAction(xFrac, yFrac, latestIsRtl, latestTapZoneMode)) {
@@ -2888,6 +2914,8 @@ private fun WebtoonVerticalReader(
     onOpenThread: (NoteThread) -> Unit = {},
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
+    placingStickyMode: Boolean = false,
+    onPlaceStickyNote: (Int, Float, Float) -> Unit = { _, _, _ -> },
     onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     onCurrentPageChanged: (Int) -> Unit,
@@ -2949,6 +2977,15 @@ private fun WebtoonVerticalReader(
             }
     }
 
+    val latestPlacingStickyMode by rememberUpdatedState(placingStickyMode)
+    val latestOnPlaceStickyNote by rememberUpdatedState(onPlaceStickyNote)
+    val latestOnLongPressCreate by rememberUpdatedState(onLongPressCreate)
+    val latestZoomScale by rememberUpdatedState(zoomScale)
+    val latestPanX by rememberUpdatedState(panX)
+    val latestAutoScrollActive by rememberUpdatedState(autoScrollActive)
+    val latestOnStopAutoScroll by rememberUpdatedState(onStopAutoScroll)
+    val latestOnToggleHud by rememberUpdatedState(onToggleHud)
+
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -2961,6 +2998,7 @@ private fun WebtoonVerticalReader(
             .pointerInput(entryId) {
                 detectTapGestures(
                     onDoubleTap = { tap ->
+                        if (latestPlacingStickyMode) return@detectTapGestures
                         if (targetZoom > 1.05f) {
                             targetZoom = 1f
                             panX = 0f
@@ -2976,14 +3014,39 @@ private fun WebtoonVerticalReader(
                             tap.y.toInt() in item.offset..(item.offset + item.size)
                         } ?: listState.layoutInfo.visibleItemsInfo.firstOrNull()
                         if (hitItem != null) {
-                            val nx = (tap.x / size.width.toFloat().coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
-                            val ny = ((tap.y - hitItem.offset) / hitItem.size.toFloat().coerceAtLeast(1f)).coerceIn(0.02f, 0.98f)
-                            onLongPressCreate(hitItem.index, nx, ny)
+                            val pt = PageImageRectMapper.webtoonViewportToPageNormalized(
+                                viewportX = tap.x,
+                                viewportY = tap.y,
+                                containerWidth = size.width.toFloat(),
+                                itemOffsetY = hitItem.offset.toFloat(),
+                                itemHeightPx = hitItem.size.toFloat(),
+                                scale = latestZoomScale,
+                                translationX = latestPanX,
+                            )
+                            latestOnLongPressCreate(hitItem.index, pt.x, pt.y)
                         }
                     },
-                    onTap = {
-                        if (autoScrollActive) onStopAutoScroll()
-                        onToggleHud()
+                    onTap = { tap ->
+                        if (latestPlacingStickyMode) {
+                            val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                tap.y.toInt() in item.offset..(item.offset + item.size)
+                            } ?: listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                            if (hitItem != null) {
+                                val pt = PageImageRectMapper.webtoonViewportToPageNormalized(
+                                    viewportX = tap.x,
+                                    viewportY = tap.y,
+                                    containerWidth = size.width.toFloat(),
+                                    itemOffsetY = hitItem.offset.toFloat(),
+                                    itemHeightPx = hitItem.size.toFloat(),
+                                    scale = latestZoomScale,
+                                    translationX = latestPanX,
+                                )
+                                latestOnPlaceStickyNote(hitItem.index, pt.x, pt.y)
+                            }
+                            return@detectTapGestures
+                        }
+                        if (latestAutoScrollActive) latestOnStopAutoScroll()
+                        latestOnToggleHud()
                     },
                 )
             }
@@ -3107,6 +3170,9 @@ private fun SmartPanelGuidedReader(
     onOpenThread: (NoteThread) -> Unit = {},
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
+    placingStickyMode: Boolean = false,
+    onPlaceStickyNote: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     loadPanels: suspend (Int, DecodedPage, Boolean) -> List<PanelBox>,
     onPageSelected: (Int) -> Unit,
@@ -3118,12 +3184,14 @@ private fun SmartPanelGuidedReader(
         mutableStateOf<PageDecodeState>(PageDecodeState.Loading)
     }
     var panels by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableStateOf<List<PanelBox>>(emptyList()) }
-    var panelIndex by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(0) }
+    var panelsLoadedForPage by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(-1) }
+    var stopIndex by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(0) }
     var startAtLastPanel by remember { mutableStateOf(false) }
-    var showFullPageOverview by remember(currentPageIndex) { mutableStateOf(false) }
+    var manualOverview by remember(currentPageIndex) { mutableStateOf(false) }
+    var mapJumpPanelIndex by remember(currentPageIndex) { mutableStateOf<Int?>(null) }
     var showPanelMapOverlay by remember { mutableStateOf(false) }
-    var manualZoom by remember(currentPageIndex, panelIndex) { mutableFloatStateOf(1f) }
-    var manualPan by remember(currentPageIndex, panelIndex) { mutableStateOf(Offset.Zero) }
+    var manualZoom by remember(currentPageIndex, stopIndex, mapJumpPanelIndex) { mutableFloatStateOf(1f) }
+    var manualPan by remember(currentPageIndex, stopIndex, mapJumpPanelIndex) { mutableStateOf(Offset.Zero) }
     var lastSnappedPage by remember { mutableIntStateOf(-1) }
     val scaleAnim = remember { Animatable(1f) }
     val txAnim = remember { Animatable(0f) }
@@ -3137,17 +3205,7 @@ private fun SmartPanelGuidedReader(
             loadState = PageDecodeState.Loaded(loaded)
             val detected = loadPanels(currentPageIndex, loaded, isRtl)
             panels = detected
-            if (startAtLastPanel && detected.isNotEmpty()) {
-                panelIndex = detected.lastIndex
-                showFullPageOverview = false
-            } else {
-                panelIndex = 0
-                // Marvel Unlimited-style establishing shot: show Full Page on forward page turns
-                // for multi-panel pages; keep single-panel covers/splashes directly advanceable.
-                showFullPageOverview = detected.size >= 2
-            }
-            startAtLastPanel = false
-            onPanelChanged(panelIndex, detected.size)
+            panelsLoadedForPage = currentPageIndex
         } else {
             loadState = PageDecodeState.Failed
         }
@@ -3162,43 +3220,6 @@ private fun SmartPanelGuidedReader(
                     loadPanels(currentPageIndex + 1, nextDecoded, isRtl)
                 }
             }
-        }
-    }
-
-    fun stepForward() {
-        manualZoom = 1f
-        manualPan = Offset.Zero
-        if (showPanelMapOverlay) {
-            showPanelMapOverlay = false
-            return
-        }
-        if (showFullPageOverview && panels.isNotEmpty()) {
-            showFullPageOverview = false
-            onPanelChanged(panelIndex, panels.size)
-            return
-        }
-        if (panelIndex + 1 < panels.size) {
-            panelIndex += 1
-            onPanelChanged(panelIndex, panels.size)
-        } else if (currentPageIndex + 1 < pageCount) {
-            startAtLastPanel = false
-            onPageSelected(currentPageIndex + 1)
-        }
-    }
-
-    fun stepBackward() {
-        manualZoom = 1f
-        manualPan = Offset.Zero
-        if (showPanelMapOverlay) {
-            showPanelMapOverlay = false
-            return
-        }
-        if (!showFullPageOverview && panelIndex > 0) {
-            panelIndex -= 1
-            onPanelChanged(panelIndex, panels.size)
-        } else if (currentPageIndex > 0) {
-            startAtLastPanel = true
-            onPageSelected(currentPageIndex - 1)
         }
     }
 
@@ -3237,42 +3258,185 @@ private fun SmartPanelGuidedReader(
         val leftOff = (viewW - fittedW) * 0.5f
         val topOff = (viewH - fittedH) * 0.5f
 
-        val isOverview = showFullPageOverview || showPanelMapOverlay
-        val activePanel = if (isOverview) null else panels.getOrNull(panelIndex)
-        // Fit-Whole-Panel camera framing: proportional breathing margin applied in camera space
-        // (keeping PanelBox bounds exact & non-overlapping for sorting and Panel Map).
-        val targetScale = if (activePanel != null) {
-            val padW = minOf(0.016f, activePanel.width * 0.04f)
-            val padH = minOf(0.014f, activePanel.height * 0.04f)
-            val framedW = ((activePanel.width + padW * 2f) * fittedW).coerceAtLeast(1f)
-            val framedH = ((activePanel.height + padH * 2f) * fittedH).coerceAtLeast(1f)
-            minOf((viewW * 0.95f) / framedW, (viewH * 0.90f) / framedH).coerceIn(1f, 3.6f)
-        } else {
-            1f
+        val stops = remember(panels, bmp.width, bmp.height, viewW, viewH) {
+            SmartPanelNavigationPlanner.planStops(
+                panels = panels,
+                imageWidth = bmp.width.toFloat(),
+                imageHeight = bmp.height.toFloat(),
+                viewportWidth = viewW,
+                viewportHeight = viewH,
+            )
         }
-        val maxPanX = ((fittedW * targetScale - viewW) * 0.5f).coerceAtLeast(0f)
-        val maxPanY = ((fittedH * targetScale - viewH) * 0.5f).coerceAtLeast(0f)
-        val targetTx = if (activePanel != null) {
-            ((0.5f - activePanel.centerX) * fittedW * targetScale).coerceIn(-maxPanX, maxPanX)
-        } else {
-            0f
+
+        LaunchedEffect(panelsLoadedForPage, currentPageIndex, stops) {
+            if (panelsLoadedForPage != currentPageIndex) return@LaunchedEffect
+            if (startAtLastPanel) {
+                stopIndex = stops.lastIndex
+                manualOverview = false
+                mapJumpPanelIndex = null
+                startAtLastPanel = false
+            } else {
+                stopIndex = stopIndex.coerceIn(0, stops.lastIndex)
+            }
+            onPanelChanged(stopIndex, stops.size)
         }
-        val targetTy = if (activePanel != null) {
-            ((0.5f - activePanel.centerY) * fittedH * targetScale).coerceIn(-maxPanY, maxPanY)
-        } else {
-            0f
+
+        val latestCurrentPageIndex by rememberUpdatedState(currentPageIndex)
+        val latestPageCount by rememberUpdatedState(pageCount)
+        val latestStopIndex by rememberUpdatedState(stopIndex)
+        val latestStops by rememberUpdatedState(stops)
+        val latestPanels by rememberUpdatedState(panels)
+        val latestIsRtl by rememberUpdatedState(isRtl)
+        val latestTapZoneMode by rememberUpdatedState(tapZoneMode)
+        val latestShowPanelMap by rememberUpdatedState(showPanelMapOverlay)
+        val latestManualOverview by rememberUpdatedState(manualOverview)
+        val latestMapJumpPanelIndex by rememberUpdatedState(mapJumpPanelIndex)
+        val latestManualZoom by rememberUpdatedState(manualZoom)
+        val latestPlacingStickyMode by rememberUpdatedState(placingStickyMode)
+        val latestOnPlaceStickyNote by rememberUpdatedState(onPlaceStickyNote)
+        val latestOnLongPressCreate by rememberUpdatedState(onLongPressCreate)
+        val latestOnPageSelected by rememberUpdatedState(onPageSelected)
+        val latestOnPanelChanged by rememberUpdatedState(onPanelChanged)
+        val latestOnToggleHud by rememberUpdatedState(onToggleHud)
+        val latestFittedW by rememberUpdatedState(fittedW)
+        val latestFittedH by rememberUpdatedState(fittedH)
+        val latestLeftOff by rememberUpdatedState(leftOff)
+        val latestTopOff by rememberUpdatedState(topOff)
+        val latestViewW by rememberUpdatedState(viewW)
+        val latestViewH by rememberUpdatedState(viewH)
+        val latestBmpW by rememberUpdatedState(bmp.width.toFloat())
+        val latestBmpH by rememberUpdatedState(bmp.height.toFloat())
+
+        fun applyStepResult(res: SmartPanelStepResult) {
+            when (res) {
+                is SmartPanelStepResult.MoveStop -> {
+                    stopIndex = res.stopIndex
+                    latestOnPanelChanged(res.stopIndex, latestStops.size)
+                }
+                is SmartPanelStepResult.ChangePage -> {
+                    startAtLastPanel = res.startAtLastStop
+                    latestOnPageSelected(res.pageIndex)
+                }
+                SmartPanelStepResult.NoOp -> Unit
+            }
         }
+
+        fun stepForward(steps: Int = 1) {
+            manualZoom = 1f
+            manualPan = Offset.Zero
+            if (latestShowPanelMap) {
+                showPanelMapOverlay = false
+                return
+            }
+            if (latestManualOverview) {
+                manualOverview = false
+                val curStop = latestStops.getOrNull(latestStopIndex)
+                if (curStop is SmartPanelStop.FullPageOverview) {
+                    applyStepResult(
+                        SmartPanelNavigationPlanner.resolveStepNavigation(
+                            currentPage = latestCurrentPageIndex,
+                            pageCount = latestPageCount,
+                            stopIndex = latestStopIndex,
+                            stopCount = latestStops.size,
+                            delta = 1,
+                        ),
+                    )
+                }
+                return
+            }
+            val jumped = latestMapJumpPanelIndex
+            if (jumped != null) {
+                val nextStopIdx = latestStops.indexOfFirst { it.panelIndex > jumped }
+                mapJumpPanelIndex = null
+                if (nextStopIdx >= 0) {
+                    stopIndex = nextStopIdx
+                    latestOnPanelChanged(nextStopIdx, latestStops.size)
+                } else if (latestCurrentPageIndex + 1 < latestPageCount) {
+                    startAtLastPanel = false
+                    latestOnPageSelected(latestCurrentPageIndex + 1)
+                }
+                return
+            }
+            applyStepResult(
+                SmartPanelNavigationPlanner.resolveStepNavigation(
+                    currentPage = latestCurrentPageIndex,
+                    pageCount = latestPageCount,
+                    stopIndex = latestStopIndex,
+                    stopCount = latestStops.size,
+                    delta = steps.coerceAtLeast(1),
+                ),
+            )
+        }
+
+        fun stepBackward(steps: Int = 1) {
+            manualZoom = 1f
+            manualPan = Offset.Zero
+            if (latestShowPanelMap) {
+                showPanelMapOverlay = false
+                return
+            }
+            val jumped = latestMapJumpPanelIndex
+            if (jumped != null) {
+                val prevStopIdx = latestStops.indexOfLast { it.panelIndex in 0 until jumped }
+                mapJumpPanelIndex = null
+                stopIndex = if (prevStopIdx >= 0) prevStopIdx else 0
+                latestOnPanelChanged(stopIndex, latestStops.size)
+                return
+            }
+            manualOverview = false
+            applyStepResult(
+                SmartPanelNavigationPlanner.resolveStepNavigation(
+                    currentPage = latestCurrentPageIndex,
+                    pageCount = latestPageCount,
+                    stopIndex = latestStopIndex,
+                    stopCount = latestStops.size,
+                    delta = -steps.coerceAtLeast(1),
+                ),
+            )
+        }
+
+        val activeStop = stops.getOrNull(stopIndex) ?: SmartPanelStop.FullPageOverview
+        val isOverview = showPanelMapOverlay || manualOverview ||
+            (mapJumpPanelIndex == null && activeStop is SmartPanelStop.FullPageOverview)
+        val activePanelIndex = when {
+            mapJumpPanelIndex != null -> mapJumpPanelIndex ?: -1
+            activeStop is SmartPanelStop.Panel -> activeStop.panelIndex
+            else -> -1
+        }
+        val targetPose = when {
+            showPanelMapOverlay || manualOverview -> SmartPanelCameraPose.FULL_PAGE
+            mapJumpPanelIndex != null -> {
+                val box = panels.getOrNull(mapJumpPanelIndex ?: -1)
+                if (box != null) {
+                    SmartPanelNavigationPlanner.computeCameraPose(
+                        panel = box,
+                        imageWidth = bmp.width.toFloat(),
+                        imageHeight = bmp.height.toFloat(),
+                        viewportWidth = viewW,
+                        viewportHeight = viewH,
+                    )
+                } else {
+                    SmartPanelCameraPose.FULL_PAGE
+                }
+            }
+            else -> activeStop.pose
+        }
+        val targetScale = targetPose.scale
+        val targetTx = targetPose.tx
+        val targetTy = targetPose.ty
 
         // Instant snap across page turns (no jarring cross-page whip); silky spring glide within a page
         val animSpec = spring<Float>(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-        LaunchedEffect(currentPageIndex, panelIndex, showFullPageOverview, showPanelMapOverlay, panels, targetScale, targetTx, targetTy) {
+        LaunchedEffect(currentPageIndex, panelsLoadedForPage, startAtLastPanel, stopIndex, manualOverview, showPanelMapOverlay, mapJumpPanelIndex, panels, targetScale, targetTx, targetTy) {
             manualZoom = 1f
             manualPan = Offset.Zero
             if (lastSnappedPage != currentPageIndex) {
                 scaleAnim.snapTo(targetScale)
                 txAnim.snapTo(targetTx)
                 tyAnim.snapTo(targetTy)
-                lastSnappedPage = currentPageIndex
+                if (panelsLoadedForPage == currentPageIndex && !startAtLastPanel) {
+                    lastSnappedPage = currentPageIndex
+                }
             } else {
                 launch { scaleAnim.animateTo(targetScale, animSpec) }
                 launch { txAnim.animateTo(targetTx, animSpec) }
@@ -3282,55 +3446,118 @@ private fun SmartPanelGuidedReader(
         val scale = scaleAnim.value * manualZoom
         val tx = txAnim.value * manualZoom + manualPan.x
         val ty = tyAnim.value * manualZoom + manualPan.y
+        val latestScale by rememberUpdatedState(scale)
+        val latestTx by rememberUpdatedState(tx)
+        val latestTy by rememberUpdatedState(ty)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(currentPageIndex, panelIndex, panels, isRtl, showPanelMapOverlay, showFullPageOverview, manualZoom) {
+                .pointerInput(Unit) {
                     detectTapGestures(
-                        onDoubleTap = {
-                            if (manualZoom > 1.05f) {
+                        onDoubleTap = { tap ->
+                            if (latestPlacingStickyMode) return@detectTapGestures
+                            if (latestManualZoom > 1.05f) {
                                 manualZoom = 1f
                                 manualPan = Offset.Zero
-                            } else if (showPanelMapOverlay) {
+                                return@detectTapGestures
+                            }
+                            if (latestShowPanelMap) {
                                 showPanelMapOverlay = false
-                            } else {
-                                showFullPageOverview = !showFullPageOverview
-                            }
-                        },
-                        onTap = { tap ->
-                            // When Panel Map is active, tapping any numbered panel box zooms straight into it!
-                            if (showPanelMapOverlay && panels.isNotEmpty()) {
-                                val nx = ((tap.x - leftOff) / fittedW).coerceIn(0f, 1f)
-                                val ny = ((tap.y - topOff) / fittedH).coerceIn(0f, 1f)
-                                val hitIdx = panels.indexOfFirst { box ->
-                                    nx in box.left..box.right && ny in box.top..box.bottom
-                                }
-                                if (hitIdx >= 0) {
-                                    panelIndex = hitIdx
-                                    showPanelMapOverlay = false
-                                    showFullPageOverview = false
-                                    manualZoom = 1f
-                                    manualPan = Offset.Zero
-                                    onPanelChanged(hitIdx, panels.size)
-                                    return@detectTapGestures
-                                }
-                            }
-                            if (manualZoom > 1.05f) {
-                                onToggleHud()
                                 return@detectTapGestures
                             }
                             val xFrac = tap.x / size.width.toFloat().coerceAtLeast(1f)
                             val yFrac = tap.y / size.height.toFloat().coerceAtLeast(1f)
-                            when (resolveReaderTapAction(xFrac, yFrac, isRtl, tapZoneMode)) {
-                                ReaderTapAction.PREV -> stepBackward()
-                                ReaderTapAction.NEXT -> stepForward()
-                                ReaderTapAction.TOGGLE_HUD -> onToggleHud()
+                            when (resolveReaderTapAction(xFrac, yFrac, latestIsRtl, latestTapZoneMode)) {
+                                ReaderTapAction.PREV -> stepBackward(2)
+                                ReaderTapAction.NEXT -> stepForward(2)
+                                ReaderTapAction.TOGGLE_HUD -> manualOverview = !manualOverview
+                            }
+                        },
+                        onLongPress = { tap ->
+                            if (!latestShowPanelMap && !latestPlacingStickyMode) {
+                                val fitRect = PageImageRectMapper.computeFitRect(
+                                    containerWidth = latestViewW,
+                                    containerHeight = latestViewH,
+                                    imageWidth = latestBmpW,
+                                    imageHeight = latestBmpH,
+                                )
+                                val norm = PageImageRectMapper.viewportToNormalized(
+                                    viewportX = tap.x,
+                                    viewportY = tap.y,
+                                    imageRect = fitRect,
+                                    viewportWidth = latestViewW,
+                                    viewportHeight = latestViewH,
+                                    scale = latestScale,
+                                    translationX = latestTx,
+                                    translationY = latestTy,
+                                )
+                                if (norm != null) {
+                                    latestOnLongPressCreate(latestCurrentPageIndex, norm.x, norm.y)
+                                }
+                            }
+                        },
+                        onTap = { tap ->
+                            if (latestPlacingStickyMode) {
+                                val fitRect = PageImageRectMapper.computeFitRect(
+                                    containerWidth = latestViewW,
+                                    containerHeight = latestViewH,
+                                    imageWidth = latestBmpW,
+                                    imageHeight = latestBmpH,
+                                )
+                                val norm = PageImageRectMapper.viewportToNormalized(
+                                    viewportX = tap.x,
+                                    viewportY = tap.y,
+                                    imageRect = fitRect,
+                                    viewportWidth = latestViewW,
+                                    viewportHeight = latestViewH,
+                                    scale = latestScale,
+                                    translationX = latestTx,
+                                    translationY = latestTy,
+                                )
+                                if (norm != null) {
+                                    latestOnPlaceStickyNote(latestCurrentPageIndex, norm.x, norm.y)
+                                }
+                                return@detectTapGestures
+                            }
+                            // When Panel Map is active, tapping any numbered panel box zooms straight into it!
+                            if (latestShowPanelMap && latestPanels.isNotEmpty()) {
+                                val nx = ((tap.x - latestLeftOff) / latestFittedW).coerceIn(0f, 1f)
+                                val ny = ((tap.y - latestTopOff) / latestFittedH).coerceIn(0f, 1f)
+                                val hitIdx = latestPanels.indexOfFirst { box ->
+                                    nx in box.left..box.right && ny in box.top..box.bottom
+                                }
+                                if (hitIdx >= 0) {
+                                    val matchingStopIdx = latestStops.indexOfFirst { it.panelIndex == hitIdx }
+                                    if (matchingStopIdx >= 0) {
+                                        stopIndex = matchingStopIdx
+                                        mapJumpPanelIndex = null
+                                        latestOnPanelChanged(matchingStopIdx, latestStops.size)
+                                    } else {
+                                        mapJumpPanelIndex = hitIdx
+                                    }
+                                    showPanelMapOverlay = false
+                                    manualOverview = false
+                                    manualZoom = 1f
+                                    manualPan = Offset.Zero
+                                    return@detectTapGestures
+                                }
+                            }
+                            if (latestManualZoom > 1.05f) {
+                                latestOnToggleHud()
+                                return@detectTapGestures
+                            }
+                            val xFrac = tap.x / size.width.toFloat().coerceAtLeast(1f)
+                            val yFrac = tap.y / size.height.toFloat().coerceAtLeast(1f)
+                            when (resolveReaderTapAction(xFrac, yFrac, latestIsRtl, latestTapZoneMode)) {
+                                ReaderTapAction.PREV -> stepBackward(1)
+                                ReaderTapAction.NEXT -> stepForward(1)
+                                ReaderTapAction.TOGGLE_HUD -> latestOnToggleHud()
                             }
                         },
                     )
                 }
-                .pointerInput(currentPageIndex, panelIndex, panels.size, isRtl, showPanelMapOverlay, showFullPageOverview, fittedW, fittedH) {
+                .pointerInput(Unit) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         var dragX = 0f
@@ -3340,17 +3567,17 @@ private fun SmartPanelGuidedReader(
                         do {
                             val event = awaitPointerEvent()
                             val pressedCount = event.changes.count { it.pressed }
-                            if (pressedCount >= 2 || manualZoom > 1.02f) {
+                            if (pressedCount >= 2 || latestManualZoom > 1.02f) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
                                 if (abs(zoomChange - 1f) > 0.005f || panChange != Offset.Zero) {
                                     pinched = true
-                                    val nextZoom = (manualZoom * zoomChange).coerceIn(1f, 4.5f)
+                                    val nextZoom = (latestManualZoom * zoomChange).coerceIn(1f, 4.5f)
                                     manualZoom = nextZoom
                                     manualPan = if (nextZoom > 1.02f) {
                                         val effScale = scaleAnim.value * nextZoom
-                                        val maxPx = ((fittedW * effScale - size.width) * 0.5f).coerceAtLeast(0f) + abs(txAnim.value * nextZoom)
-                                        val maxPy = ((fittedH * effScale - size.height) * 0.5f).coerceAtLeast(0f) + abs(tyAnim.value * nextZoom)
+                                        val maxPx = ((latestFittedW * effScale - size.width) * 0.5f).coerceAtLeast(0f) + abs(txAnim.value * nextZoom)
+                                        val maxPy = ((latestFittedH * effScale - size.height) * 0.5f).coerceAtLeast(0f) + abs(tyAnim.value * nextZoom)
                                         Offset(
                                             x = (manualPan.x + panChange.x).coerceIn(-maxPx, maxPx),
                                             y = (manualPan.y + panChange.y).coerceIn(-maxPy, maxPy),
@@ -3371,12 +3598,12 @@ private fun SmartPanelGuidedReader(
                             }
                         } while (event.changes.any { it.pressed })
 
-                        if (swiped && !pinched && manualZoom <= 1.02f) {
-                            val directional = if (isRtl) dragX else -dragX
+                        if (swiped && !pinched && latestManualZoom <= 1.02f && !latestPlacingStickyMode) {
+                            val directional = if (latestIsRtl) dragX else -dragX
                             val threshold = size.width * 0.14f
                             when {
-                                directional > threshold -> stepForward()
-                                directional < -threshold -> stepBackward()
+                                directional > threshold -> stepForward(1)
+                                directional < -threshold -> stepBackward(1)
                             }
                         }
                     }
@@ -3431,7 +3658,7 @@ private fun SmartPanelGuidedReader(
                         }
                         val placedBadges = mutableListOf<Offset>()
                         panels.forEachIndexed { idx, box ->
-                            val isSelected = idx == panelIndex
+                            val isSelected = idx == activePanelIndex
                             val pL = leftOff + box.left * fittedW
                             val pT = topOff + box.top * fittedH
                             val pW = (box.right - box.left) * fittedW
@@ -3494,17 +3721,17 @@ private fun SmartPanelGuidedReader(
                         Text(
                             text = if (showPanelMapOverlay) {
                                 "TAP ANY PANEL (1–${panels.size})"
-                            } else if (showFullPageOverview) {
-                                if (panelIndex == 0) "FULL PAGE • TAP FOR PANEL 1" else "FULL PAGE • TAP TO ZOOM"
+                            } else if (isOverview) {
+                                if (stops.size <= 1) "FULL PAGE" else "FULL PAGE • TAP TO ZOOM"
                             } else {
-                                "PANEL ${panelIndex + 1} / ${panels.size}"
+                                "PANEL ${activePanelIndex + 1} / ${panels.size}"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Black,
                             color = Color.White,
                             modifier = Modifier.clickable {
                                 showPanelMapOverlay = false
-                                showFullPageOverview = !showFullPageOverview
+                                manualOverview = !manualOverview
                             },
                         )
                         Surface(
@@ -3512,7 +3739,7 @@ private fun SmartPanelGuidedReader(
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.clickable {
                                 showPanelMapOverlay = !showPanelMapOverlay
-                                if (showPanelMapOverlay) showFullPageOverview = false
+                                if (showPanelMapOverlay) manualOverview = false
                             },
                         ) {
                             Text(

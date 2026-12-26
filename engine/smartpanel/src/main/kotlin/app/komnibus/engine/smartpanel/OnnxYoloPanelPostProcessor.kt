@@ -67,9 +67,11 @@ object OnnxYoloPanelPostProcessor {
             confidenceThreshold = confidenceThreshold,
             iouThreshold = iouThreshold,
             maxPanels = maxPanels,
+            isDoubleSpread = isDoubleSpread,
         ) ?: return null
         val squared = ClassicCvPanelDetector.squareAndAlignBoxes(rawPanels)
-        val ordered = PanelOrderSorter.sort(squared, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
+        val cleaned = deduplicateAndUnwrap(squared, isDoubleSpread = isDoubleSpread)
+        val ordered = PanelOrderSorter.sort(cleaned, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
         return PanelDetectionResult(
             panels = ordered,
             confidence = avgConf,
@@ -88,6 +90,7 @@ object OnnxYoloPanelPostProcessor {
         confidenceThreshold: Float = 0.24f,
         iouThreshold: Float = 0.45f,
         maxPanels: Int = 22,
+        isDoubleSpread: Boolean = transform.sourceWidth > transform.sourceHeight * 1.15f,
     ): Pair<List<PanelBox>, Float>? {
         if (matrix.isEmpty() || matrix[0].isEmpty()) return null
 
@@ -139,7 +142,7 @@ object OnnxYoloPanelPostProcessor {
 
         if (panelCandidates.isEmpty()) return null
         val nmsPanels = nonMaxSuppression(panelCandidates, iouThreshold).take(maxPanels)
-        val unwrapped = suppressGiantWrappers(nmsPanels)
+        val unwrapped = suppressGiantWrappers(nmsPanels, isDoubleSpread = isDoubleSpread)
         val trimmed = trimBleedingRowSiblings(unwrapped)
         if (trimmed.isEmpty()) return null
 
@@ -161,26 +164,74 @@ object OnnxYoloPanelPostProcessor {
     }
 
     /**
-     * Drops giant outer page-frame boxes that swallow 2 or more detected child panels
-     * (common on magazine pages & heavy-bordered scans), while preserving genuine splashes
-     * that have only 1 small corner inset panel.
+     * Final safety pass after pixel-gutter CV refinement & edge squaring so snapped/recovered
+     * boxes can never introduce overlapping duplicates or half-page/tier wrappers.
      */
-    internal fun suppressGiantWrappers(panels: List<ScoredBox>): List<ScoredBox> {
+    fun deduplicateAndUnwrap(
+        panels: List<PanelBox>,
+        isDoubleSpread: Boolean = false,
+        iouThreshold: Float = 0.45f,
+    ): List<PanelBox> {
+        if (panels.size < 2) return panels
+        val scored = panels.map { ScoredBox(it.left, it.top, it.right, it.bottom, it.confidence) }
+        val nms = nonMaxSuppression(scored, iouThreshold)
+        val unwrapped = suppressGiantWrappers(nms, isDoubleSpread = isDoubleSpread)
+        val trimmed = trimBleedingRowSiblings(unwrapped)
+        return trimmed.mapIndexed { idx, box ->
+            PanelBox(
+                left = box.left.coerceIn(0f, 0.99f),
+                top = box.top.coerceIn(0f, 0.99f),
+                right = box.right.coerceIn(box.left.coerceIn(0f, 0.99f) + 0.01f, 1f),
+                bottom = box.bottom.coerceIn(box.top.coerceIn(0f, 0.99f) + 0.01f, 1f),
+                orderIndex = idx,
+                confidence = box.score,
+            )
+        }
+    }
+
+    /**
+     * Drops giant outer page-frame, half-page spread, or tier/column wrapper boxes that swallow
+     * 2 or more detected child panels, while preserving genuine splashes containing 1–2 small
+     * corner inset panels.
+     */
+    internal fun suppressGiantWrappers(
+        panels: List<ScoredBox>,
+        isDoubleSpread: Boolean = false,
+    ): List<ScoredBox> {
         if (panels.size < 3) return panels
+        val minWrapperArea = if (isDoubleSpread) 0.14f else 0.32f
+        val gridRes = 16
         return panels.filterIndexed { i, a ->
-            val aArea = ((a.right - a.left) * (a.bottom - a.top)).coerceAtLeast(1e-6f)
-            if (aArea < 0.38f) return@filterIndexed true
-            var swallowedChildren = 0
+            val aw = (a.right - a.left).coerceAtLeast(1e-4f)
+            val ah = (a.bottom - a.top).coerceAtLeast(1e-4f)
+            val aArea = (aw * ah).coerceAtLeast(1e-6f)
+            if (aArea < minWrapperArea) return@filterIndexed true
+
+            val swallowed = mutableListOf<ScoredBox>()
             for (j in panels.indices) {
                 if (i == j) continue
                 val b = panels[j]
                 val bArea = ((b.right - b.left) * (b.bottom - b.top)).coerceAtLeast(1e-6f)
                 val inter = intersectionArea(a, b)
-                if (inter / bArea >= 0.75f && aArea > bArea * 1.4f) {
-                    swallowedChildren++
+                if (inter / bArea >= 0.72f && aArea > bArea * 1.35f) {
+                    swallowed += b
                 }
             }
-            swallowedChildren < 2
+            if (swallowed.size < 2) return@filterIndexed true
+
+            var coveredCells = 0
+            val totalCells = gridRes * gridRes
+            for (gy in 0 until gridRes) {
+                val py = a.top + (gy + 0.5f) * ah / gridRes
+                for (gx in 0 until gridRes) {
+                    val px = a.left + (gx + 0.5f) * aw / gridRes
+                    if (swallowed.any { c -> px in c.left..c.right && py in c.top..c.bottom }) {
+                        coveredCells++
+                    }
+                }
+            }
+            val coveredFrac = coveredCells.toFloat() / totalCells
+            !(coveredFrac >= 0.35f || (swallowed.size >= 3 && aArea >= minWrapperArea))
         }
     }
 
@@ -300,8 +351,8 @@ object OnnxYoloPanelPostProcessor {
                 val maxArea = maxOf(candArea, exArea)
                 val ioMin = inter / minArea
                 val sizeRatio = minArea / maxArea
-                // Drop classic IoU overlaps OR near-identical containment duplicates (preserving <42% inset panels!)
-                iouVal > iouThreshold || (ioMin > 0.80f && sizeRatio > 0.42f)
+                // Drop classic IoU overlaps OR near-identical containment duplicates (preserving <35% inset panels!)
+                iouVal > iouThreshold || (ioMin > 0.78f && sizeRatio > 0.35f)
             }
             if (!suppressed) {
                 kept += candidate

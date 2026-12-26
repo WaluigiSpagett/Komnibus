@@ -182,9 +182,10 @@ class DefaultMlPanelDetector @Inject constructor(
     override suspend fun detect(bitmap: Bitmap, isRtl: Boolean): PanelDetectionResult? =
         withContext(Dispatchers.Default) {
             val isDoubleSpread = bitmap.width > bitmap.height * 1.15f
-            val (rawPanels, avgConf) = detectRaw(bitmap) ?: return@withContext null
+            val (rawPanels, avgConf) = detectRaw(bitmap, isDoubleSpread = isDoubleSpread) ?: return@withContext null
             val squared = ClassicCvPanelDetector.squareAndAlignBoxes(rawPanels)
-            val ordered = PanelOrderSorter.sort(squared, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
+            val cleaned = OnnxYoloPanelPostProcessor.deduplicateAndUnwrap(squared, isDoubleSpread = isDoubleSpread)
+            val ordered = PanelOrderSorter.sort(cleaned, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
             PanelDetectionResult(
                 panels = ordered,
                 confidence = avgConf,
@@ -192,7 +193,10 @@ class DefaultMlPanelDetector @Inject constructor(
             )
         }
 
-    suspend fun detectRaw(bitmap: Bitmap): Pair<List<app.komnibus.core.model.PanelBox>, Float>? =
+    suspend fun detectRaw(
+        bitmap: Bitmap,
+        isDoubleSpread: Boolean = bitmap.width > bitmap.height * 1.15f,
+    ): Pair<List<app.komnibus.core.model.PanelBox>, Float>? =
         withContext(Dispatchers.Default) {
             if (!isModelInstalled) return@withContext null
             sessionMutex.withLock {
@@ -211,6 +215,7 @@ class DefaultMlPanelDetector @Inject constructor(
                             OnnxYoloPanelPostProcessor.decodeRawBoxes(
                                 matrix = matrix,
                                 transform = transform,
+                                isDoubleSpread = isDoubleSpread,
                             )
                         }
                     }
