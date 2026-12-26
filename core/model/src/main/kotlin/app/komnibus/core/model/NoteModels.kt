@@ -195,3 +195,28 @@ data class AuthorComicNotesFile(
     val replies: List<NoteReply> = emptyList(),
     val reactions: List<NoteReaction> = emptyList(),
 )
+
+/**
+ * Per-comic reading progress shared inside `party/progress/author_<authorId>.json`
+ * so party members can receive spoiler-free alerts when a partner reads ahead.
+ */
+@Serializable
+data class ComicReadProgress(
+    val canonicalIssueKey: String,
+    val seriesTitle: String,
+    val issueLabel: String,
+    val maxPageRead: Int,
+    val totalPages: Int,
+    val isRead: Boolean,
+    val updatedAtEpochMs: Long,
+)
+
+@Serializable
+data class AuthorPartyProgressFile(
+    val schemaVersion: Int = 1,
+    val partyId: String,
+    val authorId: String,
+    val authorName: String,
+    val updatedAtEpochMs: Long,
+    val comics: List<ComicReadProgress> = emptyList(),
+)

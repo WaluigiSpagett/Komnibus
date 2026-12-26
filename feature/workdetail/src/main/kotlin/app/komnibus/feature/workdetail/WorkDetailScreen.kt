@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -45,6 +46,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -57,6 +59,7 @@ import androidx.compose.foundation.shape.CircleShape
 import app.komnibus.core.database.dao.NotesDao
 import app.komnibus.core.model.PageNote
 import app.komnibus.engine.notes.ComicIdentityResolver
+import app.komnibus.engine.notes.NotesSyncCoordinator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -118,6 +121,7 @@ data class WorkDetailUiState(
     val isOffline: Boolean = false,
     val showAllWhenOffline: Boolean = false,
     val seriesNotes: List<PageNote> = emptyList(),
+    val myAuthorId: String = "local-reader",
 ) {
     val visibleEntries: List<Entry>
         get() = if (isOffline && !isOfflineLocalSource && !showAllWhenOffline) {
@@ -136,6 +140,7 @@ class WorkDetailViewModel @Inject constructor(
     private val connectivityObserver: NetworkConnectivityObserver,
     private val notesDao: NotesDao,
     private val comicIdentityResolver: ComicIdentityResolver,
+    private val notesSyncCoordinator: NotesSyncCoordinator,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(WorkDetailUiState())
@@ -164,6 +169,11 @@ class WorkDetailViewModel @Inject constructor(
 
         viewModelScope.launch {
             launch {
+                notesDao.observeActiveParty().collect { party ->
+                    _uiState.update { it.copy(myAuthorId = party?.authorId ?: "local-reader") }
+                }
+            }
+            launch {
                 workDao.observeWork(workId).collect { entity ->
                     if (entity != null) {
                         _uiState.update { it.copy(work = entity.toDomain()) }
@@ -173,6 +183,11 @@ class WorkDetailViewModel @Inject constructor(
             launch {
                 entryDao.observeEntriesForWork(workId).collect { list ->
                     _uiState.update { it.copy(entries = list.map { e -> e.toDomain() }) }
+                }
+            }
+            launch {
+                notesDao.observeActiveParty().collect { party ->
+                    _uiState.update { it.copy(myAuthorId = party?.authorId ?: "local-reader") }
                 }
             }
             launch {
@@ -312,6 +327,26 @@ class WorkDetailViewModel @Inject constructor(
             workDao.updateFormat(current.id, format)
             // Clear any stale readingModeOverride so the reader immediately uses the new format's natural swipe direction
             workDao.updateReadingModeOverride(current.id, null)
+        }
+    }
+
+    fun toggleEntryRead(entry: Entry) {
+        val nextRead = !entry.isRead
+        viewModelScope.launch {
+            entryDao.setEntryReadState(entry.id, nextRead, System.currentTimeMillis())
+            if (notesDao.getActiveParty() != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 5_000L, scheduleRetryOnFailure = true)
+            }
+        }
+    }
+
+    fun markAllEntriesRead(markRead: Boolean) {
+        val work = _uiState.value.work ?: return
+        viewModelScope.launch {
+            entryDao.setAllEntriesReadState(work.id, markRead, System.currentTimeMillis())
+            if (notesDao.getActiveParty() != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 5_000L, scheduleRetryOnFailure = true)
+            }
         }
     }
 
@@ -736,12 +771,29 @@ fun WorkDetailScreen(
                     }
 
                     item {
-                        Text(
-                            text = "Issues & Chapters (${state.visibleEntries.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        )
+                        val allRead = state.visibleEntries.isNotEmpty() && state.visibleEntries.all { it.isRead }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Issues & Chapters (${state.visibleEntries.size})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            if (state.visibleEntries.isNotEmpty()) {
+                                TextButton(onClick = { viewModel.markAllEntriesRead(!allRead) }) {
+                                    Text(
+                                        text = if (allRead) "Mark all unread" else "Mark all read",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     items(state.visibleEntries, key = { it.id }) { entry ->
@@ -754,6 +806,11 @@ fun WorkDetailScreen(
                                 Text(
                                     text = entry.title,
                                     fontWeight = if (entry.isRead) FontWeight.Normal else FontWeight.SemiBold,
+                                    color = if (entry.isRead) {
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.62f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -763,7 +820,7 @@ fun WorkDetailScreen(
                                     Column(modifier = Modifier.padding(top = 4.dp)) {
                                         Text(
                                             text = if (entry.isRead) {
-                                                "Completed"
+                                                "Read"
                                             } else {
                                                 "Page ${entry.lastPageRead + 1} of ${entry.totalPages}"
                                             },
@@ -776,15 +833,29 @@ fun WorkDetailScreen(
                                                 .padding(top = 4.dp),
                                         )
                                     }
+                                } else if (entry.isRead) {
+                                    Text(
+                                        text = "Read",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
                                 }
                             },
                             trailingContent = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (entry.isRead) {
+                                    IconButton(onClick = { viewModel.toggleEntryRead(entry) }) {
                                         Icon(
-                                            Icons.Rounded.CheckCircle,
-                                            contentDescription = "Read",
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            imageVector = if (entry.isRead) {
+                                                Icons.Rounded.CheckCircle
+                                            } else {
+                                                Icons.Rounded.CheckCircleOutline
+                                            },
+                                            contentDescription = if (entry.isRead) "Mark as unread" else "Mark as read",
+                                            tint = if (entry.isRead) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
                                         )
                                     }
                                     if (!state.isOfflineLocalSource) {
@@ -900,9 +971,22 @@ fun WorkDetailScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                val isSpoilerHidden = note.authorId != state.myAuthorId &&
+                                    matchedEntry != null &&
+                                    !matchedEntry.isRead &&
+                                    note.pageIndex > matchedEntry.lastPageRead
                                 Text(
-                                    text = note.body,
+                                    text = if (isSpoilerHidden) {
+                                        "Spoiler hidden — read to page ${note.pageIndex + 1} (tap to jump)"
+                                    } else {
+                                        note.body
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
+                                    color = if (isSpoilerHidden) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )

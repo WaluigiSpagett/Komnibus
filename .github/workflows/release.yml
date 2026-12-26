@@ -78,6 +78,7 @@ jobs:
             > - Unsure: **`komnibus-${{ github.ref_name }}-universal.apk`**
 
             ### Highlights
+            - **Mark as Read, Spoiler-Free Party Alerts & Smoother Offline Mode (`v1.2.1`)**: Added per-issue & bulk **Mark as Read / Unread** on series detail screens, spoiler-free Home & Series Notes masking (never reveals note text until you reach that page), periodic **spoiler-free Party Notifications** when your partner reads ahead or leaves notes, and debounced connectivity detection so switching apps never locks you into downloads-only mode.
             - **Shared Comic Notes Party (`v1.2.0`)**: Drop translucent frosted-glass sticky notes on any comic, manga, Webtoon, or PDF page **without ever modifying the underlying file**. Press & hold any note to peek underneath, add two-way replies & emoji reactions, and sync conflict-free across **one private GitHub repo** (per-author files + ETag `304` zero-quota checks + QR pairing + backup & per-person rejoin-code recovery). Includes `dHash` visual page checks with automatic `±2` edition alignment!
             - **Unified Komnibus Branding**: Renamed everywhere (`app.komnibus`, masthead, docs, and release APKs).
             - **13 Comic Hero Palettes + Clean Material 3**: 6 Light & 7 Dark distinct pulp colorways (including *Four-Color Classic* default, *Blind Justice Alley*, and *Brooding on Gargoyles*) with Ben-Day halftone paper backdrops — or switch instantly to minimalist Material 3.

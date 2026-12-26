@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import app.komnibus.core.datastore.UserPreferences
 import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.ThemeColorMode
+import app.komnibus.core.network.NetworkConnectivityObserver
 import app.komnibus.core.ui.theme.KomnibusTheme
 import app.komnibus.engine.sync.KomnibusSyncManager
 import app.komnibus.ui.KomnibusRoot
@@ -32,6 +33,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var syncManager: KomnibusSyncManager
+
+    @Inject
+    lateinit var connectivityObserver: NetworkConnectivityObserver
 
     private val pendingPartyInviteUri = MutableStateFlow<String?>(null)
 
@@ -71,6 +75,13 @@ class MainActivity : ComponentActivity() {
                     onConsumePartyInvite = { pendingPartyInviteUri.value = null },
                 )
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::connectivityObserver.isInitialized) {
+            connectivityObserver.refreshNow()
         }
     }
 

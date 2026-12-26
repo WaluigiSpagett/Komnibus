@@ -6,7 +6,10 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import app.komnibus.core.database.dao.EntryDao
 import app.komnibus.core.database.dao.NotesDao
+import app.komnibus.core.database.dao.WorkDao
+import app.komnibus.core.model.ComicReadProgress
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +36,10 @@ sealed interface NotesSyncStatus {
 class NotesSyncCoordinator @Inject constructor(
     @ApplicationContext private val context: Context,
     private val notesDao: NotesDao,
+    private val workDao: WorkDao,
+    private val entryDao: EntryDao,
+    private val comicIdentityResolver: ComicIdentityResolver,
+    private val alertManager: NotesPartyAlertManager,
     private val transport: GitHubNotesTransport,
 ) {
     private val mutex = Mutex()
@@ -68,11 +75,15 @@ class NotesSyncCoordinator @Inject constructor(
                 )
             } ?: return Result.success(NotesSyncReport(syncedAtEpochMs = now))
 
+            val localProgress = buildLocalProgressSnapshot()
             lastAttemptEpochMs = now
             _status.value = NotesSyncStatus.Syncing
-            val result = transport.syncParty(party)
+            val result = transport.syncParty(party, localProgress)
             result.onSuccess { report ->
                 _status.value = NotesSyncStatus.Synced(report)
+                runCatching {
+                    alertManager.processSyncReport(party.authorId, localProgress, report)
+                }
             }.onFailure { err ->
                 _status.value = NotesSyncStatus.Error(err.message ?: "Sync failed — saved locally.")
                 if (scheduleRetryOnFailure) {
@@ -87,6 +98,25 @@ class NotesSyncCoordinator @Inject constructor(
 
     suspend fun syncOnSessionEnd(): Result<NotesSyncReport> =
         syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = true)
+
+    private suspend fun buildLocalProgressSnapshot(): List<ComicReadProgress> = runCatching {
+        val worksById = workDao.getAll().associateBy { it.id }
+        entryDao.getAll()
+            .filter { it.isRead || it.lastPageRead > 0 }
+            .mapNotNull { entry ->
+                val work = worksById[entry.workId] ?: return@mapNotNull null
+                val key = comicIdentityResolver.computeCanonicalIssueKey(work.title, entry.title, entry.number)
+                ComicReadProgress(
+                    canonicalIssueKey = key,
+                    seriesTitle = work.title,
+                    issueLabel = entry.title.ifBlank { "#${entry.number?.toInt() ?: 1}" },
+                    maxPageRead = entry.lastPageRead,
+                    totalPages = entry.totalPages,
+                    isRead = entry.isRead,
+                    updatedAtEpochMs = entry.lastReadAtEpochMs ?: work.updatedAtEpochMs,
+                )
+            }
+    }.getOrDefault(emptyList())
 
     fun enqueueRetryWorker() {
         runCatching {

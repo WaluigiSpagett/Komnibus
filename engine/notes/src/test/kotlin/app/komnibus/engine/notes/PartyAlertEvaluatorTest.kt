@@ -1,0 +1,86 @@
+package app.komnibus.engine.notes
+
+import app.komnibus.core.model.AuthorPartyProgressFile
+import app.komnibus.core.model.ComicReadProgress
+import app.komnibus.core.model.PageNote
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PartyAlertEvaluatorTest {
+
+    private fun partnerNote(id: String, body: String, page: Int = 5) = PageNote(
+        id = id, partyId = "p1", comicSlug = "slug", canonicalIssueKey = "daredevil#1",
+        seriesTitle = "Daredevil", issueLabel = "#1", pageIndex = page,
+        xNorm = 0.2f, yNorm = 0.3f, authorId = "partner", authorName = "Maya",
+        authorColorHex = 0xFF1D4ED8, body = body, createdAtEpochMs = 100L, updatedAtEpochMs = 100L,
+    )
+
+    @Test
+    fun evaluate_combinesReadAheadAndNewNotes_andNeverLeaksSpoilerBody() {
+        val secretSpoiler = "SUPER_SECRET_PLOT_TWIST_HE_DIED"
+        val mine = ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 2, totalPages = 20, isRead = false, updatedAtEpochMs = 50L)
+        val partner = AuthorPartyProgressFile(
+            partyId = "p1", authorId = "partner", authorName = "Maya", updatedAtEpochMs = 200L,
+            comics = listOf(
+                ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 8, totalPages = 20, isRead = false, updatedAtEpochMs = 200L),
+            ),
+        )
+        val alerts = PartyAlertEvaluator.evaluate(
+            myAuthorId = "will",
+            localProgressByKey = mapOf("daredevil#1" to mine),
+            partnerProgressFiles = listOf(partner),
+            newPartnerNotes = listOf(partnerNote("n1", secretSpoiler, page = 5)),
+            alreadyNotifiedNoteIds = emptySet(),
+            alreadyNotifiedProgressKeys = emptySet(),
+        )
+        assertEquals(1, alerts.size)
+        val alert = alerts.single()
+        assertTrue(alert.title.contains("Maya"))
+        assertTrue(alert.body.contains("p.9"))
+        assertTrue(alert.body.contains("1 new sticky note"))
+        // HARD SPOILER-FREE ASSERTION
+        assertFalse(alert.title.contains(secretSpoiler))
+        assertFalse(alert.body.contains(secretSpoiler))
+    }
+
+    @Test
+    fun evaluate_deduplicatesAlreadyNotifiedEvents() {
+        val mine = ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 2, totalPages = 20, isRead = false, updatedAtEpochMs = 50L)
+        val partner = AuthorPartyProgressFile(
+            partyId = "p1", authorId = "partner", authorName = "Maya", updatedAtEpochMs = 200L,
+            comics = listOf(
+                ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 8, totalPages = 20, isRead = false, updatedAtEpochMs = 200L),
+            ),
+        )
+        val first = PartyAlertEvaluator.evaluate("will", mapOf("daredevil#1" to mine), listOf(partner), emptyList(), emptySet(), emptySet())
+        assertEquals(1, first.size)
+        val second = PartyAlertEvaluator.evaluate(
+            "will",
+            mapOf("daredevil#1" to mine),
+            listOf(partner),
+            emptyList(),
+            emptySet(),
+            first.single().notifiedProgressKeys,
+        )
+        assertTrue(second.isEmpty())
+    }
+
+    @Test
+    fun evaluate_alertsForNewNotesEvenWithoutProgressFile_withoutSpoilers() {
+        val secretText = "THE_VILLAIN_IS_HIS_BROTHER"
+        val alerts = PartyAlertEvaluator.evaluate(
+            myAuthorId = "will",
+            localProgressByKey = emptyMap(),
+            partnerProgressFiles = emptyList(),
+            newPartnerNotes = listOf(partnerNote("n2", secretText, page = 4), partnerNote("n3", secretText, page = 7)),
+            alreadyNotifiedNoteIds = emptySet(),
+            alreadyNotifiedProgressKeys = emptySet(),
+        )
+        assertEquals(1, alerts.size)
+        assertTrue(alerts.single().body.contains("2 new sticky notes"))
+        assertTrue(alerts.single().body.contains("pages 5, 8"))
+        assertFalse(alerts.single().body.contains(secretText))
+    }
+}

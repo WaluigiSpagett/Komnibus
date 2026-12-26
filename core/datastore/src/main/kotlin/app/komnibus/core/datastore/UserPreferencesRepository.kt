@@ -59,6 +59,9 @@ data class UserPreferences(
     val webtoonAutoScrollSpeed: Float = 1.0f,
     val pageBookmarks: Map<String, Set<Int>> = emptyMap(),
     val stickyNoteVisibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
+    val partyAlertsEnabled: Boolean = true,
+    val notifiedPartyNoteIds: Set<String> = emptySet(),
+    val notifiedPartyProgressKeys: Set<String> = emptySet(),
 )
 
 @Singleton
@@ -94,6 +97,9 @@ class UserPreferencesRepository @Inject constructor(
         val WEBTOON_AUTO_SCROLL_SPEED = floatPreferencesKey("webtoon_auto_scroll_speed")
         val PAGE_BOOKMARKS_ENCODED = stringPreferencesKey("page_bookmarks_encoded")
         val STICKY_NOTE_VISIBILITY_MODE = stringPreferencesKey("sticky_note_visibility_mode")
+        val PARTY_ALERTS_ENABLED = booleanPreferencesKey("party_alerts_enabled")
+        val NOTIFIED_PARTY_NOTE_IDS = stringSetPreferencesKey("notified_party_note_ids")
+        val NOTIFIED_PARTY_PROGRESS_KEYS = stringSetPreferencesKey("notified_party_progress_keys")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -142,6 +148,9 @@ class UserPreferencesRepository @Inject constructor(
             stickyNoteVisibilityMode = prefs[Keys.STICKY_NOTE_VISIBILITY_MODE]
                 ?.let { runCatching { StickyNoteVisibilityMode.valueOf(it) }.getOrNull() }
                 ?: StickyNoteVisibilityMode.FULL_STICKIES,
+            partyAlertsEnabled = prefs[Keys.PARTY_ALERTS_ENABLED] ?: true,
+            notifiedPartyNoteIds = prefs[Keys.NOTIFIED_PARTY_NOTE_IDS] ?: emptySet(),
+            notifiedPartyProgressKeys = prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] ?: emptySet(),
         )
     }
 
@@ -327,6 +336,26 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setStickyNoteVisibilityMode(mode: StickyNoteVisibilityMode) {
         dataStore.edit { it[Keys.STICKY_NOTE_VISIBILITY_MODE] = mode.name }
+    }
+
+    suspend fun setPartyAlertsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.PARTY_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun markPartyNotesNotified(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        dataStore.edit { prefs ->
+            val merged = (prefs[Keys.NOTIFIED_PARTY_NOTE_IDS] ?: emptySet()) + ids
+            prefs[Keys.NOTIFIED_PARTY_NOTE_IDS] = if (merged.size > 500) merged.toList().takeLast(500).toSet() else merged
+        }
+    }
+
+    suspend fun markPartyProgressNotified(keys: Set<String>) {
+        if (keys.isEmpty()) return
+        dataStore.edit { prefs ->
+            val merged = (prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] ?: emptySet()) + keys
+            prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] = if (merged.size > 500) merged.toList().takeLast(500).toSet() else merged
+        }
     }
 
     suspend fun togglePageBookmark(entryId: String, pageIndex: Int): Boolean {

@@ -165,6 +165,36 @@ interface EntryDao {
         """,
     )
     suspend fun setReadStateForWorks(workIds: List<String>, isRead: Boolean, timestampMs: Long)
+
+    @Query(
+        """
+        UPDATE entries
+        SET isRead = :isRead,
+            lastPageRead = CASE
+                WHEN :isRead = 1 AND totalPages > 0 THEN totalPages - 1
+                WHEN :isRead = 0 THEN 0
+                ELSE lastPageRead
+            END,
+            lastReadAtEpochMs = CASE WHEN :isRead = 1 THEN :timestampMs ELSE NULL END
+        WHERE id = :entryId
+        """,
+    )
+    suspend fun setEntryReadState(entryId: String, isRead: Boolean, timestampMs: Long)
+
+    @Query(
+        """
+        UPDATE entries
+        SET isRead = :isRead,
+            lastPageRead = CASE
+                WHEN :isRead = 1 AND totalPages > 0 THEN totalPages - 1
+                WHEN :isRead = 0 THEN 0
+                ELSE lastPageRead
+            END,
+            lastReadAtEpochMs = CASE WHEN :isRead = 1 THEN :timestampMs ELSE NULL END
+        WHERE workId = :workId
+        """,
+    )
+    suspend fun setAllEntriesReadState(workId: String, isRead: Boolean, timestampMs: Long)
 }
 
 @Dao

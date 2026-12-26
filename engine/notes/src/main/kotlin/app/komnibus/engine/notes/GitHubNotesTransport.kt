@@ -5,7 +5,9 @@ import app.komnibus.core.database.entity.NoteRemoteFileShaEntity
 import app.komnibus.core.database.entity.toDomain
 import app.komnibus.core.database.entity.toEntity
 import app.komnibus.core.model.AuthorComicNotesFile
+import app.komnibus.core.model.AuthorPartyProgressFile
 import app.komnibus.core.model.ComicNotesMeta
+import app.komnibus.core.model.ComicReadProgress
 import app.komnibus.core.model.NoteReaction
 import app.komnibus.core.model.NoteReply
 import app.komnibus.core.model.NotesPartyMembership
@@ -32,6 +34,8 @@ data class NotesSyncReport(
     val pushedFiles: Int = 0,
     val notModifiedTree: Boolean = false,
     val totalRemoteNotes: Int = 0,
+    val newlyPulledPartnerNotes: List<PageNote> = emptyList(),
+    val partnerProgress: List<AuthorPartyProgressFile> = emptyList(),
     val syncedAtEpochMs: Long = System.currentTimeMillis(),
 )
 
@@ -268,7 +272,10 @@ class GitHubNotesTransport @Inject constructor(
      * 3. Merge into local Room DB using CRDT `NotesMergeEngine`.
      * 4. Push ONLY this user's own `comics/<slug>/author_<myAuthorId>.json` files.
      */
-    suspend fun syncParty(party: NotesPartyMembership): Result<NotesSyncReport> =
+    suspend fun syncParty(
+        party: NotesPartyMembership,
+        localProgress: List<ComicReadProgress> = emptyList(),
+    ): Result<NotesSyncReport> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val cachedShas = notesDao.getFileShas(party.partyId).associateBy { it.path }
@@ -278,6 +285,8 @@ class GitHubNotesTransport @Inject constructor(
                 var notModified = false
                 val remoteShasByPath = mutableMapOf<String, String>()
                 remoteShasByPath.putAll(cachedShas.mapValues { it.value.sha })
+                val newlyPulledPartnerNotes = mutableListOf<PageNote>()
+                val partnerProgressFiles = mutableListOf<AuthorPartyProgressFile>()
 
                 // ── Step 1: Fetch recursive tree with ETag ──
                 val treeUrl = "$apiBaseUrl/repos/${party.repoOwner}/${party.repoName}/git/trees/${party.branch}?recursive=1"
@@ -333,6 +342,12 @@ class GitHubNotesTransport @Inject constructor(
 
                         totalRemoteNotes += parsed.notes.count { it.deletedAtEpochMs == null }
                         val existingNotes = notesDao.getNotesForParty(party.partyId).map { it.toDomain() }
+                        val existingNoteIds = existingNotes.map { it.id }.toSet()
+                        parsed.notes.forEach { n ->
+                            if (n.authorId != party.authorId && n.deletedAtEpochMs == null && n.id !in existingNoteIds) {
+                                newlyPulledPartnerNotes += n
+                            }
+                        }
                         val existingReplies = notesDao.getAllReplies().filter { it.partyId == party.partyId }.map { it.toDomain() }
                         val existingReactions = notesDao.getAllReactions().filter { it.partyId == party.partyId }.map { it.toDomain() }
 
@@ -355,6 +370,30 @@ class GitHubNotesTransport @Inject constructor(
                     for (entry in treeEntries) {
                         if (entry.type == "blob" && entry.path.startsWith("comics/") && entry.path.endsWith("/meta.json")) {
                             remoteShasByPath[entry.path] = entry.sha
+                        }
+                        if (entry.type == "blob" && entry.path.startsWith("party/progress/author_") && entry.path.endsWith(".json")) {
+                            remoteShasByPath[entry.path] = entry.sha
+                            val isMine = entry.path == "party/progress/author_${party.authorId}.json"
+                            if (!isMine) {
+                                val knownProg = cachedShas[entry.path]
+                                if (knownProg == null || knownProg.sha != entry.sha) {
+                                    val progContent = getContentRawOrNull(party, entry.path)
+                                    val parsedProg = progContent?.first?.let {
+                                        runCatching { json.decodeFromString<AuthorPartyProgressFile>(it) }.getOrNull()
+                                    }
+                                    if (parsedProg != null) {
+                                        partnerProgressFiles += parsedProg
+                                        shaUpdates += NoteRemoteFileShaEntity(
+                                            key = "${party.partyId}:${entry.path}",
+                                            partyId = party.partyId,
+                                            path = entry.path,
+                                            sha = progContent.second.ifBlank { entry.sha },
+                                            updatedAtEpochMs = System.currentTimeMillis(),
+                                        )
+                                        pulledFiles += 1
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -483,6 +522,52 @@ class GitHubNotesTransport @Inject constructor(
                     newEtag = null // Force fresh ETag on next pull after pushing
                 }
 
+                // ── Step 4: Push per-author reading progress for spoiler-free partner read-ahead alerts ──
+                if (localProgress.isNotEmpty()) {
+                    val maxProgUpdated = localProgress.maxOf { it.updatedAtEpochMs }
+                    val progPath = "party/progress/author_${party.authorId}.json"
+                    val knownProgSha = remoteShasByPath[progPath]
+                    val lastSynced = party.lastSyncedAtEpochMs ?: 0L
+                    val shouldPushProg = knownProgSha == null || !notModified || maxProgUpdated > lastSynced
+                    if (shouldPushProg) {
+                        val progObj = AuthorPartyProgressFile(
+                            schemaVersion = 1,
+                            partyId = party.partyId,
+                            authorId = party.authorId,
+                            authorName = party.displayName,
+                            updatedAtEpochMs = maxProgUpdated,
+                            comics = localProgress,
+                        )
+                        val progText = json.encodeToString(progObj)
+                        assertNoTokenLeak(progText, party.githubToken)
+                        val existingProg = if (knownProgSha != null && !notModified) {
+                            getContentRawOrNull(party, progPath)
+                        } else null
+                        if (existingProg == null || normalizeForCompare(existingProg.first) != normalizeForCompare(progText)) {
+                            runCatching {
+                                val newProgSha = putFileText(
+                                    party = party,
+                                    repoPath = progPath,
+                                    text = progText,
+                                    commitMessage = "Update ${party.displayName}'s reading progress",
+                                    existingSha = existingProg?.second ?: knownProgSha,
+                                )
+                                notesDao.upsertFileSha(
+                                    NoteRemoteFileShaEntity(
+                                        key = "${party.partyId}:$progPath",
+                                        partyId = party.partyId,
+                                        path = progPath,
+                                        sha = newProgSha,
+                                        updatedAtEpochMs = System.currentTimeMillis(),
+                                    ),
+                                )
+                                pushedFiles += 1
+                                newEtag = null
+                            }
+                        }
+                    }
+                }
+
                 val now = System.currentTimeMillis()
                 notesDao.updatePartySyncMeta(party.partyId, now, newEtag)
 
@@ -491,6 +576,8 @@ class GitHubNotesTransport @Inject constructor(
                     pushedFiles = pushedFiles,
                     notModifiedTree = notModified,
                     totalRemoteNotes = totalRemoteNotes,
+                    newlyPulledPartnerNotes = newlyPulledPartnerNotes,
+                    partnerProgress = partnerProgressFiles,
                     syncedAtEpochMs = now,
                 )
             }

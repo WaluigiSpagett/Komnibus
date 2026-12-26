@@ -1,5 +1,6 @@
 package app.komnibus.feature.home
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -56,6 +57,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -108,6 +110,7 @@ fun NotesPartySheet(
     statusMessage: String?,
     pendingInviteUri: String? = null,
     availableSharedSources: List<SharedSourceInvite>,
+    partyAlertsEnabled: Boolean = true,
     onDismiss: () -> Unit,
     onCreateParty: (
         partyName: String,
@@ -129,6 +132,8 @@ fun NotesPartySheet(
         rejoinCode: String,
     ) -> Unit,
     onSyncNow: () -> Unit,
+    onTogglePartyAlerts: (Boolean) -> Unit = {},
+    onSendTestAlert: () -> Unit = {},
     onLeaveParty: () -> Unit,
     onConsumePendingInvite: () -> Unit = {},
 ) {
@@ -193,8 +198,11 @@ fun NotesPartySheet(
                     syncedComicCount = syncedComicCount,
                     totalNoteCount = totalNoteCount,
                     isBusy = isBusy,
+                    partyAlertsEnabled = partyAlertsEnabled,
                     fmt = fmt,
                     onSyncNow = onSyncNow,
+                    onTogglePartyAlerts = onTogglePartyAlerts,
+                    onSendTestAlert = onSendTestAlert,
                     onLeaveParty = onLeaveParty,
                     onShareQr = { includeRejoinCode ->
                         scope.launch {
@@ -504,8 +512,11 @@ private fun ActivePartyDashboard(
     syncedComicCount: Int,
     totalNoteCount: Int,
     isBusy: Boolean,
+    partyAlertsEnabled: Boolean,
     fmt: SimpleDateFormat,
     onSyncNow: () -> Unit,
+    onTogglePartyAlerts: (Boolean) -> Unit,
+    onSendTestAlert: () -> Unit,
     onLeaveParty: () -> Unit,
     onShareQr: (includeRejoinCode: Boolean) -> Unit,
 ) {
@@ -667,6 +678,58 @@ private fun ActivePartyDashboard(
         Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
         Text("Save Personal Recovery QR")
+    }
+
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        if (granted) onTogglePartyAlerts(true)
+    }
+
+    // Spoiler-free partner read-ahead & note notifications
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Read-Ahead & Note Alerts",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = "Spoiler-free notifications when your partner reads ahead or pins notes.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = partyAlertsEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            onTogglePartyAlerts(false)
+                        }
+                    },
+                )
+            }
+            if (partyAlertsEnabled) {
+                TextButton(onClick = onSendTestAlert) {
+                    Text("Send Test Alert", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
     }
 
     Row(

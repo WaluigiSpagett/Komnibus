@@ -8,6 +8,8 @@ import app.komnibus.core.database.entity.NoteReplyEntity
 import app.komnibus.core.database.entity.NotesPartyEntity
 import app.komnibus.core.database.entity.PageNoteEntity
 import app.komnibus.core.model.AuthorComicNotesFile
+import app.komnibus.core.model.AuthorPartyProgressFile
+import app.komnibus.core.model.ComicReadProgress
 import app.komnibus.core.model.NotesPartyMembership
 import app.komnibus.core.model.PageNote
 import kotlinx.coroutines.flow.Flow
@@ -123,6 +125,31 @@ class GitHubNotesTransportTest {
         val rejoined = transport.fetchMemberRejoinProfile("alice", "komnibus-notes", "main", party.githubToken, "WILL-4829").getOrThrow()
         assertEquals("will-id", rejoined.authorId)
         assertEquals("Will", rejoined.displayName)
+    }
+
+    @Test
+    fun syncParty_pullsPartnerProgressAndPushesLocalProgress() = runBlocking {
+        val fakeRepo = FakeGitHubInterceptor()
+        val partnerProg = AuthorPartyProgressFile(
+            partyId = "party-1",
+            authorId = "partner-id",
+            authorName = "Maya",
+            updatedAtEpochMs = 3000L,
+            comics = listOf(ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 9, totalPages = 20, isRead = false, updatedAtEpochMs = 3000L)),
+        )
+        fakeRepo.files["party/progress/author_partner-id.json"] = json.encodeToString(partnerProg)
+
+        val transport = GitHubNotesTransport(OkHttpClient.Builder().addInterceptor(fakeRepo).build(), InMemoryNotesDao()).apply {
+            apiBaseUrl = "https://mock.github.local"
+        }
+        val myProg = listOf(ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 3, totalPages = 20, isRead = false, updatedAtEpochMs = 2000L))
+        val report = transport.syncParty(testParty(), localProgress = myProg).getOrThrow()
+
+        assertEquals(1, report.partnerProgress.size)
+        assertEquals("Maya", report.partnerProgress.single().authorName)
+        assertEquals(9, report.partnerProgress.single().comics.single().maxPageRead)
+        assertTrue(fakeRepo.files.containsKey("party/progress/author_will-id.json"))
+        assertFalse(fakeRepo.files["party/progress/author_will-id.json"]!!.contains(testParty().githubToken))
     }
 
     @Test

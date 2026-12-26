@@ -778,8 +778,14 @@ fun HomeScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        val isOwnNote = note.authorId == partyState.activeParty?.authorId ||
+                                            note.authorId == "local-reader"
                                         Text(
-                                            text = note.body,
+                                            text = if (isOwnNote) {
+                                                "Your sticky note • Tap to open"
+                                            } else {
+                                                "Spoiler hidden • Tap for page ${note.pageIndex + 1}"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
@@ -1025,6 +1031,7 @@ fun HomeScreen(
             statusMessage = partyState.statusMessage,
             pendingInviteUri = pendingPartyInviteUri,
             availableSharedSources = partyState.availableSharedSources,
+            partyAlertsEnabled = partyState.partyAlertsEnabled,
             onDismiss = {
                 showNotesPartySheet = false
                 onConsumePartyInvite()
@@ -1033,6 +1040,8 @@ fun HomeScreen(
             onJoinParty = notesPartyViewModel::joinParty,
             onRejoinParty = notesPartyViewModel::rejoinParty,
             onSyncNow = notesPartyViewModel::syncNow,
+            onTogglePartyAlerts = notesPartyViewModel::setPartyAlertsEnabled,
+            onSendTestAlert = notesPartyViewModel::sendTestPartyAlert,
             onLeaveParty = notesPartyViewModel::leaveParty,
             onConsumePendingInvite = onConsumePartyInvite,
         )

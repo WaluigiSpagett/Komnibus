@@ -8,12 +8,14 @@ import app.komnibus.core.database.dao.SubscribedRepoDao
 import app.komnibus.core.database.dao.WorkDao
 import app.komnibus.core.database.entity.toDomain
 import app.komnibus.core.database.entity.toEntity
+import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.NotesPartyMembership
 import app.komnibus.core.model.PageNote
 import app.komnibus.core.model.PartyMemberProfile
 import app.komnibus.core.model.SharedSourceInvite
 import app.komnibus.engine.notes.ComicIdentityResolver
 import app.komnibus.engine.notes.GitHubNotesTransport
+import app.komnibus.engine.notes.NotesPartyAlertManager
 import app.komnibus.engine.notes.NotesSyncCoordinator
 import app.komnibus.engine.notes.PartyQrCodec
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -45,6 +47,7 @@ data class NotesPartyUiState(
     val totalNoteCount: Int = 0,
     val recentNotes: List<RecentPartyNoteCardData> = emptyList(),
     val availableSharedSources: List<SharedSourceInvite> = emptyList(),
+    val partyAlertsEnabled: Boolean = true,
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
 )
@@ -58,6 +61,8 @@ class NotesPartyViewModel @Inject constructor(
     private val entryDao: EntryDao,
     private val transport: GitHubNotesTransport,
     private val syncCoordinator: NotesSyncCoordinator,
+    private val alertManager: NotesPartyAlertManager,
+    private val preferencesRepository: UserPreferencesRepository,
     private val comicIdentityResolver: ComicIdentityResolver,
 ) : ViewModel() {
 
@@ -82,8 +87,10 @@ class NotesPartyViewModel @Inject constructor(
         notesDao.observeRecentNotes(10),
         workDao.observeAll(),
         repoDao.observeAll(),
-        combine(busyFlow, statusFlow) { busy, msg -> busy to msg },
-    ) { (party, comicCount, noteCount), recentNotes, works, repos, (busy, msg) ->
+        combine(busyFlow, statusFlow, preferencesRepository.preferences) { busy, msg, prefs ->
+            Triple(busy, msg, prefs.partyAlertsEnabled)
+        },
+    ) { (party, comicCount, noteCount), recentNotes, works, repos, (busy, msg, alertsOn) ->
         val worksByNorm = works.associateBy { it.title.lowercase().trim() }
         val entriesAll = entryDao.getAll()
         val entriesByWorkId = entriesAll.groupBy { it.workId }
@@ -117,6 +124,7 @@ class NotesPartyViewModel @Inject constructor(
             totalNoteCount = noteCount,
             recentNotes = cards,
             availableSharedSources = shareableRepos,
+            partyAlertsEnabled = alertsOn,
             isBusy = busy,
             statusMessage = msg,
         )
@@ -161,6 +169,7 @@ class NotesPartyViewModel @Inject constructor(
                 .onSuccess { initialized ->
                     notesDao.deactivateAllParties()
                     notesDao.upsertParty(initialized.toEntity())
+                    if (uiState.value.partyAlertsEnabled) alertManager.schedulePeriodicCheck()
                     statusFlow.value = "Party created! Your rejoin code is ${initialized.rejoinCode}."
                     syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false)
                 }
@@ -208,6 +217,7 @@ class NotesPartyViewModel @Inject constructor(
                 .onSuccess { joined ->
                     notesDao.deactivateAllParties()
                     notesDao.upsertParty(joined.toEntity())
+                    if (uiState.value.partyAlertsEnabled) alertManager.schedulePeriodicCheck()
                     // Auto-import any shared repository sources bundled in the Party invite
                     val existingUrls = repoDao.observeAll().first().map { "${it.kind}:${it.indexUrl}" }.toSet()
                     var importedSources = 0
@@ -283,6 +293,7 @@ class NotesPartyViewModel @Inject constructor(
             )
             notesDao.deactivateAllParties()
             notesDao.upsertParty(membership.toEntity())
+            if (uiState.value.partyAlertsEnabled) alertManager.schedulePeriodicCheck()
             val report = syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false).getOrNull()
             statusFlow.value = "Welcome back, ${member.displayName}! Pulled ${report?.pulledFiles ?: 0} comic file(s)."
             busyFlow.value = false
@@ -308,9 +319,30 @@ class NotesPartyViewModel @Inject constructor(
         }
     }
 
+    fun setPartyAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            alertManager.setAlertsEnabled(enabled, hasActiveParty = uiState.value.activeParty != null)
+            statusFlow.value = if (enabled) {
+                "Spoiler-free read-ahead & note alerts enabled."
+            } else {
+                "Party alerts paused."
+            }
+        }
+    }
+
+    fun sendTestPartyAlert() {
+        val posted = alertManager.sendTestNotification()
+        statusFlow.value = if (posted) {
+            "Test alert sent — check your notification shade!"
+        } else {
+            "Allow notification permission for Komnibus first."
+        }
+    }
+
     fun leaveParty() {
         viewModelScope.launch {
             notesDao.deactivateAllParties()
+            alertManager.cancelPeriodicCheck()
             statusFlow.value = "Disconnected from party. Your local notes remain safe on device."
         }
     }
