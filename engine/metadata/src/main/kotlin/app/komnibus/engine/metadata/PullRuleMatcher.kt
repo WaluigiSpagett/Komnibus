@@ -38,6 +38,28 @@ object PullRuleMatcher {
         return null
     }
 
+    fun findMatchingRule(
+        ref: CanonicalIssueRef,
+        rules: List<PullRule>,
+    ): PullRule? {
+        for (rule in rules) {
+            val target = rule.targetKey.trim().lowercase()
+            if (target.isEmpty()) continue
+            val matched = when (rule.kind) {
+                PullRuleKind.SERIES -> {
+                    ref.seriesTitle.lowercase().contains(target) ||
+                        ref.aliases.any { it.lowercase().contains(target) }
+                }
+                PullRuleKind.PUBLISHER -> {
+                    ref.publisher?.lowercase()?.contains(target) == true
+                }
+                PullRuleKind.CHARACTER, PullRuleKind.CREATOR -> false
+            }
+            if (matched) return rule
+        }
+        return null
+    }
+
     fun toPullReleaseItem(
         release: WeeklyReleaseDto,
         rules: List<PullRule>,

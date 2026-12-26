@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.komnibus.core.model.AppVisualStyle
 import app.komnibus.core.ui.theme.LocalKomnibusDarkPalette
+import app.komnibus.core.ui.theme.LocalKomnibusEInkMode
 import app.komnibus.core.ui.theme.LocalKomnibusIsDark
 import app.komnibus.core.ui.theme.LocalKomnibusLightPalette
 import app.komnibus.core.ui.theme.LocalKomnibusStyle
@@ -117,7 +118,7 @@ fun HalftoneDotBackdrop(
     fadeDirection: HalftoneFadeDirection = HalftoneFadeDirection.TOP_TO_BOTTOM,
     maxDotRadiusDp: Float = 1.9f,
 ) {
-    if (LocalKomnibusStyle.current != AppVisualStyle.COMIC_HERO) return
+    if (LocalKomnibusStyle.current != AppVisualStyle.COMIC_HERO || LocalKomnibusEInkMode.current) return
     Canvas(modifier = modifier) {
         val spacing = spacingDp.dp.toPx().coerceAtLeast(4f)
         val width = size.width.coerceAtLeast(1f)
@@ -170,7 +171,7 @@ fun ComicPaperBackdrop(
     topHeightDp: Float = 220f,
     bottomHeightDp: Float = 112f,
 ) {
-    if (LocalKomnibusStyle.current != AppVisualStyle.COMIC_HERO) return
+    if (LocalKomnibusStyle.current != AppVisualStyle.COMIC_HERO || LocalKomnibusEInkMode.current) return
     val isDark = LocalKomnibusIsDark.current
     Box(modifier = modifier.fillMaxSize()) {
         HalftoneDotBackdrop(

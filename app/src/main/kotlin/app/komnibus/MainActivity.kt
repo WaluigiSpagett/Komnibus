@@ -3,6 +3,7 @@ package app.komnibus
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,9 +20,12 @@ import app.komnibus.core.model.ThemeColorMode
 import app.komnibus.core.network.NetworkConnectivityObserver
 import app.komnibus.core.ui.theme.KomnibusTheme
 import app.komnibus.engine.sync.KomnibusSyncManager
+import app.komnibus.security.AppLockSessionState
+import app.komnibus.security.launchPlatformBiometricPrompt
 import app.komnibus.ui.KomnibusRoot
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -36,6 +40,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var connectivityObserver: NetworkConnectivityObserver
+
+    @Inject
+    lateinit var appLockSessionState: AppLockSessionState
 
     private val pendingPartyInviteUri = MutableStateFlow<String?>(null)
 
@@ -63,18 +70,78 @@ class MainActivity : ComponentActivity() {
                 enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
             }
             val inviteUri by pendingPartyInviteUri.collectAsStateWithLifecycle()
+            val isAppUnlocked by appLockSessionState.isAppUnlocked.collectAsStateWithLifecycle()
+            val hiddenShelvesUnlocked by appLockSessionState.hiddenShelvesUnlocked.collectAsStateWithLifecycle()
+            val isAppLocked = prefs.appLockEnabled && !isAppUnlocked
+
+            LaunchedEffect(prefs.incognitoMode, isAppLocked, hiddenShelvesUnlocked) {
+                if (prefs.incognitoMode || isAppLocked || hiddenShelvesUnlocked) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
+
             KomnibusTheme(
                 visualStyle = prefs.visualStyle,
                 themeColorMode = prefs.themeColorMode,
                 lightThemePalette = prefs.lightThemePalette,
                 darkThemePalette = prefs.darkThemePalette,
                 dynamicColor = prefs.useDynamicColor,
+                eInkMode = prefs.eInkModeEnabled,
             ) {
                 KomnibusRoot(
                     pendingPartyInviteUri = inviteUri,
                     onConsumePartyInvite = { pendingPartyInviteUri.value = null },
+                    eInkModeEnabled = prefs.eInkModeEnabled,
+                    isAppLocked = isAppLocked,
+                    appLockPinHash = prefs.appLockPinHash,
+                    hiddenShelvesUnlocked = hiddenShelvesUnlocked,
+                    onRequestAppUnlockBiometric = { onError ->
+                        launchPlatformBiometricPrompt(
+                            activity = this@MainActivity,
+                            title = "Unlock Komnibus",
+                            subtitle = "Authenticate to view your comic library",
+                            onSuccess = { appLockSessionState.unlockApp() },
+                            onFallbackOrError = onError,
+                        )
+                    },
+                    onUnlockAppWithPin = { appLockSessionState.unlockApp() },
+                    onRequestUnlockHiddenShelves = { onFallbackPin ->
+                        launchPlatformBiometricPrompt(
+                            activity = this@MainActivity,
+                            title = "Unlock Hidden Shelves",
+                            subtitle = "Authenticate to reveal locked private shelves",
+                            onSuccess = { appLockSessionState.unlockHiddenShelves() },
+                            onFallbackOrError = onFallbackPin,
+                        )
+                    },
+                    onUnlockHiddenShelvesWithPin = { appLockSessionState.unlockHiddenShelves() },
+                    onRelockHiddenShelves = { appLockSessionState.relockHiddenShelves() },
+                    onReaderClosed = {
+                        lifecycleScope.launch {
+                            syncManager.syncWithGitHubRepo(isAutomatic = true)
+                        }
+                    },
                 )
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (::preferencesRepository.isInitialized && ::appLockSessionState.isInitialized) {
+            lifecycleScope.launch {
+                val prefs = preferencesRepository.preferences.first()
+                appLockSessionState.onAppForegrounded(prefs.appLockEnabled, prefs.appLockTimeout)
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (::appLockSessionState.isInitialized) {
+            appLockSessionState.onAppBackgrounded()
         }
     }
 
@@ -82,6 +149,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         if (::connectivityObserver.isInitialized) {
             connectivityObserver.refreshNow()
+        }
+        if (::syncManager.isInitialized) {
+            lifecycleScope.launch {
+                syncManager.syncWithGitHubRepo(isAutomatic = true)
+            }
         }
     }
 

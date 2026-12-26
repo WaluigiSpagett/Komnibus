@@ -3,6 +3,7 @@ package app.komnibus.feature.reader.notes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -44,6 +45,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -360,17 +365,42 @@ private fun FrostedStickyNoteCard(
             )
         }
 
-        // Crisp note body text on translucent frosted card
-        Text(
-            text = note.body,
-            color = Color(0xFF14181F),
-            fontSize = 12.sp,
-            lineHeight = 15.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 4,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-        )
+        // Crisp note body text OR vector doodle strokes on translucent frosted card
+        if (note.inkStrokes.isNotEmpty()) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+            ) {
+                note.inkStrokes.forEach { stroke ->
+                    if (stroke.points.size >= 2) {
+                        val path = Path().apply {
+                            moveTo(stroke.points.first().x * size.width, stroke.points.first().y * size.height)
+                            stroke.points.drop(1).forEach { pt ->
+                                lineTo(pt.x * size.width, pt.y * size.height)
+                            }
+                        }
+                        drawPath(
+                            path = path,
+                            color = Color(stroke.colorHex),
+                            style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = note.body,
+                color = Color(0xFF14181F),
+                fontSize = 12.sp,
+                lineHeight = 15.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
 
         // Compact bottom pills: emoji reactions + reply count
         if (reactionCounts.isNotEmpty() || thread.replies.isNotEmpty()) {

@@ -37,6 +37,7 @@ val LocalKomnibusStyle = staticCompositionLocalOf { AppVisualStyle.COMIC_HERO }
 val LocalKomnibusIsDark = staticCompositionLocalOf { true }
 val LocalKomnibusLightPalette = staticCompositionLocalOf { LightThemePalette.FOUR_COLOR_CLASSIC }
 val LocalKomnibusDarkPalette = staticCompositionLocalOf { DarkThemePalette.CAPED_NOIR }
+val LocalKomnibusEInkMode = staticCompositionLocalOf { false }
 
 data class LightPaletteSpec(
     val palette: LightThemePalette,
@@ -547,6 +548,7 @@ fun KomnibusTheme(
     lightThemePalette: LightThemePalette = LightThemePalette.FOUR_COLOR_CLASSIC,
     darkThemePalette: DarkThemePalette = DarkThemePalette.CAPED_NOIR,
     dynamicColor: Boolean = false,
+    eInkMode: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themeColorMode) {
@@ -557,6 +559,42 @@ fun KomnibusTheme(
     val context = LocalContext.current
 
     val colorScheme = when {
+        eInkMode && darkTheme -> darkColorScheme(
+            primary = Color.White,
+            onPrimary = Color.Black,
+            secondary = Color.White,
+            onSecondary = Color.Black,
+            background = Color.Black,
+            onBackground = Color.White,
+            surface = Color.Black,
+            onSurface = Color.White,
+            surfaceVariant = Color(0xFF1A1A1A),
+            onSurfaceVariant = Color(0xFFE5E5E5),
+            surfaceContainerLowest = Color.Black,
+            surfaceContainerLow = Color.Black,
+            surfaceContainer = Color.Black,
+            surfaceContainerHigh = Color(0xFF121212),
+            outline = Color.White,
+            outlineVariant = Color(0xFF666666),
+        )
+        eInkMode && !darkTheme -> lightColorScheme(
+            primary = Color.Black,
+            onPrimary = Color.White,
+            secondary = Color.Black,
+            onSecondary = Color.White,
+            background = Color.White,
+            onBackground = Color.Black,
+            surface = Color.White,
+            onSurface = Color.Black,
+            surfaceVariant = Color(0xFFEDEDED),
+            onSurfaceVariant = Color(0xFF222222),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = Color.White,
+            surfaceContainer = Color.White,
+            surfaceContainerHigh = Color(0xFFF2F2F2),
+            outline = Color.Black,
+            outlineVariant = Color(0xFF888888),
+        )
         dynamicColor && darkTheme -> dynamicDarkColorScheme(context)
         dynamicColor && !darkTheme -> dynamicLightColorScheme(context)
         darkTheme -> darkSchemeForPalette(darkThemePalette)
@@ -575,6 +613,7 @@ fun KomnibusTheme(
         LocalKomnibusIsDark provides darkTheme,
         LocalKomnibusLightPalette provides lightThemePalette,
         LocalKomnibusDarkPalette provides darkThemePalette,
+        LocalKomnibusEInkMode provides eInkMode,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

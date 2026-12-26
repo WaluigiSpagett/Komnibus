@@ -26,6 +26,7 @@ android {
 dependencies {
     api(project(":core:model"))
     implementation(project(":core:database"))
+    implementation(project(":core:datastore"))
     implementation(project(":source:api"))
     implementation(project(":source:local"))
 

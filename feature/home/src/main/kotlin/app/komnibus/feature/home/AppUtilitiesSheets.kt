@@ -55,15 +55,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.foundation.text.KeyboardOptions
+import app.komnibus.core.model.AppLockTimeout
+import app.komnibus.core.model.AutoDeleteReadPolicy
 import app.komnibus.core.model.DownloadState
 import app.komnibus.core.model.Entry
+import app.komnibus.engine.downloader.SeriesStorageUsage
 import app.komnibus.engine.downloader.StorageBreakdown
+import java.security.MessageDigest
 import app.komnibus.engine.sync.AppReleaseInfo
 import app.komnibus.engine.sync.UpdateCheckState
 import java.io.File
@@ -78,13 +96,31 @@ data class DownloadQueueItem(
     val fileSizeBytes: Long,
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
+data class SeriesStorageDisplayItem(
+    val usage: SeriesStorageUsage,
+    val title: String,
+)
+
+private fun hashAppLockPin(pin: String): String =
+    MessageDigest.getInstance("SHA-256")
+        .digest("komnibus_pin_v1:${pin.trim()}".toByteArray(Charsets.UTF_8))
+        .joinToString("") { "%02x".format(it) }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun AppHubModalSheet(
     currentAppVersion: String,
     updateState: UpdateCheckState,
     storageBreakdown: StorageBreakdown,
     downloadItems: List<DownloadQueueItem>,
+    perSeriesStorage: List<SeriesStorageDisplayItem> = emptyList(),
+    isQueuePaused: Boolean = false,
+    autoDeleteReadPolicy: AutoDeleteReadPolicy = AutoDeleteReadPolicy.OFF,
+    appLockEnabled: Boolean = false,
+    appLockTimeout: AppLockTimeout = AppLockTimeout.ONE_MINUTE,
+    hasAppLockPin: Boolean = false,
+    hiddenShelvesUnlocked: Boolean = false,
+    eInkModeEnabled: Boolean = false,
     hasCrashLog: Boolean,
     crashLogTimestampMs: Long?,
     onCheckForUpdates: () -> Unit,
@@ -92,6 +128,11 @@ fun AppHubModalSheet(
     onInstallUpdate: (File) -> Unit,
     onCancelDownload: (entryId: String) -> Unit,
     onCancelAllActive: () -> Unit,
+    onTogglePauseQueue: () -> Unit = {},
+    onMoveDownloadToFront: (DownloadQueueItem) -> Unit = {},
+    onSetAutoDeletePolicy: (AutoDeleteReadPolicy) -> Unit = {},
+    onClearAllReadDownloads: () -> Unit = {},
+    onDeleteSeriesDownloads: (workId: String) -> Unit = {},
     onRetryDownload: (DownloadQueueItem) -> Unit,
     onDeleteDownload: (DownloadQueueItem) -> Unit,
     onClearCache: () -> Unit,
@@ -100,10 +141,20 @@ fun AppHubModalSheet(
     onShareDebugReport: () -> Unit,
     onClearCrashLog: () -> Unit,
     onReplayOnboarding: () -> Unit,
+    incognitoMode: Boolean = false,
+    onToggleIncognitoMode: (Boolean) -> Unit = {},
+    onToggleAppLockEnabled: (Boolean) -> Unit = {},
+    onSetAppLockTimeout: (AppLockTimeout) -> Unit = {},
+    onSetAppLockPinHash: (String?) -> Unit = {},
+    onRelockHiddenShelves: () -> Unit = {},
+    onToggleEInkMode: (Boolean) -> Unit = {},
+    onOpenCrossDeviceSync: () -> Unit = {},
+    onOpenHistoryAndStats: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showConfirmDeleteAll by remember { mutableStateOf(false) }
+    var showPinDialog by remember { mutableStateOf(false) }
     val activeCount = downloadItems.count {
         it.entry.downloadState == DownloadState.QUEUED || it.entry.downloadState == DownloadState.DOWNLOADING
     }
@@ -125,6 +176,143 @@ fun AppHubModalSheet(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Black,
             )
+
+            // 0. Incognito Mode & Local Reading History / Stats
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = if (incognitoMode) Color(0xFF4C1D95).copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    1.dp,
+                    if (incognitoMode) Color(0xFF8B5CF6) else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Incognito Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Pauses Reading History, Continue Reading & Party progress sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = incognitoMode,
+                            onCheckedChange = onToggleIncognitoMode,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenHistoryAndStats()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Reading History & Streaks")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenCrossDeviceSync()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Cross-Device Sync (GitHub / Wi-Fi QR)")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("E-Ink Display Mode", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = "Zero animations, crisp black & white contrast, no halftones.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = eInkModeEnabled, onCheckedChange = onToggleEInkMode)
+                    }
+                }
+            }
+
+            // 0b. Privacy & Biometric App Lock
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text("App Lock (Biometric / PIN)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Also blocks screenshots & recents preview when locked or in Incognito.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Switch(checked = appLockEnabled, onCheckedChange = onToggleAppLockEnabled)
+                    }
+                    if (appLockEnabled) {
+                        Text("Lock Grace Timeout", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            AppLockTimeout.entries.forEach { timeout ->
+                                FilterChip(
+                                    selected = appLockTimeout == timeout,
+                                    onClick = { onSetAppLockTimeout(timeout) },
+                                    label = { Text(timeout.label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { showPinDialog = true },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(if (hasAppLockPin) "Change / Remove PIN" else "Set Backup PIN", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        if (hiddenShelvesUnlocked) {
+                            OutlinedButton(
+                                onClick = onRelockHiddenShelves,
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Lock Hidden", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            }
 
             // 1. App Updates
             Surface(
@@ -348,6 +536,57 @@ fun AppHubModalSheet(
                         }
                     }
 
+                    OutlinedButton(
+                        onClick = onClearAllReadDownloads,
+                        enabled = storageBreakdown.downloadsBytes > 0L,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Clear All Read Downloads (Safe)")
+                    }
+
+                    HorizontalDivider()
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Auto-Delete Read Issues", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Offline downloads only — never touches local folders, bookmarked pages, or Notes Party issues.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            AutoDeleteReadPolicy.entries.forEach { policy ->
+                                FilterChip(
+                                    selected = autoDeleteReadPolicy == policy,
+                                    onClick = { onSetAutoDeletePolicy(policy) },
+                                    label = { Text(policy.label, maxLines = 1, softWrap = false) },
+                                )
+                            }
+                        }
+                    }
+
+                    if (perSeriesStorage.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Per-Series Storage", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        perSeriesStorage.take(8).forEach { item ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${item.usage.archiveCount} issue(s) • ${formatBytes(item.usage.totalBytes)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(onClick = { onDeleteSeriesDownloads(item.usage.workId) }) {
+                                    Icon(Icons.Rounded.Delete, contentDescription = "Delete series downloads")
+                                }
+                            }
+                        }
+                    }
+
                     if (downloadItems.isNotEmpty()) {
                         HorizontalDivider()
                         Row(
@@ -356,13 +595,23 @@ fun AppHubModalSheet(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Queue & Offline (${downloadItems.size})",
+                                text = "Queue & Offline (${downloadItems.size})" + if (isQueuePaused) " • Paused" else "",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                             )
-                            if (activeCount > 0) {
-                                TextButton(onClick = onCancelAllActive) {
-                                    Text("Cancel Active ($activeCount)")
+                            Row {
+                                if (activeCount > 0 || isQueuePaused) {
+                                    IconButton(onClick = onTogglePauseQueue) {
+                                        Icon(
+                                            imageVector = if (isQueuePaused) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                            contentDescription = if (isQueuePaused) "Resume queue" else "Pause queue",
+                                        )
+                                    }
+                                }
+                                if (activeCount > 0) {
+                                    TextButton(onClick = onCancelAllActive) {
+                                        Text("Cancel ($activeCount)")
+                                    }
                                 }
                             }
                         }
@@ -370,7 +619,7 @@ fun AppHubModalSheet(
                         downloadItems.take(12).forEach { item ->
                             val statusText = when (item.entry.downloadState) {
                                 DownloadState.DOWNLOADING -> "Downloading…"
-                                DownloadState.QUEUED -> "Queued"
+                                DownloadState.QUEUED -> if (isQueuePaused) "Paused" else "Queued"
                                 DownloadState.ERROR -> "Failed"
                                 DownloadState.DOWNLOADED -> if (item.fileSizeBytes > 0L) formatBytes(item.fileSizeBytes) else "Offline"
                                 DownloadState.NOT_DOWNLOADED -> ""
@@ -380,7 +629,7 @@ fun AppHubModalSheet(
                                     .fillMaxWidth()
                                     .padding(vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -403,7 +652,15 @@ fun AppHubModalSheet(
                                     )
                                 }
                                 when (item.entry.downloadState) {
-                                    DownloadState.QUEUED, DownloadState.DOWNLOADING -> {
+                                    DownloadState.QUEUED -> {
+                                        IconButton(onClick = { onMoveDownloadToFront(item) }) {
+                                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Move to top of queue")
+                                        }
+                                        IconButton(onClick = { onCancelDownload(item.entry.id) }) {
+                                            Icon(Icons.Rounded.Close, contentDescription = "Cancel Download")
+                                        }
+                                    }
+                                    DownloadState.DOWNLOADING -> {
                                         IconButton(onClick = { onCancelDownload(item.entry.id) }) {
                                             Icon(Icons.Rounded.Close, contentDescription = "Cancel Download")
                                         }
@@ -505,6 +762,55 @@ fun AppHubModalSheet(
                 }
             }
         }
+    }
+
+    if (showPinDialog) {
+        var pinInput by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPinDialog = false },
+            title = { Text(if (hasAppLockPin) "Change or Remove PIN" else "Set Backup PIN") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Enter a 4–6 digit backup PIN used when biometrics aren't available.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { if (it.length <= 6 && it.all(Char::isDigit)) pinInput = it },
+                        label = { Text("PIN (4–6 digits)") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (hasAppLockPin) {
+                        TextButton(
+                            onClick = {
+                                onSetAppLockPinHash(null)
+                                showPinDialog = false
+                            },
+                        ) {
+                            Text("Remove Existing PIN")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = pinInput.length in 4..6,
+                    onClick = {
+                        onSetAppLockPinHash(hashAppLockPin(pinInput))
+                        showPinDialog = false
+                    },
+                ) {
+                    Text("Save PIN")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPinDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showConfirmDeleteAll) {

@@ -11,8 +11,17 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import app.komnibus.core.database.dao.EntryDao
+import app.komnibus.core.database.dao.NotesDao
+import app.komnibus.core.database.dao.WorkDao
+import app.komnibus.core.database.entity.toDomain
+import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.DownloadState
+import app.komnibus.core.model.Entry
 import app.komnibus.source.api.SourceRegistry
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -111,8 +120,16 @@ class IssueDownloadWorker @AssistedInject constructor(
 class KomnibusDownloadManager @Inject constructor(
     @ApplicationContext private val context: Context,
     private val entryDao: EntryDao,
+    private val workDao: WorkDao,
+    private val notesDao: NotesDao,
+    private val preferencesRepository: UserPreferencesRepository,
     private val downloadStore: OfflineDownloadStore,
 ) {
+    private val _isQueuePaused = MutableStateFlow(false)
+    val isQueuePaused: StateFlow<Boolean> = _isQueuePaused.asStateFlow()
+
+    private val priorityEntryIds = mutableListOf<String>()
+
     suspend fun enqueueDownload(
         sourceId: String,
         workId: String,
@@ -120,6 +137,18 @@ class KomnibusDownloadManager @Inject constructor(
         entryKey: String,
     ) {
         entryDao.updateDownloadState(entryId, DownloadState.QUEUED)
+        if (_isQueuePaused.value) {
+            return
+        }
+        enqueueWorkerInternal(sourceId, workId, entryId, entryKey)
+    }
+
+    private fun enqueueWorkerInternal(
+        sourceId: String,
+        workId: String,
+        entryId: String,
+        entryKey: String,
+    ) {
         val input = Data.Builder()
             .putString(IssueDownloadWorker.KEY_SOURCE_ID, sourceId)
             .putString(IssueDownloadWorker.KEY_WORK_ID, workId)
@@ -139,6 +168,111 @@ class KomnibusDownloadManager @Inject constructor(
 
         WorkManager.getInstance(context)
             .enqueueUniqueWork("download_$entryId", ExistingWorkPolicy.KEEP, request)
+    }
+
+    suspend fun pauseQueue() {
+        _isQueuePaused.value = true
+        WorkManager.getInstance(context).cancelAllWorkByTag(DOWNLOAD_WORK_TAG)
+        val active = entryDao.observeDownloadQueueEntries().first()
+            .filter { it.downloadState == DownloadState.DOWNLOADING }
+        active.forEach { entryDao.updateDownloadState(it.id, DownloadState.QUEUED) }
+    }
+
+    suspend fun resumeQueue(sourceIdByWorkId: Map<String, String>) {
+        _isQueuePaused.value = false
+        val queued = entryDao.observeDownloadQueueEntries().first()
+            .filter { it.downloadState == DownloadState.QUEUED }
+        val ordered = queued.sortedBy { entry ->
+            val idx = priorityEntryIds.indexOf(entry.id)
+            if (idx >= 0) idx else Int.MAX_VALUE
+        }
+        for (entry in ordered) {
+            val sourceId = sourceIdByWorkId[entry.workId] ?: continue
+            enqueueWorkerInternal(sourceId, entry.workId, entry.id, entry.sourceKey)
+        }
+    }
+
+    suspend fun moveToFront(entryId: String, sourceId: String, workId: String, entryKey: String) {
+        priorityEntryIds.remove(entryId)
+        priorityEntryIds.add(0, entryId)
+        entryDao.updateDownloadState(entryId, DownloadState.QUEUED)
+        if (!_isQueuePaused.value) {
+            WorkManager.getInstance(context).cancelUniqueWork("download_$entryId")
+            enqueueWorkerInternal(sourceId, workId, entryId, entryKey)
+        }
+    }
+
+    suspend fun autoCleanupReadDownloadsIfEnabled(
+        workId: String,
+        isLocalOfflineSource: Boolean,
+    ): Int {
+        if (isLocalOfflineSource) return 0
+        val prefs = preferencesRepository.preferences.first()
+        val entries = entryDao.observeEntriesForWork(workId).first().map { it.toDomain() }
+        val bookmarkedIds = prefs.pageBookmarks.keys
+        val noteProtectedIds = protectedEntryIdsFromNotes(entries)
+        val toDelete = AutoDeleteReadPlanner.selectEntryIdsToDelete(
+            policy = prefs.autoDeleteReadPolicy,
+            isLocalOfflineSource = false,
+            entries = entries,
+            bookmarkedEntryIds = bookmarkedIds,
+            entryIdsWithNotes = noteProtectedIds,
+        )
+        toDelete.forEach { entryId -> deleteDownload(workId, entryId) }
+        return toDelete.size
+    }
+
+    suspend fun clearAllReadDownloads(
+        localWorkIds: Set<String>,
+    ): Int {
+        val prefs = preferencesRepository.preferences.first()
+        val bookmarkedIds = prefs.pageBookmarks.keys
+        val allEntries = entryDao.getAll().map { it.toDomain() }
+        val noteProtectedIds = protectedEntryIdsFromNotes(allEntries)
+        val candidates = allEntries.filter { entry ->
+            entry.workId !in localWorkIds &&
+                entry.isRead &&
+                entry.downloadState == DownloadState.DOWNLOADED &&
+                entry.id !in bookmarkedIds &&
+                entry.id !in noteProtectedIds
+        }
+        candidates.forEach { deleteDownload(it.workId, it.id) }
+        return candidates.size
+    }
+
+    private suspend fun protectedEntryIdsFromNotes(entries: List<Entry>): Set<String> {
+        if (entries.isEmpty()) return emptySet()
+        val activeNotes = runCatching {
+            notesDao.getAllNotes().filter { it.deletedAtEpochMs == null }
+        }.getOrDefault(emptyList())
+        if (activeNotes.isEmpty()) return emptySet()
+        val worksById = runCatching { workDao.getAll().associateBy { it.id } }.getOrDefault(emptyMap())
+        val notedTokens = activeNotes.flatMap { listOfNotNull(it.comicSlug, it.canonicalIssueKey, it.fileFingerprint) }.toSet()
+        val trailingNumRegex = Regex("(\\d+(?:\\.\\d+)?)\\s*$")
+
+        return entries.filter { entry ->
+            if (entry.id in notedTokens) return@filter true
+            val workTitle = worksById[entry.workId]?.title?.trim()?.lowercase() ?: return@filter false
+            activeNotes.any { note ->
+                val noteSeries = note.seriesTitle.trim().lowercase()
+                if (noteSeries.isBlank() || noteSeries != workTitle) return@any false
+                if (note.issueLabel.equals(entry.title, ignoreCase = true)) return@any true
+                val entryNum = entry.number ?: return@any false
+                val noteNum = trailingNumRegex.find(note.canonicalIssueKey)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                    ?: trailingNumRegex.find(note.issueLabel)?.groupValues?.getOrNull(1)?.toFloatOrNull()
+                noteNum != null && kotlin.math.abs(noteNum - entryNum) < 0.001f
+            }
+        }.map { it.id }.toSet()
+    }
+
+    fun computePerSeriesStorage(): List<SeriesStorageUsage> =
+        downloadStore.computePerSeriesUsage()
+
+    suspend fun deleteAllDownloadsForWork(workId: String): Int {
+        val entries = entryDao.observeEntriesForWork(workId).first()
+            .filter { it.downloadState == DownloadState.DOWNLOADED || it.downloadState == DownloadState.QUEUED || it.downloadState == DownloadState.DOWNLOADING }
+        entries.forEach { deleteDownload(workId, it.id) }
+        return entries.size
     }
 
     suspend fun cancelDownload(entryId: String) {

@@ -28,6 +28,8 @@
 -keep,includedescriptorclasses class app.komnibus.ui.**Route** { *; }
 -keep,includedescriptorclasses class app.komnibus.engine.metadata.** { *; }
 -keep,includedescriptorclasses class app.komnibus.engine.sync.** { *; }
+-keep,includedescriptorclasses class app.komnibus.core.datastore.** { *; }
+-keep,includedescriptorclasses class app.komnibus.engine.notes.** { *; }
 -keep,includedescriptorclasses class app.komnibus.engine.smartpanel.SidecarPanelMap** { *; }
 -keep,includedescriptorclasses class app.komnibus.source.mihon.Mihon** { *; }
 -keep,includedescriptorclasses class app.komnibus.source.local.LocalFolderConfig** { *; }

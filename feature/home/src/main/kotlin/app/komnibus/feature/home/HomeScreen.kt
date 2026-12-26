@@ -78,6 +78,10 @@ import app.komnibus.core.database.dao.PullListDao
 import app.komnibus.core.database.dao.ReadingGuideDao
 import app.komnibus.core.database.dao.WorkDao
 import app.komnibus.core.database.entity.toDomain
+import app.komnibus.core.datastore.ComputedReadingStats
+import app.komnibus.core.datastore.ReadingHistoryEntry
+import app.komnibus.core.datastore.ReadingStatsCalculator
+import app.komnibus.core.datastore.ReadingStatsStore
 import app.komnibus.core.datastore.UserPreferences
 import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.AppVisualStyle
@@ -170,9 +174,139 @@ class HomeViewModel @Inject constructor(
     private val sourceRegistry: SourceRegistry,
     private val guideCoverResolver: GuideCoverResolver,
     private val downloadManager: KomnibusDownloadManager,
+    private val syncManager: app.komnibus.engine.sync.KomnibusSyncManager,
     private val updateChecker: GitHubUpdateChecker,
+    private val readingStatsStore: ReadingStatsStore,
     connectivityObserver: NetworkConnectivityObserver,
 ) : ViewModel() {
+    val readingHistoryState = readingStatsStore.state
+    val isQueuePaused: StateFlow<Boolean> = downloadManager.isQueuePaused
+    private val hiddenShelvesUnlockedFlow = MutableStateFlow(false)
+    private val perSeriesStorageFlow = MutableStateFlow<List<SeriesStorageDisplayItem>>(emptyList())
+    val perSeriesStorage: StateFlow<List<SeriesStorageDisplayItem>> = perSeriesStorageFlow
+
+    fun setHiddenShelvesUnlocked(unlocked: Boolean) {
+        hiddenShelvesUnlockedFlow.value = unlocked
+    }
+
+    fun refreshPerSeriesStorage() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val worksById = runCatching { workDao.getAll().associateBy { it.id } }.getOrDefault(emptyMap())
+            perSeriesStorageFlow.value = downloadManager.computePerSeriesStorage().map { usage ->
+                SeriesStorageDisplayItem(
+                    usage = usage,
+                    title = worksById[usage.workId]?.title ?: "Series (${usage.workId.take(6)})",
+                )
+            }
+        }
+    }
+
+    fun togglePauseQueue() {
+        viewModelScope.launch {
+            if (downloadManager.isQueuePaused.value) {
+                val map = runCatching { workDao.getAll().associate { it.id to it.sourceId } }.getOrDefault(emptyMap())
+                downloadManager.resumeQueue(map)
+            } else {
+                downloadManager.pauseQueue()
+            }
+        }
+    }
+
+    fun moveDownloadToFront(item: DownloadQueueItem) {
+        viewModelScope.launch {
+            downloadManager.moveToFront(
+                entryId = item.entry.id,
+                sourceId = item.sourceId,
+                workId = item.entry.workId,
+                entryKey = item.entry.sourceKey,
+            )
+        }
+    }
+
+    fun setAutoDeletePolicy(policy: app.komnibus.core.model.AutoDeleteReadPolicy) {
+        viewModelScope.launch { preferencesRepository.setAutoDeleteReadPolicy(policy) }
+    }
+
+    fun clearAllReadDownloads(onDone: (Int) -> Unit) {
+        viewModelScope.launch {
+            val localSrcIds = sourceRegistry.sources.value
+                .filter { SourceCapability.OFFLINE_LOCAL in it.capabilities }
+                .map { it.id }
+                .toSet()
+            val localWorkIds = runCatching {
+                workDao.getAll().filter { it.sourceId in localSrcIds || it.sourceId.startsWith("local:") }.map { it.id }.toSet()
+            }.getOrDefault(emptySet())
+            val count = downloadManager.clearAllReadDownloads(localWorkIds)
+            refreshStorageAndDiagnostics()
+            refreshPerSeriesStorage()
+            onDone(count)
+        }
+    }
+
+    fun deleteSeriesDownloads(workId: String) {
+        viewModelScope.launch {
+            downloadManager.deleteAllDownloadsForWork(workId)
+            refreshStorageAndDiagnostics()
+            refreshPerSeriesStorage()
+        }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAppLockEnabled(enabled) }
+    }
+
+    fun setAppLockTimeout(timeout: app.komnibus.core.model.AppLockTimeout) {
+        viewModelScope.launch { preferencesRepository.setAppLockTimeout(timeout) }
+    }
+
+    fun setAppLockPinHash(pinHash: String?) {
+        viewModelScope.launch { preferencesRepository.setAppLockPinHash(pinHash) }
+    }
+
+    fun setEInkModeEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setEInkModeEnabled(enabled) }
+    }
+
+    suspend fun saveAndSyncGitHub(
+        repo: String,
+        token: String,
+        subfolder: String,
+        autoEnabled: Boolean,
+    ): Result<String> {
+        preferencesRepository.saveGitHubSyncConfig(repo, token, subfolder, autoEnabled)
+        return syncManager.syncWithGitHubRepo(repo, token, subfolder, isAutomatic = false).map { summary ->
+            "Synced ${summary.worksCount} series & ${summary.entriesCount} entries."
+        }
+    }
+
+    suspend fun startWifiSyncHost() = syncManager.startLocalWifiSyncHost()
+
+    suspend fun syncWithWifiQr(rawQr: String): Result<String> =
+        syncManager.syncWithLocalWifiQr(rawQr).map { summary ->
+            "Merged ${summary.worksCount} series & ${summary.entriesCount} entries over Wi-Fi."
+        }
+
+    fun setIncognitoMode(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setIncognitoMode(enabled) }
+    }
+
+    fun removeHistoryItem(entryId: String) {
+        readingStatsStore.removeHistoryItem(entryId)
+    }
+
+    fun clearReadingHistory() {
+        readingStatsStore.clearHistory()
+    }
+
+    suspend fun computeCurrentStats(): ComputedReadingStats {
+        val works = workDao.getAll().map { it.toDomain() }
+        val entries = entryDao.getAll().map { it.toDomain() }
+        return ReadingStatsCalculator.compute(
+            dailyBuckets = readingStatsStore.state.value.dailyBuckets,
+            works = works,
+            entries = entries,
+        )
+    }
 
     private val discoveredWorks = MutableStateFlow<List<WorkStub>>(emptyList())
     private val updateState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
@@ -256,6 +390,10 @@ class HomeViewModel @Inject constructor(
         val allContinueItems = entries.mapNotNull { e ->
             val domainEntry = e.toDomain()
             val work = worksById[domainEntry.workId] ?: return@mapNotNull null
+            val isHidden = !hiddenShelvesUnlockedFlow.value &&
+                prefs.lockedShelves.isNotEmpty() &&
+                (prefs.workShelves[work.id]?.any { it in prefs.lockedShelves } == true)
+            if (isHidden) return@mapNotNull null
             val boundGuideItem = boundByEntryId[domainEntry.id]
             val parentGuide = boundGuideItem?.let { guidesById[it.guideId] }
             val effectiveCover = work.coverUrl?.takeIf { it.isNotBlank() }
@@ -506,15 +644,26 @@ fun HomeScreen(
     ) -> Unit = { _, _, _, _, _, _, _ -> },
     pendingPartyInviteUri: String? = null,
     onConsumePartyInvite: () -> Unit = {},
+    hiddenShelvesUnlocked: Boolean = false,
+    onRelockHiddenShelves: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel(),
     notesPartyViewModel: NotesPartyViewModel = hiltViewModel(),
 ) {
+    LaunchedEffect(hiddenShelvesUnlocked) {
+        viewModel.setHiddenShelvesUnlocked(hiddenShelvesUnlocked)
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val partyState by notesPartyViewModel.uiState.collectAsStateWithLifecycle()
+    val isQueuePaused by viewModel.isQueuePaused.collectAsStateWithLifecycle()
+    val perSeriesStorage by viewModel.perSeriesStorage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showAppearanceSheet by remember { mutableStateOf(false) }
     var showAppHubSheet by remember { mutableStateOf(false) }
+    var showCrossDeviceSyncSheet by remember { mutableStateOf(false) }
     var showNotesPartySheet by remember(pendingPartyInviteUri) { mutableStateOf(!pendingPartyInviteUri.isNullOrBlank()) }
+    var showHistoryStatsSheet by remember { mutableStateOf(false) }
+    var computedStats by remember { mutableStateOf(ComputedReadingStats()) }
+    val readingStatsPersisted by viewModel.readingHistoryState.collectAsStateWithLifecycle()
     var replayOnboarding by remember { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
@@ -541,7 +690,28 @@ fun HomeScreen(
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
-                title = { KomnibusBrandWordmark() },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        KomnibusBrandWordmark()
+                        if (state.preferences.incognitoMode) {
+                            Surface(
+                                color = Color(0xFF6D28D9),
+                                shape = RoundedCornerShape(6.dp),
+                            ) {
+                                Text(
+                                    text = "INCOGNITO",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Black,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                },
                 actions = {
                     IconButton(onClick = onOpenGlobalSearch) {
                         Icon(Icons.Rounded.Search, contentDescription = "Global Search")
@@ -563,6 +733,7 @@ fun HomeScreen(
                     IconButton(
                         onClick = {
                             viewModel.refreshStorageAndDiagnostics()
+                            viewModel.refreshPerSeriesStorage()
                             showAppHubSheet = true
                         },
                     ) {
@@ -1032,6 +1203,7 @@ fun HomeScreen(
             pendingInviteUri = pendingPartyInviteUri,
             availableSharedSources = partyState.availableSharedSources,
             partyAlertsEnabled = partyState.partyAlertsEnabled,
+            rosterMembers = partyState.rosterMembers,
             onDismiss = {
                 showNotesPartySheet = false
                 onConsumePartyInvite()
@@ -1053,6 +1225,14 @@ fun HomeScreen(
             updateState = state.updateState,
             storageBreakdown = state.storageBreakdown,
             downloadItems = state.downloadItems,
+            perSeriesStorage = perSeriesStorage,
+            isQueuePaused = isQueuePaused,
+            autoDeleteReadPolicy = state.preferences.autoDeleteReadPolicy,
+            appLockEnabled = state.preferences.appLockEnabled,
+            appLockTimeout = state.preferences.appLockTimeout,
+            hasAppLockPin = !state.preferences.appLockPinHash.isNullOrBlank(),
+            hiddenShelvesUnlocked = hiddenShelvesUnlocked,
+            eInkModeEnabled = state.preferences.eInkModeEnabled,
             hasCrashLog = state.hasCrashLog,
             crashLogTimestampMs = state.crashLogTimestampMs,
             onCheckForUpdates = { viewModel.checkForUpdates(silent = false) },
@@ -1060,6 +1240,17 @@ fun HomeScreen(
             onInstallUpdate = viewModel::installUpdateApk,
             onCancelDownload = viewModel::cancelDownload,
             onCancelAllActive = viewModel::cancelAllActiveDownloads,
+            onTogglePauseQueue = viewModel::togglePauseQueue,
+            onMoveDownloadToFront = viewModel::moveDownloadToFront,
+            onSetAutoDeletePolicy = viewModel::setAutoDeletePolicy,
+            onClearAllReadDownloads = {
+                viewModel.clearAllReadDownloads { count ->
+                    coroutineScope.launch {
+                        snackbarHostState.showSnackbar("Cleared $count read download(s)")
+                    }
+                }
+            },
+            onDeleteSeriesDownloads = viewModel::deleteSeriesDownloads,
             onRetryDownload = viewModel::retryDownload,
             onDeleteDownload = viewModel::deleteDownload,
             onClearCache = {
@@ -1096,7 +1287,61 @@ fun HomeScreen(
                 }
             },
             onReplayOnboarding = { replayOnboarding = true },
+            incognitoMode = state.preferences.incognitoMode,
+            onToggleIncognitoMode = viewModel::setIncognitoMode,
+            onToggleAppLockEnabled = viewModel::setAppLockEnabled,
+            onSetAppLockTimeout = viewModel::setAppLockTimeout,
+            onSetAppLockPinHash = viewModel::setAppLockPinHash,
+            onRelockHiddenShelves = onRelockHiddenShelves,
+            onToggleEInkMode = viewModel::setEInkModeEnabled,
+            onOpenCrossDeviceSync = { showCrossDeviceSyncSheet = true },
+            onOpenHistoryAndStats = {
+                coroutineScope.launch {
+                    computedStats = viewModel.computeCurrentStats()
+                    showHistoryStatsSheet = true
+                }
+            },
             onDismiss = { showAppHubSheet = false },
+        )
+    }
+
+    if (showCrossDeviceSyncSheet) {
+        val activeParty = partyState.activeParty
+        val partyRepoHint = activeParty?.let { "${it.repoOwner}/${it.repoName}" }?.takeIf { it != "/" }
+        CrossDeviceSyncSheet(
+            initialRepo = state.preferences.githubSyncRepo,
+            initialToken = state.preferences.githubSyncToken,
+            initialSubfolder = state.preferences.githubSyncSubfolder,
+            initialAutoEnabled = state.preferences.githubSyncAutoEnabled,
+            lastSyncedAtEpochMs = state.preferences.githubSyncLastAtEpochMs,
+            partyRepoHint = partyRepoHint,
+            partyTokenHint = activeParty?.githubToken,
+            onSaveAndSyncGitHub = viewModel::saveAndSyncGitHub,
+            onStartWifiHost = viewModel::startWifiSyncHost,
+            onScanWifiQrPayload = viewModel::syncWithWifiQr,
+            onDismiss = { showCrossDeviceSyncSheet = false },
+        )
+    }
+
+    if (showHistoryStatsSheet) {
+        HistoryAndStatsSheet(
+            stats = computedStats,
+            history = readingStatsPersisted.history,
+            onResumeHistoryItem = { item ->
+                onResumeEntry(
+                    item.sourceId,
+                    item.workId,
+                    item.entryId,
+                    item.entryKey,
+                    item.entryTitle,
+                    null,
+                    null,
+                    item.coverUrl,
+                )
+            },
+            onRemoveHistoryItem = viewModel::removeHistoryItem,
+            onClearHistory = viewModel::clearReadingHistory,
+            onDismiss = { showHistoryStatsSheet = false },
         )
     }
 

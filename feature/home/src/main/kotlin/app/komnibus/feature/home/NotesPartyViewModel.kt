@@ -18,6 +18,8 @@ import app.komnibus.engine.notes.GitHubNotesTransport
 import app.komnibus.engine.notes.NotesPartyAlertManager
 import app.komnibus.engine.notes.NotesSyncCoordinator
 import app.komnibus.engine.notes.PartyQrCodec
+import app.komnibus.engine.notes.PartyRosterFilter
+import app.komnibus.engine.notes.PartyRosterMemberUi
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,6 +50,7 @@ data class NotesPartyUiState(
     val recentNotes: List<RecentPartyNoteCardData> = emptyList(),
     val availableSharedSources: List<SharedSourceInvite> = emptyList(),
     val partyAlertsEnabled: Boolean = true,
+    val rosterMembers: List<PartyRosterMemberUi> = emptyList(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
 )
@@ -87,10 +90,14 @@ class NotesPartyViewModel @Inject constructor(
         notesDao.observeRecentNotes(10),
         workDao.observeAll(),
         repoDao.observeAll(),
-        combine(busyFlow, statusFlow, preferencesRepository.preferences) { busy, msg, prefs ->
-            Triple(busy, msg, prefs.partyAlertsEnabled)
+        combine(busyFlow, statusFlow, preferencesRepository.preferences, syncCoordinator.roster) { busy, msg, prefs, cachedRoster ->
+            listOf(busy, msg, prefs.partyAlertsEnabled, cachedRoster)
         },
-    ) { (party, comicCount, noteCount), recentNotes, works, repos, (busy, msg, alertsOn) ->
+    ) { (party, comicCount, noteCount), recentNotes, works, repos, metaList ->
+        val busy = metaList[0] as Boolean
+        val msg = metaList[1] as String?
+        val alertsOn = metaList[2] as Boolean
+        val cachedRoster = metaList[3] as app.komnibus.engine.notes.CachedPartyRoster
         val worksByNorm = works.associateBy { it.title.lowercase().trim() }
         val entriesAll = entryDao.getAll()
         val entriesByWorkId = entriesAll.groupBy { it.workId }
@@ -118,6 +125,24 @@ class NotesPartyViewModel @Inject constructor(
             SharedSourceInvite(kind = "REPO", name = r.name, url = r.indexUrl, repoKind = r.kind)
         }
 
+        val myStartedKeys = entriesAll
+            .filter { it.isRead || it.lastPageRead > 0 }
+            .mapNotNull { e ->
+                val w = works.firstOrNull { it.id == e.workId } ?: return@mapNotNull null
+                comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number)
+            }.toSet()
+
+        val roster = if (party != null) {
+            PartyRosterFilter.buildSpoilerSafeRoster(
+                myAuthorId = party.authorId,
+                myDisplayName = party.displayName,
+                myPinColorHex = party.pinColorHex,
+                myStartedCanonicalKeys = myStartedKeys,
+                manifestMembers = cachedRoster.members,
+                partnerProgress = cachedRoster.partnerProgress,
+            )
+        } else emptyList()
+
         NotesPartyUiState(
             activeParty = party,
             syncedComicCount = comicCount,
@@ -125,6 +150,7 @@ class NotesPartyViewModel @Inject constructor(
             recentNotes = cards,
             availableSharedSources = shareableRepos,
             partyAlertsEnabled = alertsOn,
+            rosterMembers = roster,
             isBusy = busy,
             statusMessage = msg,
         )
@@ -140,7 +166,7 @@ class NotesPartyViewModel @Inject constructor(
     ) {
         val parts = repoSpec.trim().removePrefix("https://github.com/").trim('/').split('/')
         if (parts.size < 2) {
-            statusFlow.value = "Enter repo as owner/repo (e.g. WaluigiSpagett/komnibus-notes)."
+            statusFlow.value = "Enter repo as owner/repo (e.g. username/komnibus-notes)."
             return
         }
         val owner = parts[0].trim()

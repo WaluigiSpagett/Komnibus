@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
@@ -31,8 +32,23 @@ import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.NewReleases
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RemoveDone
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import app.komnibus.core.datastore.WorkMetadataOverrideStore
+import app.komnibus.core.model.ReadingStatus
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -43,13 +59,17 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,6 +100,8 @@ import app.komnibus.core.ui.components.ComicPaperBackdrop
 import app.komnibus.core.ui.components.ComicPosterCard
 import app.komnibus.core.ui.components.KomnibusEmptyStateCard
 import app.komnibus.core.ui.components.KomnibusPageTitleBadge
+import app.komnibus.engine.metadata.LibraryUpdateEngine
+import app.komnibus.engine.metadata.LibraryUpdateItem
 import app.komnibus.source.api.SourceCapability
 import app.komnibus.source.api.SourceRegistry
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -97,9 +119,14 @@ import javax.inject.Inject
 data class LibraryUiState(
     val selectedFormat: ComicFormat? = null,
     val selectedShelf: String? = null,
+    val multiFilter: LibraryMultiFilter = LibraryMultiFilter(),
+    val metadataFacets: LibraryMetadataFacets = LibraryMetadataFacets(),
     val sortOrder: LibrarySortOrder = LibrarySortOrder.TITLE_ASC,
     val customShelves: List<String> = emptyList(),
+    val lockedShelves: Set<String> = emptySet(),
+    val hiddenShelvesUnlocked: Boolean = false,
     val workShelves: Map<String, Set<String>> = emptyMap(),
+    val workReadingStatuses: Map<String, ReadingStatus> = emptyMap(),
     val works: List<Work> = emptyList(),
     val unreadByWorkId: Map<String, Int> = emptyMap(),
     val selectedWorkIds: Set<String> = emptySet(),
@@ -113,6 +140,8 @@ data class LibraryUiState(
         get() = (isOffline && !offlineOverrideShowAll) || downloadedOnlyFilter
     val isSelectionMode: Boolean
         get() = selectedWorkIds.isNotEmpty()
+    val hasLockedShelves: Boolean
+        get() = lockedShelves.isNotEmpty()
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -121,14 +150,54 @@ class LibraryViewModel @Inject constructor(
     private val workDao: WorkDao,
     private val entryDao: EntryDao,
     private val preferencesRepository: UserPreferencesRepository,
+    private val metadataOverrideStore: WorkMetadataOverrideStore,
     private val sourceRegistry: SourceRegistry,
+    private val libraryUpdateEngine: LibraryUpdateEngine,
     connectivityObserver: NetworkConnectivityObserver,
 ) : ViewModel() {
+    val libraryUpdates: StateFlow<List<LibraryUpdateItem>> = libraryUpdateEngine.updates
+    val isCheckingUpdates: StateFlow<Boolean> = libraryUpdateEngine.isChecking
+    private val updateStatus = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = updateStatus
+    val autoUpdateEnabled: StateFlow<Boolean> = preferencesRepository.preferences
+        .let { flow -> kotlinx.coroutines.flow.MutableStateFlow(false).also { mf ->
+            viewModelScope.launch { flow.collect { mf.value = it.libraryAutoUpdateEnabled } }
+        } }
+
+    fun checkForUpdatesNow() {
+        viewModelScope.launch {
+            updateStatus.value = "Checking library sources for new chapters…"
+            val res = libraryUpdateEngine.checkLibraryForUpdates(triggerAutoDownload = true, sendNotification = true)
+            updateStatus.value = when {
+                res.checkedSeriesCount == 0 -> "No remote library series to check."
+                res.newChapterCount == 0 -> "Checked ${res.checkedSeriesCount} series — all up to date."
+                else -> "Found ${res.newChapterCount} new chapter(s)" +
+                    if (res.autoDownloadedCount > 0) " (${res.autoDownloadedCount} auto-downloading)." else "."
+            }
+        }
+    }
+
+    fun setAutoUpdateEnabled(enabled: Boolean) {
+        viewModelScope.launch { libraryUpdateEngine.setAutoUpdateEnabled(enabled) }
+    }
+
+    fun clearUpdatesFeed() {
+        libraryUpdateEngine.clearUpdatesFeed()
+    }
     private val selectedFormat = MutableStateFlow<ComicFormat?>(null)
     private val selectedShelf = MutableStateFlow<String?>(null)
     private val selectedWorkIds = MutableStateFlow<Set<String>>(emptySet())
     private val manualDownloadedOnly = MutableStateFlow(false)
     private val offlineOverrideShowAll = MutableStateFlow(false)
+    private val multiFilter = MutableStateFlow(LibraryMultiFilter())
+    private val hiddenShelvesUnlockedFlow = MutableStateFlow(false)
+
+    fun setHiddenShelvesUnlocked(unlocked: Boolean) {
+        hiddenShelvesUnlockedFlow.value = unlocked
+        if (!unlocked && selectedShelf.value != null && selectedShelf.value in uiState.value.lockedShelves) {
+            selectedShelf.value = null
+        }
+    }
 
     init {
         viewModelScope.launch {
@@ -156,8 +225,15 @@ class LibraryViewModel @Inject constructor(
     }
 
     val uiState: StateFlow<LibraryUiState> = combine(
-        combine(selectedFormat, selectedShelf, selectedWorkIds) { f, sh, sel -> Triple(f, sh, sel) },
-        worksFlow,
+        combine(selectedFormat, selectedShelf, selectedWorkIds, multiFilter, hiddenShelvesUnlockedFlow) { f, sh, sel, mf, unlocked ->
+            listOf(f, sh, sel, mf, unlocked)
+        },
+        combine(worksFlow, metadataOverrideStore.overrides) { entities, overrides ->
+            entities.map { entity ->
+                val domain = entity.toDomain()
+                app.komnibus.core.datastore.applyMetadataOverride(domain, overrides[domain.id])
+            }
+        },
         entryDao.observeWorkReadingStats(),
         entryDao.observeDownloadedWorkIds(),
         combine(
@@ -173,7 +249,14 @@ class LibraryViewModel @Inject constructor(
                 .toSet()
             listOf(prefs, online, manualDl, overrideAll, localIds)
         },
-    ) { (format, shelf, selection), entities, statsRows, downloadedWorkIds, meta ->
+    ) { filterMeta, allWorks, statsRows, downloadedWorkIds, meta ->
+        val format = filterMeta[0] as ComicFormat?
+        val shelf = filterMeta[1] as String?
+        @Suppress("UNCHECKED_CAST")
+        val selection = filterMeta[2] as Set<String>
+        val activeMultiFilter = filterMeta[3] as LibraryMultiFilter
+        val hiddenUnlocked = filterMeta[4] as Boolean
+
         val prefs = meta[0] as UserPreferences
         val isOnline = meta[1] as Boolean
         val manualDl = meta[2] as Boolean
@@ -181,7 +264,6 @@ class LibraryViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val localSourceIds = meta[4] as Set<String>
 
-        val allWorks = entities.map { it.toDomain() }
         val statsByWork: Map<String, WorkReadingStatsRow> = statsRows.associateBy { it.workId }
         val unreadByWork = statsRows.associate { it.workId to it.unreadCount }
 
@@ -192,13 +274,31 @@ class LibraryViewModel @Inject constructor(
             .toSet()
 
         val effectiveFilterOffline = (!isOnline && !overrideAll) || manualDl
-        val activeShelf = shelf?.takeIf { it in prefs.customShelves }
-
-        val filtered = allWorks.filter { w ->
-            val passOffline = !effectiveFilterOffline || w.id in offlineReadyIds
-            val passShelf = activeShelf == null || (prefs.workShelves[w.id]?.contains(activeShelf) == true)
-            passOffline && passShelf
+        val activeShelf = shelf?.takeIf {
+            it in prefs.customShelves && (hiddenUnlocked || it !in prefs.lockedShelves)
         }
+
+        val visibleForFacets = allWorks.filterNot { w ->
+            LibraryFilterEngine.isHiddenByLockedShelf(w.id, prefs.workShelves, prefs.lockedShelves, hiddenUnlocked)
+        }
+        val facets = LibraryFilterEngine.extractMetadataFacets(visibleForFacets)
+
+        val combinedFilter = activeMultiFilter.copy(
+            format = format,
+            shelf = activeShelf,
+            downloadedOnly = activeMultiFilter.downloadedOnly || manualDl,
+        )
+        val filtered = LibraryFilterEngine.filterWorks(
+            works = allWorks,
+            filter = combinedFilter,
+            workShelves = prefs.workShelves,
+            lockedShelves = prefs.lockedShelves,
+            hiddenShelvesUnlocked = hiddenUnlocked,
+            workReadingStatuses = prefs.workReadingStatuses,
+            unreadByWorkId = unreadByWork,
+            offlineAvailableWorkIds = offlineReadyIds,
+            forceDownloadedOnly = effectiveFilterOffline,
+        )
 
         val sorted = when (prefs.librarySortOrder) {
             LibrarySortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
@@ -219,16 +319,21 @@ class LibraryViewModel @Inject constructor(
         LibraryUiState(
             selectedFormat = format,
             selectedShelf = activeShelf,
+            multiFilter = activeMultiFilter,
+            metadataFacets = facets,
             sortOrder = prefs.librarySortOrder,
             customShelves = prefs.customShelves,
+            lockedShelves = prefs.lockedShelves,
+            hiddenShelvesUnlocked = hiddenUnlocked,
             workShelves = prefs.workShelves,
+            workReadingStatuses = prefs.workReadingStatuses,
             works = sorted,
             unreadByWorkId = unreadByWork,
             selectedWorkIds = selection.intersect(allWorks.map { it.id }.toSet()),
             isOffline = !isOnline,
             downloadedOnlyFilter = manualDl,
             offlineOverrideShowAll = overrideAll,
-            totalLibraryCount = allWorks.size,
+            totalLibraryCount = visibleForFacets.size,
             offlineAvailableWorkIds = offlineReadyIds,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), LibraryUiState())
@@ -239,6 +344,30 @@ class LibraryViewModel @Inject constructor(
 
     fun selectShelf(shelf: String?) {
         selectedShelf.value = shelf
+    }
+
+    fun updateMultiFilter(transform: (LibraryMultiFilter) -> LibraryMultiFilter) {
+        multiFilter.value = transform(multiFilter.value)
+    }
+
+    fun resetMultiFilters() {
+        multiFilter.value = LibraryMultiFilter()
+    }
+
+    fun setShelfLocked(shelf: String, locked: Boolean) {
+        if (locked && !hiddenShelvesUnlockedFlow.value && selectedShelf.value == shelf) {
+            selectedShelf.value = null
+        }
+        viewModelScope.launch { preferencesRepository.setShelfLocked(shelf, locked) }
+    }
+
+    fun setSelectedReadingStatus(status: ReadingStatus) {
+        val ids = selectedWorkIds.value
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            preferencesRepository.setWorksReadingStatus(ids, status)
+            selectedWorkIds.value = emptySet()
+        }
     }
 
     fun setSortOrder(order: LibrarySortOrder) {
@@ -298,19 +427,33 @@ class LibraryViewModel @Inject constructor(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LibraryScreen(
     onOpenExtensions: () -> Unit,
     onOpenWorkDetail: (sourceId: String, workKey: String) -> Unit = { _, _ -> },
     onOpenMigrationHub: () -> Unit = {},
+    hiddenShelvesUnlocked: Boolean = false,
+    onRequestUnlockHiddenShelves: () -> Unit = {},
+    onRelockHiddenShelves: () -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
+    androidx.compose.runtime.LaunchedEffect(hiddenShelvesUnlocked) {
+        viewModel.setHiddenShelvesUnlocked(hiddenShelvesUnlocked)
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val libraryUpdates by viewModel.libraryUpdates.collectAsStateWithLifecycle()
+    val isCheckingUpdates by viewModel.isCheckingUpdates.collectAsStateWithLifecycle()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
+    val autoUpdateEnabled by viewModel.autoUpdateEnabled.collectAsStateWithLifecycle()
     var showSortMenu by remember { mutableStateOf(false) }
+    var showStatusMenu by remember { mutableStateOf(false) }
+    var showFiltersSheet by remember { mutableStateOf(false) }
+    var showMetadataSheet by remember { mutableStateOf(false) }
     var showManageShelvesDialog by remember { mutableStateOf(false) }
     var showAssignShelfDialog by remember { mutableStateOf(false) }
     var showRemoveConfirmDialog by remember { mutableStateOf(false) }
+    var showUpdatesSheet by remember { mutableStateOf(false) }
 
     BackHandler(enabled = state.isSelectionMode) {
         viewModel.clearSelection()
@@ -342,6 +485,22 @@ fun LibraryScreen(
                         IconButton(onClick = { viewModel.markSelectedRead(false) }) {
                             Icon(Icons.Rounded.RemoveDone, contentDescription = "Mark unread")
                         }
+                        Box {
+                            IconButton(onClick = { showStatusMenu = true }) {
+                                Icon(Icons.Rounded.Category, contentDescription = "Set reading status")
+                            }
+                            DropdownMenu(expanded = showStatusMenu, onDismissRequest = { showStatusMenu = false }) {
+                                ReadingStatus.entries.forEach { status ->
+                                    DropdownMenuItem(
+                                        text = { Text(status.label) },
+                                        onClick = {
+                                            viewModel.setSelectedReadingStatus(status)
+                                            showStatusMenu = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { showAssignShelfDialog = true }) {
                             Icon(Icons.AutoMirrored.Rounded.Label, contentDescription = "Assign shelf")
                         }
@@ -355,6 +514,39 @@ fun LibraryScreen(
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                     title = { KomnibusPageTitleBadge(title = "Library", tag = "VAULT") },
                     actions = {
+                        if (state.hasLockedShelves) {
+                            IconButton(
+                                onClick = {
+                                    if (state.hiddenShelvesUnlocked) onRelockHiddenShelves() else onRequestUnlockHiddenShelves()
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = if (state.hiddenShelvesUnlocked) Icons.Rounded.LockOpen else Icons.Rounded.Lock,
+                                    contentDescription = if (state.hiddenShelvesUnlocked) "Lock hidden shelves" else "Unlock hidden shelves",
+                                    tint = if (state.hiddenShelvesUnlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showMetadataSheet = true }) {
+                            Icon(Icons.Rounded.Category, contentDescription = "Browse by metadata")
+                        }
+                        IconButton(onClick = { showFiltersSheet = true }) {
+                            val activeCount = state.multiFilter.activeFacetCount
+                            if (activeCount > 0) {
+                                BadgedBox(badge = { Badge { Text("$activeCount") } }) {
+                                    Icon(Icons.Rounded.FilterList, contentDescription = "Filter library")
+                                }
+                            } else {
+                                Icon(Icons.Rounded.FilterList, contentDescription = "Filter library")
+                            }
+                        }
+                        IconButton(onClick = { showUpdatesSheet = true }) {
+                            Icon(
+                                Icons.Rounded.NewReleases,
+                                contentDescription = "Library updates",
+                                tint = if (libraryUpdates.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                         Box {
                             IconButton(onClick = { showSortMenu = true }) {
                                 Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Sort library")
@@ -513,12 +705,18 @@ fun LibraryScreen(
                             )
                         }
                     }
-                    items(state.customShelves, key = { "shelf_$it" }) { shelf ->
+                    items(
+                        state.customShelves.filter { state.hiddenShelvesUnlocked || it !in state.lockedShelves },
+                        key = { "shelf_$it" },
+                    ) { shelf ->
                         FilterChip(
                             selected = state.selectedShelf == shelf,
                             onClick = {
                                 viewModel.selectShelf(if (state.selectedShelf == shelf) null else shelf)
                             },
+                            leadingIcon = if (shelf in state.lockedShelves) {
+                                { Icon(Icons.Rounded.LockOpen, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                            } else null,
                             label = { Text(shelf, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         )
                     }
@@ -531,6 +729,82 @@ fun LibraryScreen(
                             },
                             label = { Text("Shelf", maxLines = 1, softWrap = false) },
                         )
+                    }
+                }
+
+                if (state.multiFilter.activeFacetCount > 0) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (state.multiFilter.unreadOnly) {
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(unreadOnly = false) } },
+                                    label = { Text("Unread ✕") },
+                                )
+                            }
+                        }
+                        if (state.multiFilter.downloadedOnly) {
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(downloadedOnly = false) } },
+                                    label = { Text("Downloaded ✕") },
+                                )
+                            }
+                        }
+                        state.multiFilter.readingStatus?.let { st ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(readingStatus = null) } },
+                                    label = { Text("${st.label} ✕") },
+                                )
+                            }
+                        }
+                        state.multiFilter.publisher?.let { pub ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(publisher = null) } },
+                                    label = { Text("Pub: $pub ✕") },
+                                )
+                            }
+                        }
+                        state.multiFilter.creator?.let { cr ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(creator = null) } },
+                                    label = { Text("Creator: $cr ✕") },
+                                )
+                            }
+                        }
+                        state.multiFilter.character?.let { ch ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(character = null) } },
+                                    label = { Text("Char: $ch ✕") },
+                                )
+                            }
+                        }
+                        state.multiFilter.genre?.let { g ->
+                            item {
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { viewModel.updateMultiFilter { it.copy(genre = null) } },
+                                    label = { Text("$g ✕") },
+                                )
+                            }
+                        }
+                        item {
+                            TextButton(onClick = viewModel::resetMultiFilters) {
+                                Text("Clear All")
+                            }
+                        }
                     }
                 }
 
@@ -568,12 +842,17 @@ fun LibraryScreen(
                         }
                     }
                 } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 140.dp),
-                        contentPadding = PaddingValues(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    PullToRefreshBox(
+                        isRefreshing = isCheckingUpdates,
+                        onRefresh = viewModel::checkForUpdatesNow,
+                        modifier = Modifier.weight(1f),
                     ) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Adaptive(minSize = 140.dp),
+                            contentPadding = PaddingValues(16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
                         items(state.works, key = { it.id }) { work ->
                             val isSelected = work.id in state.selectedWorkIds
                             val unread = state.unreadByWorkId[work.id] ?: 0
@@ -598,6 +877,88 @@ fun LibraryScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+                    }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showUpdatesSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showUpdatesSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text("Library Updates", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                    TextButton(enabled = !isCheckingUpdates, onClick = viewModel::checkForUpdatesNow) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isCheckingUpdates) "Checking…" else "Check Now")
+                    }
+                }
+                if (!updateStatusMessage.isNullOrBlank()) {
+                    Text(updateStatusMessage.orEmpty(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Auto-Check Every 12h (Wi-Fi)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("Also auto-downloads armed Pull List rules.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Switch(checked = autoUpdateEnabled, onCheckedChange = viewModel::setAutoUpdateEnabled)
+                    }
+                }
+                if (libraryUpdates.isEmpty()) {
+                    Text(
+                        text = "No new chapters found yet. Pull down on your Library or tap Check Now.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 12.dp),
+                    )
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = viewModel::clearUpdatesFeed) { Text("Clear Feed") }
+                    }
+                    libraryUpdates.take(15).forEach { item ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showUpdatesSheet = false
+                                    onOpenWorkDetail(item.sourceId, item.workKey)
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(item.workTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = item.entryTitle + if (item.autoDownloaded) " • Auto-downloading" else "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
                         }
                     }
                 }
@@ -633,12 +994,25 @@ fun LibraryScreen(
                     }
                     if (state.customShelves.isNotEmpty()) {
                         state.customShelves.forEach { shelf ->
+                            val isLocked = shelf in state.lockedShelves
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text(shelf, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = if (isLocked) "$shelf (Locked)" else shelf,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                IconButton(onClick = { viewModel.setShelfLocked(shelf, !isLocked) }) {
+                                    Icon(
+                                        imageVector = if (isLocked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                        contentDescription = if (isLocked) "Unlock shelf $shelf" else "Lock and hide shelf $shelf",
+                                        tint = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 IconButton(onClick = { viewModel.deleteShelf(shelf) }) {
                                     Icon(Icons.Rounded.Delete, contentDescription = "Delete $shelf")
                                 }
@@ -724,6 +1098,159 @@ fun LibraryScreen(
                 }
             },
         )
+    }
+
+    if (showFiltersSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFiltersSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Filter Library", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                    TextButton(onClick = viewModel::resetMultiFilters) { Text("Reset All") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = state.multiFilter.unreadOnly,
+                        onClick = { viewModel.updateMultiFilter { it.copy(unreadOnly = !it.unreadOnly) } },
+                        label = { Text("Unread Only") },
+                    )
+                    FilterChip(
+                        selected = state.multiFilter.downloadedOnly,
+                        onClick = { viewModel.updateMultiFilter { it.copy(downloadedOnly = !it.downloadedOnly) } },
+                        label = { Text("Downloaded Only") },
+                    )
+                }
+                Text("Reading Status", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = state.multiFilter.readingStatus == null,
+                        onClick = { viewModel.updateMultiFilter { it.copy(readingStatus = null) } },
+                        label = { Text("Any") },
+                    )
+                    ReadingStatus.entries.filter { it != ReadingStatus.NONE }.forEach { status ->
+                        FilterChip(
+                            selected = state.multiFilter.readingStatus == status,
+                            onClick = {
+                                viewModel.updateMultiFilter {
+                                    it.copy(readingStatus = if (it.readingStatus == status) null else status)
+                                }
+                            },
+                            label = { Text(status.label) },
+                        )
+                    }
+                }
+                if (state.metadataFacets.publishers.isNotEmpty()) {
+                    Text("Publisher", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.metadataFacets.publishers.take(12).forEach { (pub, count) ->
+                            FilterChip(
+                                selected = state.multiFilter.publisher.equals(pub, ignoreCase = true),
+                                onClick = {
+                                    viewModel.updateMultiFilter {
+                                        it.copy(publisher = if (it.publisher.equals(pub, ignoreCase = true)) null else pub)
+                                    }
+                                },
+                                label = { Text("$pub ($count)") },
+                            )
+                        }
+                    }
+                }
+                if (state.metadataFacets.genres.isNotEmpty()) {
+                    Text("Genre", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        state.metadataFacets.genres.take(16).forEach { (genre, count) ->
+                            FilterChip(
+                                selected = state.multiFilter.genre.equals(genre, ignoreCase = true),
+                                onClick = {
+                                    viewModel.updateMultiFilter {
+                                        it.copy(genre = if (it.genre.equals(genre, ignoreCase = true)) null else genre)
+                                    }
+                                },
+                                label = { Text("$genre ($count)") },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMetadataSheet) {
+        var metaTab by remember { mutableStateOf(0) }
+        val tabs = listOf("Publishers", "Writers", "Artists", "Characters", "Genres")
+        val itemsForTab = when (metaTab) {
+            0 -> state.metadataFacets.publishers
+            1 -> state.metadataFacets.writers
+            2 -> state.metadataFacets.artists
+            3 -> state.metadataFacets.characters
+            else -> state.metadataFacets.genres
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showMetadataSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 24.dp),
+            ) {
+                Text(
+                    "Browse by Metadata",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                androidx.compose.material3.ScrollableTabRow(selectedTabIndex = metaTab, edgePadding = 16.dp) {
+                    tabs.forEachIndexed { idx, label ->
+                        Tab(selected = metaTab == idx, onClick = { metaTab = idx }, text = { Text(label) })
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (itemsForTab.isEmpty()) {
+                        Text("No ${tabs[metaTab].lowercase()} metadata in your library yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            itemsForTab.forEach { (value, count) ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        viewModel.updateMultiFilter { f ->
+                                            when (metaTab) {
+                                                0 -> f.copy(publisher = value)
+                                                1, 2 -> f.copy(creator = value)
+                                                3 -> f.copy(character = value)
+                                                else -> f.copy(genre = value)
+                                            }
+                                        }
+                                        showMetadataSheet = false
+                                    },
+                                    label = { Text("$value ($count)") },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showRemoveConfirmDialog) {

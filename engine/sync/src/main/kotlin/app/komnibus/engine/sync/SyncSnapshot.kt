@@ -1,5 +1,6 @@
 package app.komnibus.engine.sync
 
+import app.komnibus.core.datastore.WorkMetadataOverride
 import app.komnibus.core.model.Entry
 import app.komnibus.core.model.NoteReaction
 import app.komnibus.core.model.NoteReply
@@ -8,6 +9,7 @@ import app.komnibus.core.model.PageNote
 import app.komnibus.core.model.PullRule
 import app.komnibus.core.model.ReadingGuide
 import app.komnibus.core.model.ReadingGuideItem
+import app.komnibus.core.model.ReadingStatus
 import app.komnibus.core.model.SubscribedRepo
 import app.komnibus.core.model.Work
 import kotlinx.serialization.Serializable
@@ -17,7 +19,7 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class KomnibusSyncSnapshot(
-    val schemaVersion: Int = 2,
+    val schemaVersion: Int = 3,
     val exportedAtEpochMs: Long,
     val works: List<Work> = emptyList(),
     val entries: List<Entry> = emptyList(),
@@ -29,7 +31,43 @@ data class KomnibusSyncSnapshot(
     val pageNotes: List<PageNote> = emptyList(),
     val noteReplies: List<NoteReply> = emptyList(),
     val noteReactions: List<NoteReaction> = emptyList(),
-)
+    val workReadingStatuses: Map<String, ReadingStatus> = emptyMap(),
+    val customShelves: List<String> = emptyList(),
+    val workShelves: Map<String, Set<String>> = emptyMap(),
+    val pageBookmarks: Map<String, Set<Int>> = emptyMap(),
+    val metadataOverrides: Map<String, WorkMetadataOverride> = emptyMap(),
+) {
+    /**
+     * Strips locked hidden shelves and any work/entry/bookmark belonging to a locked shelf
+     * so private shelves never leak into cloud or Wi-Fi cross-device sync payloads.
+     */
+    fun withoutHiddenLockedShelves(lockedShelves: Set<String>): KomnibusSyncSnapshot {
+        if (lockedShelves.isEmpty()) return this
+        val hiddenWorkIds = workShelves
+            .filterValues { shelves -> shelves.any { it in lockedShelves } }
+            .keys
+        val visibleWorks = works.filterNot { it.id in hiddenWorkIds }
+        val visibleEntries = entries.filterNot { it.workId in hiddenWorkIds }
+        val hiddenEntryIds = entries.filter { it.workId in hiddenWorkIds }.map { it.id }.toSet()
+        return copy(
+            works = visibleWorks,
+            entries = visibleEntries,
+            workReadingStatuses = workReadingStatuses.filterKeys { it !in hiddenWorkIds },
+            customShelves = customShelves.filterNot { it in lockedShelves },
+            workShelves = workShelves
+                .filterKeys { it !in hiddenWorkIds }
+                .mapValues { (_, s) -> s - lockedShelves }
+                .filterValues { it.isNotEmpty() },
+            pageBookmarks = pageBookmarks.filterKeys { it !in hiddenEntryIds },
+            metadataOverrides = metadataOverrides.filterKeys { it !in hiddenWorkIds },
+        )
+    }
+
+    /** Strips raw GitHub tokens from party records before cross-device upload. */
+    fun sanitizedForRemoteSync(): KomnibusSyncSnapshot = copy(
+        notesParties = notesParties.map { it.copy(githubToken = "") },
+    )
+}
 
 /**
  * Conflict-free merge engine for Phone <-> Tablet BYO sync:
@@ -121,6 +159,38 @@ object SyncMergeEngine {
             }
         }
 
+        val mergedStatuses = LinkedHashMap<String, ReadingStatus>(local.workReadingStatuses)
+        remote.workReadingStatuses.forEach { (workId, remoteStatus) ->
+            val localStatus = mergedStatuses[workId]
+            if (localStatus == null || localStatus == ReadingStatus.NONE ||
+                (remote.exportedAtEpochMs >= local.exportedAtEpochMs && remoteStatus != ReadingStatus.NONE)
+            ) {
+                if (remoteStatus != ReadingStatus.NONE) mergedStatuses[workId] = remoteStatus
+            }
+        }
+
+        val mergedCustomShelves = (local.customShelves + remote.customShelves).filter { it.isNotBlank() }.distinct().sorted()
+
+        val mergedWorkShelves = LinkedHashMap<String, Set<String>>()
+        (local.workShelves.keys + remote.workShelves.keys).forEach { wid ->
+            val union = (local.workShelves[wid] ?: emptySet()) + (remote.workShelves[wid] ?: emptySet())
+            if (union.isNotEmpty()) mergedWorkShelves[wid] = union
+        }
+
+        val mergedBookmarks = LinkedHashMap<String, Set<Int>>()
+        (local.pageBookmarks.keys + remote.pageBookmarks.keys).forEach { eid ->
+            val union = (local.pageBookmarks[eid] ?: emptySet()) + (remote.pageBookmarks[eid] ?: emptySet())
+            if (union.isNotEmpty()) mergedBookmarks[eid] = union
+        }
+
+        val mergedOverrides = LinkedHashMap<String, WorkMetadataOverride>(local.metadataOverrides)
+        remote.metadataOverrides.forEach { (wid, remoteOv) ->
+            val localOv = mergedOverrides[wid]
+            if (localOv == null || remoteOv.updatedAtEpochMs >= localOv.updatedAtEpochMs) {
+                mergedOverrides[wid] = remoteOv
+            }
+        }
+
         return KomnibusSyncSnapshot(
             schemaVersion = maxOf(local.schemaVersion, remote.schemaVersion),
             exportedAtEpochMs = maxOf(local.exportedAtEpochMs, remote.exportedAtEpochMs),
@@ -134,6 +204,11 @@ object SyncMergeEngine {
             pageNotes = mergedNotes,
             noteReplies = mergedReplies,
             noteReactions = mergedReactions,
+            workReadingStatuses = mergedStatuses,
+            customShelves = mergedCustomShelves,
+            workShelves = mergedWorkShelves,
+            pageBookmarks = mergedBookmarks,
+            metadataOverrides = mergedOverrides,
         )
     }
 

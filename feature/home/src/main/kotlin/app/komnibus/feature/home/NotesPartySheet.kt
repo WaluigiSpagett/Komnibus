@@ -87,6 +87,8 @@ import app.komnibus.core.model.PartyMemberProfile
 import app.komnibus.core.model.SharedSourceInvite
 import app.komnibus.engine.notes.PartyInvitePayload
 import app.komnibus.engine.notes.PartyQrCodec
+import app.komnibus.engine.notes.PartyRosterMemberUi
+import androidx.compose.material.icons.rounded.CameraAlt
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -111,6 +113,7 @@ fun NotesPartySheet(
     pendingInviteUri: String? = null,
     availableSharedSources: List<SharedSourceInvite>,
     partyAlertsEnabled: Boolean = true,
+    rosterMembers: List<PartyRosterMemberUi> = emptyList(),
     onDismiss: () -> Unit,
     onCreateParty: (
         partyName: String,
@@ -199,6 +202,7 @@ fun NotesPartySheet(
                     totalNoteCount = totalNoteCount,
                     isBusy = isBusy,
                     partyAlertsEnabled = partyAlertsEnabled,
+                    rosterMembers = rosterMembers,
                     fmt = fmt,
                     onSyncNow = onSyncNow,
                     onTogglePartyAlerts = onTogglePartyAlerts,
@@ -292,7 +296,7 @@ fun NotesPartySheet(
                             value = displayName,
                             onValueChange = { displayName = it },
                             label = { Text("Your display name") },
-                            placeholder = { Text("Will") },
+                            placeholder = { Text("Alex") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -301,7 +305,7 @@ fun NotesPartySheet(
                             value = repoSpec,
                             onValueChange = { repoSpec = it },
                             label = { Text("GitHub repo (owner/repo)") },
-                            placeholder = { Text("WaluigiSpagett/komnibus-notes") },
+                            placeholder = { Text("username/komnibus-notes") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -374,13 +378,38 @@ fun NotesPartySheet(
                             }
                         }
 
-                        OutlinedButton(
-                            onClick = { qrImagePicker.launch("image/*") },
+                        var showCameraScanner by remember { mutableStateOf(false) }
+                        if (showCameraScanner) {
+                            CameraQrScannerDialog(
+                                title = "Scan Party Invite QR",
+                                onQrDecoded = { text ->
+                                    inviteInput = text
+                                    showCameraScanner = false
+                                    Toast.makeText(context, "Party QR scanned!", Toast.LENGTH_SHORT).show()
+                                },
+                                onDismiss = { showCameraScanner = false },
+                            )
+                        }
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Pick Party QR Screenshot")
+                            OutlinedButton(
+                                onClick = { showCameraScanner = true },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Scan QR", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { qrImagePicker.launch("image/*") },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Pick Image", maxLines = 1)
+                            }
                         }
                         OutlinedTextField(
                             value = inviteInput,
@@ -484,7 +513,7 @@ fun NotesPartySheet(
                         OutlinedTextField(
                             value = rejoinCode,
                             onValueChange = { rejoinCode = it.uppercase() },
-                            label = { Text("Your Rejoin Code (e.g. WILL-4829)") },
+                            label = { Text("Your Rejoin Code (e.g. READER-4829)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -513,6 +542,7 @@ private fun ActivePartyDashboard(
     totalNoteCount: Int,
     isBusy: Boolean,
     partyAlertsEnabled: Boolean,
+    rosterMembers: List<PartyRosterMemberUi>,
     fmt: SimpleDateFormat,
     onSyncNow: () -> Unit,
     onTogglePartyAlerts: (Boolean) -> Unit,
@@ -684,6 +714,66 @@ private fun ActivePartyDashboard(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         if (granted) onTogglePartyAlerts(true)
+    }
+
+    // Spoiler-Safe Party Member Roster (ONLY shows comics you've both started)
+    if (rosterMembers.isNotEmpty()) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Party Roster (${rosterMembers.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                rosterMembers.forEach { member ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(member.pinColorHex)),
+                            )
+                            Text(
+                                text = member.displayName + if (member.isMe) " (You)" else "",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        if (!member.isMe) {
+                            if (member.sharedStartedComics.isEmpty()) {
+                                Text(
+                                    text = "   No shared comics started yet (unstarted series stay hidden)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else {
+                                member.sharedStartedComics.take(4).forEach { c ->
+                                    val status = if (c.isRead) "Finished" else "p.${c.maxPageRead + 1}"
+                                    Text(
+                                        text = "   • ${c.seriesTitle} (${c.issueLabel}): $status",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // Spoiler-free partner read-ahead & note notifications

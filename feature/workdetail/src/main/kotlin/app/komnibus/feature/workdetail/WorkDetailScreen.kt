@@ -25,6 +25,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.foundation.Image
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.automirrored.rounded.Sort
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.asImageBitmap
+import app.komnibus.engine.notes.ActiveWifiComicShare
+import app.komnibus.engine.notes.LocalWifiComicShareServer
+import app.komnibus.engine.notes.PartyQrCodec
+import java.io.File
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Download
@@ -74,6 +86,23 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.platform.LocalContext
+import app.komnibus.core.database.dao.ReadingGuideDao
+import app.komnibus.core.datastore.UserPreferencesRepository
+import app.komnibus.core.datastore.WorkMetadataOverride
+import app.komnibus.core.datastore.WorkMetadataOverrideStore
+import app.komnibus.core.datastore.applyMetadataOverride
+import app.komnibus.core.model.ReadingGuide
+import app.komnibus.core.model.ReadingStatus
 import app.komnibus.core.database.dao.EntryDao
 import app.komnibus.core.database.dao.WorkDao
 import app.komnibus.core.database.entity.toDomain
@@ -112,6 +141,12 @@ import kotlinx.coroutines.launch
 import java.security.MessageDigest
 import javax.inject.Inject
 
+enum class ChapterFilter(val label: String) {
+    ALL("All"),
+    UNREAD("Unread"),
+    DOWNLOADED("Downloaded"),
+}
+
 data class WorkDetailUiState(
     val isLoading: Boolean = true,
     val error: String? = null,
@@ -122,12 +157,28 @@ data class WorkDetailUiState(
     val showAllWhenOffline: Boolean = false,
     val seriesNotes: List<PageNote> = emptyList(),
     val myAuthorId: String = "local-reader",
+    val chapterFilter: ChapterFilter = ChapterFilter.ALL,
+    val sortDescending: Boolean = false,
+    val readingStatus: ReadingStatus = ReadingStatus.NONE,
+    val hasMetadataOverride: Boolean = false,
+    val libraryWorks: List<Work> = emptyList(),
+    val readingGuides: List<ReadingGuide> = emptyList(),
+    val lockedShelves: Set<String> = emptySet(),
+    val workShelves: Map<String, Set<String>> = emptyMap(),
 ) {
     val visibleEntries: List<Entry>
-        get() = if (isOffline && !isOfflineLocalSource && !showAllWhenOffline) {
-            entries.filter { it.downloadState == DownloadState.DOWNLOADED }
-        } else {
-            entries
+        get() {
+            val base = if (isOffline && !isOfflineLocalSource && !showAllWhenOffline) {
+                entries.filter { it.downloadState == DownloadState.DOWNLOADED }
+            } else {
+                entries
+            }
+            val filtered = when (chapterFilter) {
+                ChapterFilter.ALL -> base
+                ChapterFilter.UNREAD -> base.filter { !it.isRead }
+                ChapterFilter.DOWNLOADED -> base.filter { it.downloadState == DownloadState.DOWNLOADED }
+            }
+            return if (sortDescending) filtered.reversed() else filtered
         }
 }
 
@@ -136,6 +187,9 @@ class WorkDetailViewModel @Inject constructor(
     private val sourceRegistry: SourceRegistry,
     private val workDao: WorkDao,
     private val entryDao: EntryDao,
+    private val readingGuideDao: ReadingGuideDao,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val metadataOverrideStore: WorkMetadataOverrideStore,
     private val downloadManager: KomnibusDownloadManager,
     private val connectivityObserver: NetworkConnectivityObserver,
     private val notesDao: NotesDao,
@@ -176,8 +230,55 @@ class WorkDetailViewModel @Inject constructor(
             launch {
                 workDao.observeWork(workId).collect { entity ->
                     if (entity != null) {
-                        _uiState.update { it.copy(work = entity.toDomain()) }
+                        val base = entity.toDomain()
+                        val override = metadataOverrideStore.getOverride(base.id)
+                        _uiState.update {
+                            it.copy(
+                                work = applyMetadataOverride(base, override),
+                                hasMetadataOverride = override != null,
+                            )
+                        }
                     }
+                }
+            }
+            launch {
+                metadataOverrideStore.overrides.collect { overrides ->
+                    val current = _uiState.value.work ?: return@collect
+                    val ov = overrides[current.id]
+                    _uiState.update {
+                        it.copy(
+                            work = if (ov != null) applyMetadataOverride(current, ov) else current,
+                            hasMetadataOverride = ov != null,
+                        )
+                    }
+                }
+            }
+            launch {
+                preferencesRepository.preferences.collect { prefs ->
+                    _uiState.update {
+                        it.copy(
+                            readingStatus = prefs.workReadingStatuses[workId] ?: ReadingStatus.NONE,
+                            lockedShelves = prefs.lockedShelves,
+                            workShelves = prefs.workShelves,
+                        )
+                    }
+                }
+            }
+            launch {
+                workDao.observeLibrary().collect { entities ->
+                    _uiState.update { st ->
+                        st.copy(
+                            libraryWorks = entities.map { e ->
+                                val w = e.toDomain()
+                                metadataOverrideStore.applyTo(w)
+                            },
+                        )
+                    }
+                }
+            }
+            launch {
+                readingGuideDao.observeGuides().collect { guides ->
+                    _uiState.update { it.copy(readingGuides = guides.map { g -> g.toDomain() }) }
                 }
             }
             launch {
@@ -350,6 +451,46 @@ class WorkDetailViewModel @Inject constructor(
         }
     }
 
+    fun setChapterFilter(filter: ChapterFilter) {
+        _uiState.update { it.copy(chapterFilter = filter) }
+    }
+
+    fun toggleSortDescending() {
+        _uiState.update { it.copy(sortDescending = !it.sortDescending) }
+    }
+
+    fun markThisAndPreviousRead(target: Entry) {
+        val ordered = _uiState.value.entries
+        val idx = ordered.indexOfFirst { it.id == target.id }
+        if (idx < 0) return
+        val ids = ordered.subList(0, idx + 1).map { it.id }
+        viewModelScope.launch {
+            entryDao.setReadStateForEntryIds(ids, isRead = true, timestampMs = System.currentTimeMillis())
+            if (notesDao.getActiveParty() != null) {
+                notesSyncCoordinator.syncNow(minIntervalMs = 5_000L, scheduleRetryOnFailure = true)
+            }
+        }
+    }
+
+    fun batchDownloadUnread(limit: Int?) {
+        val work = _uiState.value.work ?: return
+        if (_uiState.value.isOfflineLocalSource) return
+        val targets = _uiState.value.entries
+            .filter { !it.isRead && it.downloadState != DownloadState.DOWNLOADED && it.downloadState != DownloadState.DOWNLOADING }
+            .let { list -> if (limit != null) list.take(limit) else list }
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            for (entry in targets) {
+                downloadManager.enqueueDownload(
+                    sourceId = work.sourceId,
+                    workId = work.id,
+                    entryId = entry.id,
+                    entryKey = entry.sourceKey,
+                )
+            }
+        }
+    }
+
     fun toggleDownload(entry: Entry) {
         val work = _uiState.value.work ?: return
         viewModelScope.launch {
@@ -365,6 +506,33 @@ class WorkDetailViewModel @Inject constructor(
                     entryId = entry.id,
                     entryKey = entry.sourceKey,
                 )
+            }
+        }
+    }
+    fun setReadingStatus(status: ReadingStatus) {
+        val workId = _uiState.value.work?.id ?: return
+        viewModelScope.launch {
+            preferencesRepository.setWorkReadingStatus(workId, status)
+        }
+    }
+
+    fun saveMetadataOverride(override: WorkMetadataOverride) {
+        metadataOverrideStore.saveOverride(override)
+        _uiState.update { st ->
+            st.copy(
+                work = st.work?.let { applyMetadataOverride(it, override) },
+                hasMetadataOverride = true,
+            )
+        }
+    }
+
+    fun resetMetadataOverride() {
+        val workId = _uiState.value.work?.id ?: return
+        metadataOverrideStore.clearOverride(workId)
+        viewModelScope.launch {
+            val fresh = workDao.observeWork(workId).firstOrNull()?.toDomain()
+            if (fresh != null) {
+                _uiState.update { it.copy(work = fresh, hasMetadataOverride = false) }
             }
         }
     }
@@ -387,14 +555,45 @@ fun WorkDetailScreen(
         noteId: String,
     ) -> Unit = { sId, wId, eId, eKey, t, _, _ -> onOpenReader(sId, wId, eId, eKey, t) },
     onMigrateWork: (workId: String) -> Unit = {},
+    onOpenWork: (sourceId: String, workKey: String) -> Unit = { _, _ -> },
+    onOpenGuide: (guideId: String) -> Unit = {},
+    onSearchTagGlobally: (query: String) -> Unit = {},
+    hiddenShelvesUnlocked: Boolean = false,
     viewModel: WorkDetailViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(sourceId, workKey) {
         viewModel.load(sourceId, workKey)
     }
 
+    val context = LocalContext.current
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showSeriesNotesSheet by remember { mutableStateOf(false) }
+    var showDownloadMenu by remember { mutableStateOf(false) }
+    var showEditInfoDialog by remember { mutableStateOf(false) }
+    var selectedMetaTag by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var customCoverPreviewPath by remember { mutableStateOf<String?>(null) }
+    var activeWifiShare by remember { mutableStateOf<ActiveWifiComicShare?>(null) }
+
+    val coverPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        val workId = state.work?.id ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            runCatching {
+                val dir = File(context.filesDir, "custom_covers").apply { mkdirs() }
+                val dest = File(dir, "$workId.img")
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    dest.outputStream().use { output -> input.copyTo(output) }
+                }
+                customCoverPreviewPath = "file://${dest.absolutePath}"
+            }
+        }
+    }
+
+    DisposableEffect(activeWifiShare) {
+        val current = activeWifiShare
+        onDispose { current?.stop?.invoke() }
+    }
 
     Scaffold(
         topBar = {
@@ -423,6 +622,17 @@ fun WorkDetailScreen(
                         }
                     }
                     if (activeWork != null) {
+                        IconButton(
+                            onClick = {
+                                customCoverPreviewPath = null
+                                showEditInfoDialog = true
+                            },
+                        ) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "Edit info & cover",
+                            )
+                        }
                         IconButton(onClick = { onMigrateWork(activeWork.id) }) {
                             Icon(
                                 Icons.Rounded.SwapHoriz,
@@ -706,26 +916,62 @@ fun WorkDetailScreen(
                             }
                         }
 
-                        if (work.genres.isNotEmpty()) {
+                        item {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Status:",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                                ReadingStatus.entries.filter { it != ReadingStatus.NONE }.forEach { status ->
+                                    FilterChip(
+                                        selected = state.readingStatus == status,
+                                        onClick = {
+                                            viewModel.setReadingStatus(
+                                                if (state.readingStatus == status) ReadingStatus.NONE else status,
+                                            )
+                                        },
+                                        label = { Text(status.label, maxLines = 1, softWrap = false) },
+                                    )
+                                }
+                            }
+                        }
+
+                        val metaChips = buildList<Pair<String, String>> {
+                            work.publisher?.takeIf { it.isNotBlank() }?.let { add("Publisher" to it) }
+                            work.authors.forEach { if (it.isNotBlank()) add("Writer" to it) }
+                            work.artists.forEach { if (it.isNotBlank()) add("Artist" to it) }
+                            work.characters.forEach { if (it.isNotBlank()) add("Character" to it) }
+                            work.genres.forEach { if (it.isNotBlank()) add("Genre" to it) }
+                        }.distinctBy { "${it.first}:${it.second.lowercase()}" }
+
+                        if (metaChips.isNotEmpty()) {
                             item {
                                 FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(horizontal = 16.dp, vertical = 4.dp),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    work.genres.take(8).forEach { tag ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = RoundedCornerShape(6.dp),
-                                        ) {
-                                            Text(
-                                                text = tag,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                            )
-                                        }
+                                    metaChips.take(18).forEach { (kind, value) ->
+                                        AssistChip(
+                                            onClick = { selectedMetaTag = kind to value },
+                                            label = {
+                                                Text(
+                                                    text = if (kind == "Genre") value else "$kind: $value",
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            },
+                                        )
                                     }
                                 }
                             }
@@ -772,24 +1018,55 @@ fun WorkDetailScreen(
 
                     item {
                         val allRead = state.visibleEntries.isNotEmpty() && state.visibleEntries.all { it.isRead }
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            Text(
-                                text = "Issues & Chapters (${state.visibleEntries.size})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            if (state.visibleEntries.isNotEmpty()) {
-                                TextButton(onClick = { viewModel.markAllEntriesRead(!allRead) }) {
-                                    Text(
-                                        text = if (allRead) "Mark all unread" else "Mark all read",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "Issues & Chapters (${state.visibleEntries.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (!state.isOfflineLocalSource && state.entries.isNotEmpty()) {
+                                        Box {
+                                            IconButton(onClick = { showDownloadMenu = true }) {
+                                                Icon(Icons.Rounded.Download, contentDescription = "Batch download")
+                                            }
+                                            DropdownMenu(expanded = showDownloadMenu, onDismissRequest = { showDownloadMenu = false }) {
+                                                DropdownMenuItem(text = { Text("Download next 1 unread") }, onClick = { showDownloadMenu = false; viewModel.batchDownloadUnread(1) })
+                                                DropdownMenuItem(text = { Text("Download next 5 unread") }, onClick = { showDownloadMenu = false; viewModel.batchDownloadUnread(5) })
+                                                DropdownMenuItem(text = { Text("Download all unread") }, onClick = { showDownloadMenu = false; viewModel.batchDownloadUnread(null) })
+                                            }
+                                        }
+                                    }
+                                    IconButton(onClick = viewModel::toggleSortDescending) {
+                                        Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = "Reverse chapter order")
+                                    }
+                                    if (state.visibleEntries.isNotEmpty()) {
+                                        TextButton(onClick = { viewModel.markAllEntriesRead(!allRead) }) {
+                                            Text(
+                                                text = if (allRead) "All unread" else "All read",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ChapterFilter.entries.forEach { f ->
+                                    FilterChip(
+                                        selected = state.chapterFilter == f,
+                                        onClick = { viewModel.setChapterFilter(f) },
+                                        label = { Text(f.label, maxLines = 1) },
                                     )
                                 }
                             }
@@ -842,6 +1119,7 @@ fun WorkDetailScreen(
                                 }
                             },
                             trailingContent = {
+                                var rowMenuOpen by remember { mutableStateOf(false) }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(onClick = { viewModel.toggleEntryRead(entry) }) {
                                         Icon(
@@ -857,6 +1135,41 @@ fun WorkDetailScreen(
                                                 MaterialTheme.colorScheme.onSurfaceVariant
                                             },
                                         )
+                                    }
+                                    Box {
+                                        IconButton(onClick = { rowMenuOpen = true }) {
+                                            Icon(Icons.Rounded.MoreVert, contentDescription = "More actions")
+                                        }
+                                        DropdownMenu(expanded = rowMenuOpen, onDismissRequest = { rowMenuOpen = false }) {
+                                            DropdownMenuItem(
+                                                text = { Text("Mark this & previous read") },
+                                                onClick = {
+                                                    rowMenuOpen = false
+                                                    viewModel.markThisAndPreviousRead(entry)
+                                                },
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text(if (entry.isRead) "Mark unread" else "Mark read") },
+                                                onClick = {
+                                                    rowMenuOpen = false
+                                                    viewModel.toggleEntryRead(entry)
+                                                },
+                                            )
+                                            if (state.isOfflineLocalSource) {
+                                                val localFile = File(entry.sourceKey)
+                                                if (localFile.exists() && localFile.isFile) {
+                                                    DropdownMenuItem(
+                                                        leadingIcon = { Icon(Icons.Rounded.Wifi, contentDescription = null) },
+                                                        text = { Text("Send over Wi-Fi (QR)") },
+                                                        onClick = {
+                                                            rowMenuOpen = false
+                                                            activeWifiShare?.stop?.invoke()
+                                                            activeWifiShare = LocalWifiComicShareServer.startOneShot(localFile).getOrNull()
+                                                        },
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     if (!state.isOfflineLocalSource) {
                                         when (entry.downloadState) {
@@ -901,6 +1214,50 @@ fun WorkDetailScreen(
                         )
                     }
                 }
+                }
+            }
+        }
+    }
+
+    val wifiShare = activeWifiShare
+    if (wifiShare != null) {
+        val qrBmp = remember(wifiShare.shareUrl) {
+            runCatching { PartyQrCodec.renderQrBitmap(wifiShare.shareUrl, 400) }.getOrNull()
+        }
+        ModalBottomSheet(
+            onDismissRequest = {
+                wifiShare.stop()
+                activeWifiShare = null
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Send Over Wi-Fi", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                Text(wifiShare.fileName, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (qrBmp != null) {
+                    Image(
+                        bitmap = qrBmp.asImageBitmap(),
+                        contentDescription = "Wi-Fi transfer QR",
+                        modifier = Modifier.size(210.dp),
+                    )
+                }
+                Text(
+                    text = "Scan from another phone on the same Wi-Fi:\n${wifiShare.shareUrl}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Button(onClick = {
+                    wifiShare.stop()
+                    activeWifiShare = null
+                }) {
+                    Text("Stop Sharing")
                 }
             }
         }
@@ -1001,6 +1358,179 @@ fun WorkDetailScreen(
                 }
             }
         }
+    }
+
+    selectedMetaTag?.let { (kind, value) ->
+        val lower = value.lowercase()
+        val matchingWorks = state.libraryWorks.filter { w ->
+            val hidden = !hiddenShelvesUnlocked &&
+                state.lockedShelves.isNotEmpty() &&
+                (state.workShelves[w.id]?.any { it in state.lockedShelves } == true)
+            !hidden && (
+                w.publisher?.lowercase() == lower ||
+                    w.authors.any { it.lowercase() == lower } ||
+                    w.artists.any { it.lowercase() == lower } ||
+                    w.characters.any { it.lowercase() == lower } ||
+                    w.genres.any { it.lowercase() == lower }
+                )
+        }
+        val matchingGuides = state.readingGuides.filter { g ->
+            g.title.lowercase().contains(lower) ||
+                g.subtitle.orEmpty().lowercase().contains(lower) ||
+                g.tags.any { it.lowercase().contains(lower) }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { selectedMetaTag = null },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("$kind: $value", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Black)
+                Button(
+                    onClick = {
+                        selectedMetaTag = null
+                        onSearchTagGlobally(value)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Search all sources for \"$value\"")
+                }
+                if (matchingWorks.isNotEmpty()) {
+                    Text("In Your Library (${matchingWorks.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    matchingWorks.forEach { mw ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedMetaTag = null
+                                    onOpenWork(mw.sourceId, mw.sourceKey)
+                                },
+                        ) {
+                            ListItem(
+                                headlineContent = { Text(mw.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = {
+                                    Text(
+                                        listOfNotNull(mw.publisher, mw.startYear?.toString()).joinToString(" • "),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+                if (matchingGuides.isNotEmpty()) {
+                    Text("Related Reading Guides (${matchingGuides.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    matchingGuides.forEach { g ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    selectedMetaTag = null
+                                    onOpenGuide(g.id)
+                                },
+                        ) {
+                            ListItem(
+                                leadingContent = { Icon(Icons.Rounded.Map, contentDescription = null) },
+                                headlineContent = { Text(g.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                supportingContent = { Text("${g.completedItems}/${g.totalItems} read") },
+                            )
+                        }
+                    }
+                }
+                if (matchingWorks.isEmpty() && matchingGuides.isEmpty()) {
+                    Text(
+                        "No other series or guides matching \"$value\" in your library yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
+    val editWork = state.work
+    if (showEditInfoDialog && editWork != null) {
+        var title by remember(editWork.id) { mutableStateOf(editWork.title) }
+        var publisher by remember(editWork.id) { mutableStateOf(editWork.publisher.orEmpty()) }
+        var writers by remember(editWork.id) { mutableStateOf(editWork.authors.joinToString(", ")) }
+        var artists by remember(editWork.id) { mutableStateOf(editWork.artists.joinToString(", ")) }
+        var characters by remember(editWork.id) { mutableStateOf(editWork.characters.joinToString(", ")) }
+        var genres by remember(editWork.id) { mutableStateOf(editWork.genres.joinToString(", ")) }
+        var summary by remember(editWork.id) { mutableStateOf(editWork.summary.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showEditInfoDialog = false },
+            title = { Text("Edit Info & Cover") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = { coverPickerLauncher.launch(arrayOf("image/*")) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (customCoverPreviewPath != null) "Custom Cover Selected ✓" else "Pick Custom Cover Image")
+                    }
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = publisher, onValueChange = { publisher = it }, label = { Text("Publisher") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = writers, onValueChange = { writers = it }, label = { Text("Writers (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = artists, onValueChange = { artists = it }, label = { Text("Artists (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = characters, onValueChange = { characters = it }, label = { Text("Characters (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = genres, onValueChange = { genres = it }, label = { Text("Genres (comma-separated)") }, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = summary, onValueChange = { summary = it }, label = { Text("Summary") }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                    if (state.hasMetadataOverride) {
+                        TextButton(
+                            onClick = {
+                                viewModel.resetMetadataOverride()
+                                showEditInfoDialog = false
+                            },
+                        ) {
+                            Text("Reset to Source Metadata")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        fun splitCsv(raw: String): List<String>? =
+                            raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }
+                        viewModel.saveMetadataOverride(
+                            WorkMetadataOverride(
+                                workId = editWork.id,
+                                title = title.trim().takeIf { it.isNotBlank() },
+                                coverUrl = customCoverPreviewPath ?: editWork.coverUrl,
+                                publisher = publisher.trim().takeIf { it.isNotBlank() },
+                                authors = splitCsv(writers),
+                                artists = splitCsv(artists),
+                                characters = splitCsv(characters),
+                                genres = splitCsv(genres),
+                                summary = summary.trim().takeIf { it.isNotBlank() },
+                            ),
+                        )
+                        showEditInfoDialog = false
+                    },
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditInfoDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

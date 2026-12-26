@@ -9,15 +9,29 @@ import androidx.work.WorkManager
 import app.komnibus.core.database.dao.EntryDao
 import app.komnibus.core.database.dao.NotesDao
 import app.komnibus.core.database.dao.WorkDao
+import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.ComicReadProgress
+import app.komnibus.core.model.AuthorPartyProgressFile
+import app.komnibus.core.model.PartyMemberProfile
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+
+@Serializable
+data class CachedPartyRoster(
+    val members: List<PartyMemberProfile> = emptyList(),
+    val partnerProgress: List<AuthorPartyProgressFile> = emptyList(),
+)
 
 sealed interface NotesSyncStatus {
     data object Idle : NotesSyncStatus
@@ -38,13 +52,19 @@ class NotesSyncCoordinator @Inject constructor(
     private val notesDao: NotesDao,
     private val workDao: WorkDao,
     private val entryDao: EntryDao,
+    private val preferencesRepository: UserPreferencesRepository,
     private val comicIdentityResolver: ComicIdentityResolver,
     private val alertManager: NotesPartyAlertManager,
     private val transport: GitHubNotesTransport,
 ) {
     private val mutex = Mutex()
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val rosterFile: File get() = File(context.filesDir, "party_roster_cache.json")
     private val _status = MutableStateFlow<NotesSyncStatus>(NotesSyncStatus.Idle)
     val status: StateFlow<NotesSyncStatus> = _status.asStateFlow()
+
+    private val _roster = MutableStateFlow(loadRosterCache())
+    val roster: StateFlow<CachedPartyRoster> = _roster.asStateFlow()
 
     @Volatile
     private var lastAttemptEpochMs: Long = 0L
@@ -75,12 +95,36 @@ class NotesSyncCoordinator @Inject constructor(
                 )
             } ?: return Result.success(NotesSyncReport(syncedAtEpochMs = now))
 
-            val localProgress = buildLocalProgressSnapshot()
+            val isIncognito = runCatching { preferencesRepository.preferences.first().incognitoMode }.getOrDefault(false)
+            val localProgress = if (isIncognito) emptyList() else buildLocalProgressSnapshot()
             lastAttemptEpochMs = now
             _status.value = NotesSyncStatus.Syncing
             val result = transport.syncParty(party, localProgress)
             result.onSuccess { report ->
                 _status.value = NotesSyncStatus.Synced(report)
+                if (report.partnerProgress.isNotEmpty()) {
+                    val prev = _roster.value
+                    val mergedProg = (report.partnerProgress + prev.partnerProgress).distinctBy { it.authorId }
+                    val next = prev.copy(partnerProgress = mergedProg)
+                    _roster.value = next
+                    saveRosterCache(next)
+                }
+                // Refresh manifest member roster opportunistically when tree changed
+                if (!report.notModifiedTree) {
+                    runCatching {
+                        val manifest = transport.fetchPartyManifest(
+                            party.repoOwner,
+                            party.repoName,
+                            party.branch,
+                            party.githubToken,
+                        ).getOrNull()
+                        if (manifest != null) {
+                            val next = _roster.value.copy(members = manifest.members)
+                            _roster.value = next
+                            saveRosterCache(next)
+                        }
+                    }
+                }
                 runCatching {
                     alertManager.processSyncReport(party.authorId, localProgress, report)
                 }
@@ -117,6 +161,15 @@ class NotesSyncCoordinator @Inject constructor(
                 )
             }
     }.getOrDefault(emptyList())
+
+    private fun loadRosterCache(): CachedPartyRoster = runCatching {
+        if (!rosterFile.exists()) return CachedPartyRoster()
+        json.decodeFromString<CachedPartyRoster>(rosterFile.readText())
+    }.getOrDefault(CachedPartyRoster())
+
+    private fun saveRosterCache(data: CachedPartyRoster) {
+        runCatching { rosterFile.writeText(json.encodeToString(data)) }
+    }
 
     fun enqueueRetryWorker() {
         runCatching {

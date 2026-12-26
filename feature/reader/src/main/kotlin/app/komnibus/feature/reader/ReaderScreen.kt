@@ -142,10 +142,12 @@ import app.komnibus.core.database.entity.NoteReplyEntity
 import app.komnibus.core.database.entity.PageNoteEntity
 import app.komnibus.core.database.entity.toDomain
 import app.komnibus.core.database.entity.toEntity
+import app.komnibus.core.datastore.ReadingStatsStore
 import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.ComicFormat
 import app.komnibus.core.model.ComicFormatClassifier
 import app.komnibus.core.model.DownloadState
+import app.komnibus.core.model.InkStroke
 import app.komnibus.core.model.NoteColorPalette
 import app.komnibus.core.model.NoteThread
 import app.komnibus.core.model.StickyNoteVisibilityMode
@@ -173,7 +175,12 @@ import app.komnibus.engine.downloader.KomnibusDownloadManager
 import app.komnibus.engine.reader.DecodedPage
 import app.komnibus.engine.reader.PageBitmapPipeline
 import app.komnibus.engine.reader.PageDimensions
+import app.komnibus.engine.reader.HardwareKeyAction
 import app.komnibus.engine.reader.PageSpreadPlanner
+import app.komnibus.engine.reader.ReaderHardwareKeyMapper
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
+import androidx.compose.ui.platform.LocalDensity
 import app.komnibus.engine.reader.ReaderSpread
 import app.komnibus.engine.reader.pageCurlEffect
 import app.komnibus.engine.resolver.GuideCoverResolver
@@ -237,10 +244,16 @@ data class ReaderUiState(
     val autoDetectSpreads: Boolean = true,
     val keepScreenOn: Boolean = true,
     val volumeKeyNavigation: Boolean = false,
+    val hardwareKeyNavEnabled: Boolean = true,
+    val hardwareKeyInvertDirection: Boolean = false,
+    val eInkModeEnabled: Boolean = false,
     val cropBorders: Boolean = false,
     val cropGeneration: Int = 0,
     val colorFilter: ReaderColorFilter = ReaderColorFilter.NONE,
     val brightnessDim: Float = 0f,
+    val hardwareBrightness: Float = -1f,
+    val spreadSoloCoverPage: Boolean = true,
+    val incognitoMode: Boolean = false,
     val smartPanelMlEnabled: Boolean = false,
     val tapZoneMode: ReaderTapZoneMode = ReaderTapZoneMode.STANDARD,
     val autoLandscapeSpread: Boolean = true,
@@ -282,7 +295,7 @@ data class ReaderUiState(
             mode = effectiveSpreadMode,
             dimensionsByPage = dimensionsByPage,
             autoDetectSpreads = autoDetectSpreads,
-            soloCoverPage = true,
+            soloCoverPage = spreadSoloCoverPage,
         )
 }
 
@@ -297,6 +310,7 @@ class ReaderViewModel @Inject constructor(
     private val smartSourceResolver: SmartSourceResolver,
     private val guideCoverResolver: GuideCoverResolver,
     private val preferencesRepository: UserPreferencesRepository,
+    private val readingStatsStore: ReadingStatsStore,
     private val downloadManager: KomnibusDownloadManager,
     private val smartPanelEngine: HybridSmartPanelEngine,
     private val notesDao: NotesDao,
@@ -518,9 +532,15 @@ class ReaderViewModel @Inject constructor(
                         autoDetectSpreads = prefs.autoDetectSpreads,
                         keepScreenOn = prefs.keepScreenOn,
                         volumeKeyNavigation = prefs.volumeKeyNavigation,
+                        hardwareKeyNavEnabled = prefs.hardwareKeyNavEnabled,
+                        hardwareKeyInvertDirection = prefs.hardwareKeyInvertDirection,
+                        eInkModeEnabled = prefs.eInkModeEnabled,
                         cropBorders = prefs.cropBorders,
                         colorFilter = prefs.readerColorFilter,
                         brightnessDim = prefs.readerBrightnessDim,
+                        hardwareBrightness = prefs.readerHardwareBrightness,
+                        spreadSoloCoverPage = prefs.spreadSoloCoverPage,
+                        incognitoMode = prefs.incognitoMode,
                         smartPanelMlEnabled = prefs.smartPanelMlEnabled,
                         tapZoneMode = prefs.readerTapZoneMode,
                         autoLandscapeSpread = prefs.autoLandscapeSpread,
@@ -712,17 +732,29 @@ class ReaderViewModel @Inject constructor(
         }
         val entryId = activeEntryId ?: return
         if (totalPages <= 0) return
-        viewModelScope.launch {
-            entryDao.updateProgress(
-                entryId = entryId,
-                page = page,
-                totalPages = totalPages,
-                panelIndex = panelIndex,
-                isRead = finishedFinalPanel,
-                timestampMs = System.currentTimeMillis(),
-            )
+        if (!_uiState.value.incognitoMode) {
+            val activeWorkId = _uiState.value.workId
+            val activeSrcId = activeSourceId
+            viewModelScope.launch {
+                entryDao.updateProgress(
+                    entryId = entryId,
+                    page = page,
+                    totalPages = totalPages,
+                    panelIndex = panelIndex,
+                    isRead = finishedFinalPanel,
+                    timestampMs = System.currentTimeMillis(),
+                )
+                if (finishedFinalPanel && activeWorkId.isNotBlank()) {
+                    val isLocal = activeSrcId?.startsWith("local:") == true ||
+                        (activeSrcId != null && sourceRegistry.getSourceById(activeSrcId)?.capabilities?.contains(app.komnibus.source.api.SourceCapability.OFFLINE_LOCAL) == true)
+                    downloadManager.autoCleanupReadDownloadsIfEnabled(
+                        workId = activeWorkId,
+                        isLocalOfflineSource = isLocal,
+                    )
+                }
+            }
+            scheduleRemoteProgressSync(page, totalPages, finishedFinalPanel)
         }
-        scheduleRemoteProgressSync(page, totalPages, finishedFinalPanel)
     }
 
     private fun scheduleRemoteProgressSync(page: Int, totalPages: Int, isCompleted: Boolean) {
@@ -763,17 +795,35 @@ class ReaderViewModel @Inject constructor(
         }
 
         val entryId = activeEntryId ?: return
-        viewModelScope.launch {
-            entryDao.updateProgress(
+        val isCompleted = reachedLast && !current.readingMode.isSmartPanel
+        if (!current.incognitoMode) {
+            val nowMs = System.currentTimeMillis()
+            viewModelScope.launch {
+                entryDao.updateProgress(
+                    entryId = entryId,
+                    page = clamped,
+                    totalPages = total,
+                    panelIndex = 0,
+                    isRead = isCompleted,
+                    timestampMs = nowMs,
+                )
+            }
+            readingStatsStore.recordPageTurn(
                 entryId = entryId,
-                page = clamped,
+                workId = current.workId,
+                sourceId = current.sourceId,
+                workKey = activeEntryKey ?: current.workId,
+                workTitle = activeSeriesTitle.ifBlank { current.title },
+                entryTitle = activeIssueLabel.ifBlank { current.title },
+                entryKey = activeEntryKey ?: entryId,
+                coverUrl = null,
+                pageIndex = clamped,
                 totalPages = total,
-                panelIndex = 0,
-                isRead = reachedLast && !current.readingMode.isSmartPanel,
-                timestampMs = System.currentTimeMillis(),
+                finishedIssue = isCompleted,
+                timestampMs = nowMs,
             )
+            scheduleRemoteProgressSync(clamped, total, isCompleted)
         }
-        scheduleRemoteProgressSync(clamped, total, reachedLast && !current.readingMode.isSmartPanel)
     }
 
     fun stepPageByVolume(forward: Boolean) {
@@ -955,6 +1005,91 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setVolumeKeyNavigation(enabled) }
     }
 
+    fun setHardwareKeyNavEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(hardwareKeyNavEnabled = enabled) }
+        viewModelScope.launch { preferencesRepository.setHardwareKeyNavEnabled(enabled) }
+    }
+
+    fun setHardwareKeyInvertDirection(invert: Boolean) {
+        _uiState.update { it.copy(hardwareKeyInvertDirection = invert) }
+        viewModelScope.launch { preferencesRepository.setHardwareKeyInvertDirection(invert) }
+    }
+
+    fun setEInkModeEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(eInkModeEnabled = enabled) }
+        viewModelScope.launch { preferencesRepository.setEInkModeEnabled(enabled) }
+    }
+
+    fun setSpreadSoloCoverPage(solo: Boolean) {
+        _uiState.update { it.copy(spreadSoloCoverPage = solo) }
+        viewModelScope.launch { preferencesRepository.setSpreadSoloCoverPage(solo) }
+    }
+
+    fun setHardwareBrightness(brightness: Float) {
+        val norm = if (brightness < 0f) -1f else brightness.coerceIn(0.05f, 1.0f)
+        _uiState.update { it.copy(hardwareBrightness = norm) }
+        viewModelScope.launch { preferencesRepository.setReaderHardwareBrightness(norm) }
+    }
+
+    fun saveCurrentPageToGallery(context: android.content.Context) {
+        val pageIdx = _uiState.value.currentPageIndex
+        val titleSafe = _uiState.value.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "komnibus" }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val bmp = pipeline?.let { runCatching { it.loadPage(pageIdx, sliceForWebtoon = false) }.getOrNull() }?.slices?.firstOrNull()
+            if (bmp == null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    android.widget.Toast.makeText(context, "Page image not ready yet.", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                return@launch
+            }
+            val saved = runCatching {
+                val values = android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "${titleSafe}_p${pageIdx + 1}.png")
+                    put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Komnibus")
+                }
+                val uri = context.contentResolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("MediaStore insert returned null")
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                }
+            }.isSuccess
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    context,
+                    if (saved) "Saved page ${pageIdx + 1} to Pictures/Komnibus" else "Could not save page image.",
+                    android.widget.Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    fun shareCurrentPageImage(context: android.content.Context) {
+        val pageIdx = _uiState.value.currentPageIndex
+        val titleSafe = _uiState.value.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "komnibus" }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val bmp = pipeline?.let { runCatching { it.loadPage(pageIdx, sliceForWebtoon = false) }.getOrNull() }?.slices?.firstOrNull()
+                ?: return@launch
+            val file = runCatching {
+                val dir = File(context.cacheDir, "backups").apply { mkdirs() }
+                File(dir, "${titleSafe}_p${pageIdx + 1}.png").also { f ->
+                    java.io.FileOutputStream(f).use { out -> bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
+                }
+            }.getOrNull() ?: return@launch
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                runCatching {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(android.content.Intent.createChooser(send, "Share Page ${pageIdx + 1}"))
+                }
+            }
+        }
+    }
+
     private fun startNotesSession(entryId: String, canonicalIssueKey: String, fileFingerprint: String?) {
         notesObserveJob?.cancel()
         notesTickerJob?.cancel()
@@ -1054,7 +1189,13 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
-    fun createStickyNote(pageIndex: Int, xNorm: Float, yNorm: Float, body: String) {
+    fun createStickyNote(
+        pageIndex: Int,
+        xNorm: Float,
+        yNorm: Float,
+        body: String,
+        inkStrokes: List<InkStroke> = emptyList(),
+    ) {
         val st = _uiState.value
         val now = System.currentTimeMillis()
         val clamped = PageImageRectMapper.clampStickyPosition(xNorm, yNorm)
@@ -1090,7 +1231,7 @@ class ReaderViewModel @Inject constructor(
                 authorName = st.myDisplayName,
                 authorColorHex = st.myPinColorHex,
                 body = body.trim(),
-                inkStrokes = emptyList(),
+                inkStrokes = inkStrokes,
                 createdAtEpochMs = now,
                 updatedAtEpochMs = now,
                 deletedAtEpochMs = null,
@@ -1253,9 +1394,13 @@ fun ReaderScreen(
     coverUrl: String? = null,
     initialPageIndex: Int? = null,
     highlightNoteId: String? = null,
+    onReaderClosed: () -> Unit = {},
     onBack: () -> Unit,
     viewModel: ReaderViewModel = hiltViewModel(),
 ) {
+    DisposableEffect(Unit) {
+        onDispose { onReaderClosed() }
+    }
     LaunchedEffect(sourceId, workId, entryId, entryKey, guideId, guideItemId, workKey, workTitle, coverUrl, initialPageIndex, highlightNoteId) {
         viewModel.open(
             sourceId = sourceId,
@@ -1297,29 +1442,67 @@ fun ReaderScreen(
     }
 
     val config = LocalConfiguration.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val isLandscape = config.screenWidthDp > config.screenHeightDp * 1.15f
     LaunchedEffect(isLandscape) {
         viewModel.setLandscapeLayout(isLandscape)
     }
 
     val view = LocalView.current
-    DisposableEffect(state.keepScreenOn, view) {
+    DisposableEffect(state.keepScreenOn, state.hardwareBrightness, view) {
         val window = (view.context as? Activity)?.window
         if (state.keepScreenOn) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+        window?.attributes = window?.attributes?.apply {
+            screenBrightness = if (state.hardwareBrightness < 0f) {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            } else {
+                state.hardwareBrightness.coerceIn(0.05f, 1.0f)
+            }
+        }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window?.attributes = window?.attributes?.apply {
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
         }
     }
 
+    val density = LocalDensity.current
+    val activity = context as? android.app.Activity
+    var hingeGutterDp by remember { mutableStateOf(0.dp) }
+    LaunchedEffect(activity) {
+        if (activity == null) return@LaunchedEffect
+        WindowInfoTracker.getOrCreate(activity)
+            .windowLayoutInfo(activity)
+            .collect { info ->
+                val fold = info.displayFeatures
+                    .filterIsInstance<FoldingFeature>()
+                    .firstOrNull { it.orientation == FoldingFeature.Orientation.VERTICAL }
+                hingeGutterDp = if (fold != null) {
+                    val rawPx = fold.bounds.width().coerceAtLeast(0)
+                    with(density) { (if (rawPx > 0) rawPx.toDp() else 16.dp) }
+                } else {
+                    0.dp
+                }
+            }
+    }
+
     val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(state.volumeKeyNavigation) {
-        if (state.volumeKeyNavigation) {
+    LaunchedEffect(state.volumeKeyNavigation, state.hardwareKeyNavEnabled) {
+        if (state.volumeKeyNavigation || state.hardwareKeyNavEnabled) {
             runCatching { focusRequester.requestFocus() }
         }
+    }
+
+    val effectivePageCurl = state.pageCurlEnabled && !state.eInkModeEnabled
+    val effectiveColorFilter = if (state.eInkModeEnabled && state.colorFilter == ReaderColorFilter.NONE) {
+        ReaderColorFilter.HIGH_CONTRAST
+    } else {
+        state.colorFilter
     }
 
     Box(
@@ -1329,17 +1512,29 @@ fun ReaderScreen(
             .focusRequester(focusRequester)
             .focusable()
             .onPreviewKeyEvent { keyEvent ->
-                if (state.volumeKeyNavigation && keyEvent.type == KeyEventType.KeyDown) {
-                    when (keyEvent.key) {
-                        Key.VolumeDown -> {
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (
+                        ReaderHardwareKeyMapper.mapKeyCode(
+                            nativeKeyCode = keyEvent.nativeKeyEvent.keyCode,
+                            isRtl = state.readingMode.isRtl,
+                            volumeKeyNavEnabled = state.volumeKeyNavigation,
+                            hardwareKeyNavEnabled = state.hardwareKeyNavEnabled,
+                            invertDirection = state.hardwareKeyInvertDirection,
+                        )
+                    ) {
+                        HardwareKeyAction.NEXT -> {
                             viewModel.stepPageByVolume(forward = true)
                             true
                         }
-                        Key.VolumeUp -> {
+                        HardwareKeyAction.PREV -> {
                             viewModel.stepPageByVolume(forward = false)
                             true
                         }
-                        else -> false
+                        HardwareKeyAction.TOGGLE_HUD -> {
+                            showHud = !showHud
+                            true
+                        }
+                        HardwareKeyAction.NONE -> false
                     }
                 } else {
                     false
@@ -1423,9 +1618,11 @@ fun ReaderScreen(
                     currentPageIndex = state.currentPageIndex,
                     isRtl = state.readingMode.isRtl,
                     tapZoneMode = state.tapZoneMode,
-                    pageCurlEnabled = state.pageCurlEnabled,
+                    pageCurlEnabled = effectivePageCurl,
+                    eInkModeEnabled = state.eInkModeEnabled,
+                    hingeGutterDp = hingeGutterDp,
                     cropGeneration = state.cropGeneration,
-                    colorFilter = state.colorFilter.toComposeColorFilter(),
+                    colorFilter = effectiveColorFilter.toComposeColorFilter(),
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
@@ -1874,8 +2071,8 @@ fun ReaderScreen(
             authorName = state.myDisplayName,
             authorColorHex = state.myPinColorHex,
             onDismiss = { pendingStickyDraft = null },
-            onSave = { body ->
-                viewModel.createStickyNote(draft.first, draft.second, draft.third, body)
+            onSave = { body, strokes ->
+                viewModel.createStickyNote(draft.first, draft.second, draft.third, body, strokes)
                 pendingStickyDraft = null
             },
         )
@@ -1959,6 +2156,67 @@ fun ReaderScreen(
                         checked = state.autoDetectSpreads,
                         onCheckedChange = viewModel::setAutoDetectSpreads,
                     )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Separate Cover Page in Spreads",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
+                    Switch(
+                        checked = state.spreadSoloCoverPage,
+                        onCheckedChange = viewModel::setSpreadSoloCoverPage,
+                    )
+                }
+
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (state.hardwareBrightness < 0f) {
+                                "Screen Brightness (System Auto)"
+                            } else {
+                                "Screen Brightness (${(state.hardwareBrightness * 100).roundToInt()}%)"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        if (state.hardwareBrightness >= 0f) {
+                            androidx.compose.material3.TextButton(onClick = { viewModel.setHardwareBrightness(-1f) }) {
+                                Text("Auto")
+                            }
+                        }
+                    }
+                    Slider(
+                        value = if (state.hardwareBrightness < 0f) 0.5f else state.hardwareBrightness,
+                        onValueChange = { viewModel.setHardwareBrightness(it) },
+                        valueRange = 0.05f..1.0f,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        onClick = { viewModel.saveCurrentPageToGallery(ctx) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Save Page", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.shareCurrentPageImage(ctx) },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Share Page", maxLines = 1)
+                    }
                 }
 
                 Row(
@@ -2069,6 +2327,53 @@ fun ReaderScreen(
                     Switch(
                         checked = state.volumeKeyNavigation,
                         onCheckedChange = viewModel::setVolumeKeyNavigation,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Bluetooth / Keyboard / Gamepad Controls",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
+                    Switch(
+                        checked = state.hardwareKeyNavEnabled,
+                        onCheckedChange = viewModel::setHardwareKeyNavEnabled,
+                    )
+                }
+
+                if (state.volumeKeyNavigation || state.hardwareKeyNavEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Invert Hardware Key Direction",
+                            modifier = Modifier.weight(1f).padding(end = 12.dp),
+                        )
+                        Switch(
+                            checked = state.hardwareKeyInvertDirection,
+                            onCheckedChange = viewModel::setHardwareKeyInvertDirection,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "E-Ink Display Mode (Zero Animations)",
+                        modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    )
+                    Switch(
+                        checked = state.eInkModeEnabled,
+                        onCheckedChange = viewModel::setEInkModeEnabled,
                     )
                 }
 
@@ -2221,6 +2526,8 @@ private fun PagedSpreadReader(
     isRtl: Boolean,
     tapZoneMode: ReaderTapZoneMode,
     pageCurlEnabled: Boolean,
+    eInkModeEnabled: Boolean = false,
+    hingeGutterDp: androidx.compose.ui.unit.Dp = 0.dp,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
     noteThreads: List<NoteThread> = emptyList(),
@@ -2249,7 +2556,7 @@ private fun PagedSpreadReader(
     var panOffset by remember(currentSpreadIdx) { mutableStateOf(Offset.Zero) }
     val animatedZoom by animateFloatAsState(
         targetValue = targetZoom,
-        animationSpec = spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
+        animationSpec = if (eInkModeEnabled) tween(0) else spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
         label = "pageZoom",
     )
 
@@ -2402,6 +2709,7 @@ private fun PagedSpreadReader(
         if (pageCurlEnabled && nextSpread != null && curlProgress.value > 0.001f) {
             SpreadContentView(
                 spread = nextSpread,
+                hingeGutterDp = hingeGutterDp,
                 cropGeneration = cropGeneration,
                 colorFilter = colorFilter,
                 loadPage = loadPage,
@@ -2412,6 +2720,7 @@ private fun PagedSpreadReader(
         // Active spread with GPU page curl + bounded pinch/double-tap zoom
         SpreadContentView(
             spread = activeSpread,
+            hingeGutterDp = hingeGutterDp,
             cropGeneration = cropGeneration,
             colorFilter = colorFilter,
             noteThreads = noteThreads,
@@ -2456,6 +2765,7 @@ private sealed interface PageDecodeState {
 @Composable
 private fun SpreadContentView(
     spread: ReaderSpread,
+    hingeGutterDp: androidx.compose.ui.unit.Dp = 0.dp,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
     noteThreads: List<NoteThread> = emptyList(),
@@ -2478,12 +2788,16 @@ private fun SpreadContentView(
     ) {
         spread.visualPageIndices.forEachIndexed { idx, pageIdx ->
             if (idx == 1) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(Color.Black.copy(alpha = 0.55f)),
-                )
+                if (hingeGutterDp > 0.dp) {
+                    Spacer(modifier = Modifier.width(hingeGutterDp))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(Color.Black.copy(alpha = 0.55f)),
+                    )
+                }
             }
             var retryToken by remember(pageIdx, cropGeneration) { mutableIntStateOf(0) }
             var loadState by remember(pageIdx, cropGeneration, retryToken) {

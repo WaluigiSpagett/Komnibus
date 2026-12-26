@@ -83,8 +83,15 @@ data class GlobalSearchUiState(
 class GlobalSearchViewModel @Inject constructor(
     private val workDao: WorkDao,
     private val readingGuideDao: ReadingGuideDao,
+    private val preferencesRepository: app.komnibus.core.datastore.UserPreferencesRepository,
     private val sourceRegistry: SourceRegistry,
 ) : ViewModel() {
+
+    private var hiddenShelvesUnlocked = false
+
+    fun setHiddenShelvesUnlocked(unlocked: Boolean) {
+        hiddenShelvesUnlocked = unlocked
+    }
 
     private val _uiState = MutableStateFlow(GlobalSearchUiState())
     val uiState: StateFlow<GlobalSearchUiState> = _uiState.asStateFlow()
@@ -107,13 +114,21 @@ class GlobalSearchViewModel @Inject constructor(
             _uiState.update { it.copy(isSearching = true, hasSearched = true) }
             val lower = needle.lowercase()
 
+            val prefs = preferencesRepository.preferences.first()
             val localWorks = workDao.observeLibrary().first()
                 .map { it.toDomain() }
-                .filter {
-                    it.title.lowercase().contains(lower) ||
-                        it.publisher?.lowercase()?.contains(lower) == true ||
-                        it.authors.any { a -> a.lowercase().contains(lower) } ||
-                        it.characters.any { c -> c.lowercase().contains(lower) }
+                .filter { w ->
+                    val hidden = !hiddenShelvesUnlocked &&
+                        prefs.lockedShelves.isNotEmpty() &&
+                        (prefs.workShelves[w.id]?.any { it in prefs.lockedShelves } == true)
+                    !hidden && (
+                        w.title.lowercase().contains(lower) ||
+                            w.publisher?.lowercase()?.contains(lower) == true ||
+                            w.authors.any { a -> a.lowercase().contains(lower) } ||
+                            w.artists.any { a -> a.lowercase().contains(lower) } ||
+                            w.characters.any { c -> c.lowercase().contains(lower) } ||
+                            w.genres.any { g -> g.lowercase().contains(lower) }
+                        )
                 }
 
             val guides = readingGuideDao.observeGuides().first()
@@ -149,11 +164,22 @@ class GlobalSearchViewModel @Inject constructor(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun GlobalSearchScreen(
+    initialQuery: String = "",
+    hiddenShelvesUnlocked: Boolean = false,
     onBack: () -> Unit,
     onOpenWorkDetail: (sourceId: String, workKey: String) -> Unit,
     onOpenGuideDetail: (guideId: String) -> Unit,
     viewModel: GlobalSearchViewModel = hiltViewModel(),
 ) {
+    androidx.compose.runtime.LaunchedEffect(hiddenShelvesUnlocked) {
+        viewModel.setHiddenShelvesUnlocked(hiddenShelvesUnlocked)
+    }
+    androidx.compose.runtime.LaunchedEffect(initialQuery) {
+        if (initialQuery.isNotBlank()) {
+            viewModel.onQueryChanged(initialQuery)
+            viewModel.executeSearch()
+        }
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
 
     Scaffold(

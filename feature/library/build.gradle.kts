@@ -35,6 +35,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:ui"))
     implementation(project(":engine:resolver"))
+    implementation(project(":engine:metadata"))
     implementation(project(":source:api"))
 
     implementation(libs.androidx.activity.compose)
@@ -44,4 +45,6 @@ dependencies {
     implementation(libs.hilt.android)
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.navigation.compose)
+
+    testImplementation(libs.junit)
 }

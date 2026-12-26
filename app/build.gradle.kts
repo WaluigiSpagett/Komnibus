@@ -15,8 +15,8 @@ android {
         applicationId = "app.komnibus"
         minSdk = 33
         targetSdk = 36
-        versionCode = 18
-        versionName = "1.2.1"
+        versionCode = 19
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -125,6 +125,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.compose.material3.adaptive.navigation.suite)
+    implementation(libs.androidx.window)
     implementation(libs.androidx.profileinstaller)
 
     implementation(libs.coil.compose)

@@ -28,9 +28,10 @@ Stop juggling browser tabs to figure out what issue to read next in a crossover 
 - **1,700+ Searchable Community Orders**: Clean, plain-English titles with zero cryptic acronyms — browse by **Publisher → Section → Character / Event** or import/export standard **`.cbl` XML** and **`.json`** reading lists.
 - **Cross-Source Waterfall Resolver & Progress Tracking**: Tap any issue to resolve it across your Library, local archives, Komga/OPDS servers, and installed sources. Track `%` completion on both My Guides and Guide Detail, manually toggle individual issues, or mark all read/reset progress in one tap.
 
-### 3. Shared Comic Notes Party (`v1.2.0` — 100% Non-Destructive)
-Read together with a partner or friend by pinning translucent sticky notes, replies, and emoji reactions directly onto any comic, manga, Webtoon, or PDF page — **without ever modifying the underlying file**.
-- **Translucent Frosted-Glass Sticky Notes**: Pinned in normalized page-image coordinates so notes stay glued to the exact panel across Single Page, 2-Page Spreads, Webtoon vertical scroll, and Smart Panel zoom. **Press & hold** any note to peek underneath; drag the colored header bar to move your own notes.
+### 3. Shared Comic Notes Party (`v1.3.0` — 100% Non-Destructive)
+Read together with a partner or friend by pinning translucent text or **handwritten doodle** sticky notes, replies, and emoji reactions directly onto any comic, manga, Webtoon, or PDF page — **without ever modifying the underlying file**.
+- **Text & Handwritten Doodle Notes**: Pinned in normalized page-image coordinates across Single Page, 2-Page Spreads, Webtoon vertical scroll, and Smart Panel zoom. Draw freehand vector doodles with color picker & undo, **press & hold** any note to peek underneath, and drag to reposition your own notes.
+- **Spoiler-Safe Party Roster & Live QR Camera**: See progress *only* for comics both readers have started, scan invite QRs live with CameraX + ZXing (zero Play Services/MLKit), and share local files directly over Wi-Fi QR.
 - **Zero-Developer-Backend Private GitHub Sync**: Uses **one private GitHub repo** for your entire party (folder-per-comic, per-author files = zero Git merge conflicts). Lightweight `git/trees` ETag `304` checks cost **0 API quota** when idle.
 - **QR Pairing, Backups & Rejoin Codes**: Share a Party Invite QR (or personal Recovery QR) so a partner can join in one tap without needing a GitHub account. Every member gets a personal rejoin code saved in the repo, and party credentials/notes are included in `.komnibus.json` backups.
 - **Visual Page Verification (`dHash`)**: Stores only tiny 64-bit perceptual hashes (zero copyrighted pixels) to auto-align notes across editions with extra cover/credits pages (`±2` pages) and prevent pasting notes onto mismatched artwork.
@@ -61,10 +62,10 @@ Grab the latest signed APK from [**GitHub Releases**](https://github.com/Waluigi
 
 | Device Architecture | Recommended APK |
 | :--- | :--- |
-| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komnibus-v1.2.1-arm64-v8a.apk` |
-| Older 32-bit ARM devices | `komnibus-v1.2.1-armeabi-v7a.apk` |
-| Emulators / x86_64 Chromebooks | `komnibus-v1.2.1-x86_64.apk` |
-| Unsure | `komnibus-v1.2.1-universal.apk` |
+| Modern Android 13+ phones & tablets (Pixel, Samsung, OnePlus, etc.) | `komnibus-v1.3.0-arm64-v8a.apk` |
+| Older 32-bit ARM devices | `komnibus-v1.3.0-armeabi-v7a.apk` |
+| Emulators / x86_64 Chromebooks | `komnibus-v1.3.0-x86_64.apk` |
+| Unsure | `komnibus-v1.3.0-universal.apk` |
 
 Verify checksums against the attached `SHA256SUMS.txt`.
 
@@ -79,9 +80,13 @@ Verify checksums against the attached `SHA256SUMS.txt`.
 - **7 Reading Modes**: Smart Panel Guided View (LTR/RTL), Single Page (LTR/RTL), 2-Page Spread (LTR/RTL with solo cover alignment, center spine shadow & **Auto 2-Page Spread in Landscape**), and Webtoon Vertical (GPU-safe tall-strip slicing + **smooth Auto-Scroll** with Slow/Medium/Fast speeds).
 - **Power Reader Controls**: **Page Bookmarks** (gold badge on thumbnails + quick-jump chip row in Settings), **Customizable Tap Zones** (`Standard`, `Edges`, `L-Shape`, `Off`), native Android 13+ **AGSL GPU Page Curl**, pinch/double-tap zoom, thumbnail scrubber, auto-crop margins, color filters, night dimmer, and volume-key navigation.
 
-### Library Power Features & Daily-Driver Hub
-- **Organize Your Vault**: Custom **Shelves / Categories**, **Unread Count Badges**, **Sort Options** (`Title A–Z`, `Recently Read`, `Most Unread`, `Date Added`), and **Long-Press Multi-Select** (Mark Read/Unread, Assign Shelf, Remove).
-- **Download Queue & Storage Manager**: Live storage breakdown (`Downloaded Comics`, `Image & Page Cache`, `Neural Panel Models`), one-tap **Clear Cache**, **Delete All Downloads**, and per-item Cancel/Retry/Delete controls.
+### Library Power Features, Privacy & Daily-Driver Hub
+- **Library Updates & Auto-Download**: Pull-to-refresh + optional 12h Wi-Fi background chapter checks with automatic Pull List rule downloads and persistent Updates feed.
+- **Organize Your Vault**: **Reading Statuses** (`Reading`, `Plan to Read`, `Completed`, `On Hold`, `Dropped`), combinable **Multi-Facet Filters**, **Browse by Metadata** (`Publishers`, `Writers`, `Artists`, `Characters`, `Genres`), **Clickable Series Chips** with 1-tap global search, non-destructive **Edit Info & Custom Cover**, custom **Shelves / Categories**, **Unread Badges**, **Sort Options**, and **Long-Press Multi-Select**.
+- **Download Queue & Safe Auto-Delete**: Pause/resume & reorder active downloads, per-series storage breakdown, live cache/model totals, **Clear All Read Downloads**, and opt-in safe auto-delete (never touches local folders, bookmarked pages, or Notes Party issues).
+- **Cross-Device Sync (Zero Developer Server)**: Two-way phone ↔ tablet sync via **Private GitHub Repo** or **Local Wi-Fi QR** (merges furthest page, bookmarks, shelves, statuses & metadata overrides while excluding locked hidden shelves and raw tokens).
+- **Privacy, App Lock & Local Stats**: Biometric/PIN **App Lock** with grace timeouts, **Lockable Hidden Shelves**, automatic **`FLAG_SECURE`** screenshot/recents blocking, **Incognito Mode**, and 100% local **Reading History & Streaks**.
+- **Hardware, Foldable & E-Ink Mastery**: Dual-pane Tablet Library + Series Detail, foldable vertical hinge-aware 2-page spreads, **Bluetooth page-turner / keyboard / gamepad** controls, hardware screen brightness slider, **Save / Share Page**, and zero-animation high-contrast **E-Ink Display Mode**.
 - **First-Run Quick Start & Privacy-First Crash Export**: 3-step skippable onboarding guide plus zero-telemetry local uncaught-exception capture with automatic credential scrubbing and Copy/Share Markdown bug reports.
 
 ### Stylized Comic Hero UI or Clean Material 3 (Live Switchable)

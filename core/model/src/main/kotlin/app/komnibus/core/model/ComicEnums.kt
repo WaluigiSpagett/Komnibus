@@ -135,6 +135,32 @@ enum class ReaderTapZoneMode {
     DISABLED,
 }
 
+@Serializable
+enum class ReadingStatus(val label: String) {
+    NONE("No Status"),
+    READING("Reading"),
+    PLAN_TO_READ("Plan to Read"),
+    COMPLETED("Completed"),
+    ON_HOLD("On Hold"),
+    DROPPED("Dropped"),
+}
+
+@Serializable
+enum class AutoDeleteReadPolicy(val label: String) {
+    OFF("Off"),
+    DELETE_AFTER_READING("Delete after reading"),
+    KEEP_LAST_1("Keep last 1 read"),
+    KEEP_LAST_3("Keep last 3 read"),
+}
+
+@Serializable
+enum class AppLockTimeout(val label: String, val timeoutMs: Long) {
+    IMMEDIATELY("Immediately", 0L),
+    ONE_MINUTE("After 1 minute", 60_000L),
+    FIVE_MINUTES("After 5 minutes", 300_000L),
+    FIFTEEN_MINUTES("After 15 minutes", 900_000L),
+}
+
 enum class ReaderTapAction {
     PREV,
     NEXT,

@@ -28,6 +28,9 @@ junrar = "7.5.10"
 onnxruntime = "1.21.0"
 profileinstaller = "1.4.1"
 zxingCore = "3.5.3"
+camerax = "1.4.2"
+guavaAndroid = "33.3.1-android"
+androidxWindow = "1.3.0"
 
 coroutines = "1.11.0"
 serializationJson = "1.8.1"
@@ -71,6 +74,12 @@ junrar = { group = "com.github.junrar", name = "junrar", version.ref = "junrar" 
 onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
 androidx-profileinstaller = { group = "androidx.profileinstaller", name = "profileinstaller", version.ref = "profileinstaller" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxingCore" }
+androidx-camera-core = { group = "androidx.camera", name = "camera-core", version.ref = "camerax" }
+androidx-camera-camera2 = { group = "androidx.camera", name = "camera-camera2", version.ref = "camerax" }
+androidx-camera-lifecycle = { group = "androidx.camera", name = "camera-lifecycle", version.ref = "camerax" }
+androidx-camera-view = { group = "androidx.camera", name = "camera-view", version.ref = "camerax" }
+guava-android = { group = "com.google.guava", name = "guava", version.ref = "guavaAndroid" }
+androidx-window = { group = "androidx.window", name = "window", version.ref = "androidxWindow" }
 
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" }
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" }

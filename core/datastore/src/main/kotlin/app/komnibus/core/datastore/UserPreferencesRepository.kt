@@ -6,16 +6,20 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import app.komnibus.core.model.AppLockTimeout
 import app.komnibus.core.model.AppVisualStyle
+import app.komnibus.core.model.AutoDeleteReadPolicy
 import app.komnibus.core.model.DarkThemePalette
 import app.komnibus.core.model.LibrarySortOrder
 import app.komnibus.core.model.LightThemePalette
 import app.komnibus.core.model.ReaderColorFilter
 import app.komnibus.core.model.ReaderTapZoneMode
 import app.komnibus.core.model.ReadingMode
+import app.komnibus.core.model.ReadingStatus
 import app.komnibus.core.model.StickyNoteVisibilityMode
 import app.komnibus.core.model.ThemeColorMode
 import dagger.Module
@@ -62,6 +66,25 @@ data class UserPreferences(
     val partyAlertsEnabled: Boolean = true,
     val notifiedPartyNoteIds: Set<String> = emptySet(),
     val notifiedPartyProgressKeys: Set<String> = emptySet(),
+    val libraryAutoUpdateEnabled: Boolean = false,
+    val libraryUpdateAlertsEnabled: Boolean = true,
+    val incognitoMode: Boolean = false,
+    val spreadSoloCoverPage: Boolean = true,
+    val readerHardwareBrightness: Float = -1f,
+    val workReadingStatuses: Map<String, ReadingStatus> = emptyMap(),
+    val lockedShelves: Set<String> = emptySet(),
+    val appLockEnabled: Boolean = false,
+    val appLockTimeout: AppLockTimeout = AppLockTimeout.ONE_MINUTE,
+    val appLockPinHash: String? = null,
+    val autoDeleteReadPolicy: AutoDeleteReadPolicy = AutoDeleteReadPolicy.OFF,
+    val eInkModeEnabled: Boolean = false,
+    val hardwareKeyNavEnabled: Boolean = true,
+    val hardwareKeyInvertDirection: Boolean = false,
+    val githubSyncRepo: String = "",
+    val githubSyncToken: String = "",
+    val githubSyncSubfolder: String = "komnibus-sync",
+    val githubSyncAutoEnabled: Boolean = false,
+    val githubSyncLastAtEpochMs: Long = 0L,
 )
 
 @Singleton
@@ -100,6 +123,25 @@ class UserPreferencesRepository @Inject constructor(
         val PARTY_ALERTS_ENABLED = booleanPreferencesKey("party_alerts_enabled")
         val NOTIFIED_PARTY_NOTE_IDS = stringSetPreferencesKey("notified_party_note_ids")
         val NOTIFIED_PARTY_PROGRESS_KEYS = stringSetPreferencesKey("notified_party_progress_keys")
+        val LIBRARY_AUTO_UPDATE_ENABLED = booleanPreferencesKey("library_auto_update_enabled")
+        val LIBRARY_UPDATE_ALERTS_ENABLED = booleanPreferencesKey("library_update_alerts_enabled")
+        val INCOGNITO_MODE = booleanPreferencesKey("incognito_mode")
+        val SPREAD_SOLO_COVER_PAGE = booleanPreferencesKey("spread_solo_cover_page")
+        val READER_HARDWARE_BRIGHTNESS = floatPreferencesKey("reader_hardware_brightness")
+        val WORK_READING_STATUSES_ENCODED = stringPreferencesKey("work_reading_statuses_encoded")
+        val LOCKED_SHELVES = stringSetPreferencesKey("locked_shelves")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_TIMEOUT = stringPreferencesKey("app_lock_timeout")
+        val APP_LOCK_PIN_HASH = stringPreferencesKey("app_lock_pin_hash")
+        val AUTO_DELETE_READ_POLICY = stringPreferencesKey("auto_delete_read_policy")
+        val EINK_MODE_ENABLED = booleanPreferencesKey("eink_mode_enabled")
+        val HARDWARE_KEY_NAV_ENABLED = booleanPreferencesKey("hardware_key_nav_enabled")
+        val HARDWARE_KEY_INVERT_DIRECTION = booleanPreferencesKey("hardware_key_invert_direction")
+        val GITHUB_SYNC_REPO = stringPreferencesKey("github_sync_repo")
+        val GITHUB_SYNC_TOKEN = stringPreferencesKey("github_sync_token")
+        val GITHUB_SYNC_SUBFOLDER = stringPreferencesKey("github_sync_subfolder")
+        val GITHUB_SYNC_AUTO_ENABLED = booleanPreferencesKey("github_sync_auto_enabled")
+        val GITHUB_SYNC_LAST_AT_MS = longPreferencesKey("github_sync_last_at_ms")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
@@ -151,6 +193,29 @@ class UserPreferencesRepository @Inject constructor(
             partyAlertsEnabled = prefs[Keys.PARTY_ALERTS_ENABLED] ?: true,
             notifiedPartyNoteIds = prefs[Keys.NOTIFIED_PARTY_NOTE_IDS] ?: emptySet(),
             notifiedPartyProgressKeys = prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] ?: emptySet(),
+            libraryAutoUpdateEnabled = prefs[Keys.LIBRARY_AUTO_UPDATE_ENABLED] ?: false,
+            libraryUpdateAlertsEnabled = prefs[Keys.LIBRARY_UPDATE_ALERTS_ENABLED] ?: true,
+            incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
+            spreadSoloCoverPage = prefs[Keys.SPREAD_SOLO_COVER_PAGE] ?: true,
+            readerHardwareBrightness = prefs[Keys.READER_HARDWARE_BRIGHTNESS] ?: -1f,
+            workReadingStatuses = decodeReadingStatuses(prefs[Keys.WORK_READING_STATUSES_ENCODED]),
+            lockedShelves = prefs[Keys.LOCKED_SHELVES] ?: emptySet(),
+            appLockEnabled = prefs[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockTimeout = prefs[Keys.APP_LOCK_TIMEOUT]
+                ?.let { runCatching { AppLockTimeout.valueOf(it) }.getOrNull() }
+                ?: AppLockTimeout.ONE_MINUTE,
+            appLockPinHash = prefs[Keys.APP_LOCK_PIN_HASH]?.takeIf { it.isNotBlank() },
+            autoDeleteReadPolicy = prefs[Keys.AUTO_DELETE_READ_POLICY]
+                ?.let { runCatching { AutoDeleteReadPolicy.valueOf(it) }.getOrNull() }
+                ?: AutoDeleteReadPolicy.OFF,
+            eInkModeEnabled = prefs[Keys.EINK_MODE_ENABLED] ?: false,
+            hardwareKeyNavEnabled = prefs[Keys.HARDWARE_KEY_NAV_ENABLED] ?: true,
+            hardwareKeyInvertDirection = prefs[Keys.HARDWARE_KEY_INVERT_DIRECTION] ?: false,
+            githubSyncRepo = prefs[Keys.GITHUB_SYNC_REPO].orEmpty(),
+            githubSyncToken = prefs[Keys.GITHUB_SYNC_TOKEN].orEmpty(),
+            githubSyncSubfolder = prefs[Keys.GITHUB_SYNC_SUBFOLDER]?.ifBlank { "komnibus-sync" } ?: "komnibus-sync",
+            githubSyncAutoEnabled = prefs[Keys.GITHUB_SYNC_AUTO_ENABLED] ?: false,
+            githubSyncLastAtEpochMs = prefs[Keys.GITHUB_SYNC_LAST_AT_MS] ?: 0L,
         )
     }
 
@@ -285,6 +350,8 @@ class UserPreferencesRepository @Inject constructor(
         dataStore.edit { prefs ->
             val current = prefs[Keys.CUSTOM_SHELVES] ?: emptySet()
             prefs[Keys.CUSTOM_SHELVES] = current - name
+            val locked = prefs[Keys.LOCKED_SHELVES] ?: emptySet()
+            prefs[Keys.LOCKED_SHELVES] = locked - name
             val map = decodeWorkShelves(prefs[Keys.WORK_SHELVES_ENCODED]).toMutableMap()
             val updated = map.mapValues { (_, shelves) -> shelves - name }
                 .filterValues { it.isNotEmpty() }
@@ -356,6 +423,144 @@ class UserPreferencesRepository @Inject constructor(
             val merged = (prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] ?: emptySet()) + keys
             prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] = if (merged.size > 500) merged.toList().takeLast(500).toSet() else merged
         }
+    }
+
+    suspend fun setLibraryAutoUpdateEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LIBRARY_AUTO_UPDATE_ENABLED] = enabled }
+    }
+
+    suspend fun setLibraryUpdateAlertsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.LIBRARY_UPDATE_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setIncognitoMode(enabled: Boolean) {
+        dataStore.edit { it[Keys.INCOGNITO_MODE] = enabled }
+    }
+
+    suspend fun setSpreadSoloCoverPage(solo: Boolean) {
+        dataStore.edit { it[Keys.SPREAD_SOLO_COVER_PAGE] = solo }
+    }
+
+    suspend fun setReaderHardwareBrightness(brightness: Float) {
+        dataStore.edit {
+            it[Keys.READER_HARDWARE_BRIGHTNESS] = if (brightness < 0f) -1f else brightness.coerceIn(0.05f, 1.0f)
+        }
+    }
+
+    suspend fun setWorkReadingStatus(workId: String, status: ReadingStatus) {
+        setWorksReadingStatus(setOf(workId), status)
+    }
+
+    suspend fun setWorksReadingStatus(workIds: Set<String>, status: ReadingStatus) {
+        if (workIds.isEmpty()) return
+        dataStore.edit { prefs ->
+            val map = decodeReadingStatuses(prefs[Keys.WORK_READING_STATUSES_ENCODED]).toMutableMap()
+            workIds.forEach { wid ->
+                if (status == ReadingStatus.NONE) map.remove(wid) else map[wid] = status
+            }
+            prefs[Keys.WORK_READING_STATUSES_ENCODED] = encodeReadingStatuses(map)
+        }
+    }
+
+    suspend fun replaceWorkReadingStatuses(statuses: Map<String, ReadingStatus>) {
+        dataStore.edit { prefs ->
+            val filtered = statuses.filterValues { it != ReadingStatus.NONE }
+            prefs[Keys.WORK_READING_STATUSES_ENCODED] = encodeReadingStatuses(filtered)
+        }
+    }
+
+    suspend fun replaceCustomAndWorkShelves(
+        customShelves: List<String>,
+        workShelves: Map<String, Set<String>>,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.CUSTOM_SHELVES] = customShelves.filter { it.isNotBlank() }.toSet()
+            prefs[Keys.WORK_SHELVES_ENCODED] = encodeWorkShelves(
+                workShelves.filterValues { it.isNotEmpty() },
+            )
+        }
+    }
+
+    suspend fun replacePageBookmarks(bookmarks: Map<String, Set<Int>>) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PAGE_BOOKMARKS_ENCODED] = encodePageBookmarks(
+                bookmarks.filterValues { it.isNotEmpty() },
+            )
+        }
+    }
+
+    private fun encodeReadingStatuses(map: Map<String, ReadingStatus>): String =
+        map.entries.joinToString("\n") { (workId, status) -> "${workId}\t${status.name}" }
+
+    private fun decodeReadingStatuses(raw: String?): Map<String, ReadingStatus> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val out = linkedMapOf<String, ReadingStatus>()
+        raw.lineSequence().forEach { line ->
+            val parts = line.split("\t")
+            if (parts.size == 2 && parts[0].isNotBlank()) {
+                runCatching { ReadingStatus.valueOf(parts[1]) }.getOrNull()?.let { st ->
+                    if (st != ReadingStatus.NONE) out[parts[0]] = st
+                }
+            }
+        }
+        return out
+    }
+
+    suspend fun setShelfLocked(shelfName: String, locked: Boolean) {
+        if (shelfName.isBlank()) return
+        dataStore.edit { prefs ->
+            val cur = prefs[Keys.LOCKED_SHELVES] ?: emptySet()
+            prefs[Keys.LOCKED_SHELVES] = if (locked) cur + shelfName else cur - shelfName
+        }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setAppLockTimeout(timeout: AppLockTimeout) {
+        dataStore.edit { it[Keys.APP_LOCK_TIMEOUT] = timeout.name }
+    }
+
+    suspend fun setAppLockPinHash(pinHash: String?) {
+        dataStore.edit { prefs ->
+            if (pinHash.isNullOrBlank()) prefs.remove(Keys.APP_LOCK_PIN_HASH)
+            else prefs[Keys.APP_LOCK_PIN_HASH] = pinHash
+        }
+    }
+
+    suspend fun setAutoDeleteReadPolicy(policy: AutoDeleteReadPolicy) {
+        dataStore.edit { it[Keys.AUTO_DELETE_READ_POLICY] = policy.name }
+    }
+
+    suspend fun setEInkModeEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.EINK_MODE_ENABLED] = enabled }
+    }
+
+    suspend fun setHardwareKeyNavEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.HARDWARE_KEY_NAV_ENABLED] = enabled }
+    }
+
+    suspend fun setHardwareKeyInvertDirection(invert: Boolean) {
+        dataStore.edit { it[Keys.HARDWARE_KEY_INVERT_DIRECTION] = invert }
+    }
+
+    suspend fun saveGitHubSyncConfig(
+        repo: String,
+        token: String,
+        subfolder: String,
+        autoEnabled: Boolean,
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.GITHUB_SYNC_REPO] = repo.trim()
+            prefs[Keys.GITHUB_SYNC_TOKEN] = token.trim()
+            prefs[Keys.GITHUB_SYNC_SUBFOLDER] = subfolder.trim().trim('/').ifBlank { "komnibus-sync" }
+            prefs[Keys.GITHUB_SYNC_AUTO_ENABLED] = autoEnabled
+        }
+    }
+
+    suspend fun markGitHubSynced(epochMs: Long) {
+        dataStore.edit { it[Keys.GITHUB_SYNC_LAST_AT_MS] = epochMs }
     }
 
     suspend fun togglePageBookmark(entryId: String, pageIndex: Int): Boolean {

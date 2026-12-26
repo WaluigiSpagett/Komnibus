@@ -91,6 +91,9 @@ class KomnibusSyncManager @Inject constructor(
     private val notesDao: NotesDao,
     private val okHttpClient: OkHttpClient,
     private val googleDriveClient: GoogleDriveBackupClient,
+    private val gitHubCrossDeviceSyncClient: GitHubCrossDeviceSyncClient,
+    private val preferencesRepository: app.komnibus.core.datastore.UserPreferencesRepository,
+    private val metadataOverrideStore: app.komnibus.core.datastore.WorkMetadataOverrideStore,
     private val dataStore: DataStore<Preferences>,
 ) {
     private val json = Json {
@@ -239,6 +242,76 @@ class KomnibusSyncManager @Inject constructor(
             pageNotes = notesDao.getAllNotes().map { it.toDomain() },
             noteReplies = notesDao.getAllReplies().map { it.toDomain() },
             noteReactions = notesDao.getAllReactions().map { it.toDomain() },
+            workReadingStatuses = preferencesRepository.preferences.first().workReadingStatuses,
+            customShelves = preferencesRepository.preferences.first().customShelves,
+            workShelves = preferencesRepository.preferences.first().workShelves,
+            pageBookmarks = preferencesRepository.preferences.first().pageBookmarks,
+            metadataOverrides = metadataOverrideStore.overrides.value,
+        )
+    }
+
+    suspend fun exportCrossDeviceSnapshot(): KomnibusSyncSnapshot {
+        val prefs = preferencesRepository.preferences.first()
+        return exportLocalSnapshot(includePartyTokens = false)
+            .withoutHiddenLockedShelves(prefs.lockedShelves)
+            .sanitizedForRemoteSync()
+    }
+
+    suspend fun syncWithGitHubRepo(
+        ownerRepo: String? = null,
+        token: String? = null,
+        subfolder: String? = null,
+        isAutomatic: Boolean = false,
+    ): Result<SyncSummary> = withContext(Dispatchers.IO) {
+        val prefs = preferencesRepository.preferences.first()
+        if (isAutomatic) {
+            if (!prefs.githubSyncAutoEnabled || prefs.incognitoMode) {
+                return@withContext Result.success(SyncSummary(0, 0, 0, 0))
+            }
+            val now = System.currentTimeMillis()
+            if (now - prefs.githubSyncLastAtEpochMs < 5 * 60_000L) {
+                return@withContext Result.success(SyncSummary(0, 0, 0, 0))
+            }
+        }
+        val targetRepo = (ownerRepo ?: prefs.githubSyncRepo).trim()
+        val targetToken = (token ?: prefs.githubSyncToken).trim()
+        val targetFolder = (subfolder ?: prefs.githubSyncSubfolder).trim().ifBlank { "komnibus-sync" }
+        val local = exportCrossDeviceSnapshot()
+        gitHubCrossDeviceSyncClient.syncSnapshot(targetRepo, targetToken, targetFolder, local).map { merged ->
+            persistSnapshot(merged)
+            preferencesRepository.markGitHubSynced(System.currentTimeMillis())
+            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
+        }
+    }
+
+    suspend fun syncWithLocalWifiQr(qrPayload: String): Result<SyncSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val endpoint = LocalWifiSyncServer.parseQrEndpoint(qrPayload)
+                ?: error("Invalid Komnibus Wi-Fi sync QR code.")
+            val local = exportCrossDeviceSnapshot()
+            val bodyJson = json.encodeToString(local)
+            val req = Request.Builder()
+                .url(endpoint)
+                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            val merged = okHttpClient.newCall(req).execute().use { resp ->
+                check(resp.isSuccessful) { "Wi-Fi sync failed: HTTP ${resp.code}" }
+                json.decodeFromString<KomnibusSyncSnapshot>(resp.body?.string().orEmpty())
+            }
+            persistSnapshot(merged)
+            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
+        }
+    }
+
+    suspend fun startLocalWifiSyncHost(): Result<ActiveWifiSyncSession> {
+        val hostSnap = exportCrossDeviceSnapshot()
+        return LocalWifiSyncServer.startOneShot(
+            hostSnapshotProvider = { hostSnap },
+            onMerged = { merged ->
+                kotlinx.coroutines.runBlocking {
+                    persistSnapshot(merged)
+                }
+            },
         )
     }
 
@@ -587,6 +660,32 @@ class KomnibusSyncManager @Inject constructor(
             if (snapshot.noteReactions.isNotEmpty()) {
                 notesDao.upsertReactions(snapshot.noteReactions.map { it.toEntity() })
             }
+        }
+        val currentPrefs = preferencesRepository.preferences.first()
+        if (snapshot.workReadingStatuses.isNotEmpty()) {
+            val mergedStatuses = LinkedHashMap(currentPrefs.workReadingStatuses)
+            snapshot.workReadingStatuses.forEach { (wid, st) ->
+                if (st != app.komnibus.core.model.ReadingStatus.NONE) mergedStatuses[wid] = st
+            }
+            preferencesRepository.replaceWorkReadingStatuses(mergedStatuses)
+        }
+        if (snapshot.customShelves.isNotEmpty() || snapshot.workShelves.isNotEmpty()) {
+            val mergedShelves = (currentPrefs.customShelves + snapshot.customShelves).distinct().sorted()
+            val mergedWorkShelves = LinkedHashMap(currentPrefs.workShelves)
+            snapshot.workShelves.forEach { (wid, sh) ->
+                mergedWorkShelves[wid] = (mergedWorkShelves[wid] ?: emptySet()) + sh
+            }
+            preferencesRepository.replaceCustomAndWorkShelves(mergedShelves, mergedWorkShelves)
+        }
+        if (snapshot.pageBookmarks.isNotEmpty()) {
+            val mergedBookmarks = LinkedHashMap(currentPrefs.pageBookmarks)
+            snapshot.pageBookmarks.forEach { (eid, pages) ->
+                mergedBookmarks[eid] = (mergedBookmarks[eid] ?: emptySet()) + pages
+            }
+            preferencesRepository.replacePageBookmarks(mergedBookmarks)
+        }
+        if (snapshot.metadataOverrides.isNotEmpty()) {
+            metadataOverrideStore.mergeAll(snapshot.metadataOverrides)
         }
     }
 }

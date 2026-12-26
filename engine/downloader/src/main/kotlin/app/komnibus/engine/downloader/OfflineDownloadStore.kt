@@ -14,6 +14,12 @@ data class StorageBreakdown(
     val totalBytes: Long get() = downloadsBytes + cacheBytes + modelsBytes
 }
 
+data class SeriesStorageUsage(
+    val workId: String,
+    val archiveCount: Int,
+    val totalBytes: Long,
+)
+
 /**
  * Manages downloaded issues stored as portable, self-contained `.cbz` files
  * under `<externalFilesDir>/downloads/<workId>/<entryId>.cbz`.
@@ -69,6 +75,19 @@ class OfflineDownloadStore @Inject constructor(
         cacheBytes = dirSize(context.cacheDir),
         modelsBytes = dirSize(File(context.filesDir, "models")),
     )
+
+    fun computePerSeriesUsage(): List<SeriesStorageUsage> {
+        val dirs = rootDir.listFiles()?.filter { it.isDirectory } ?: return emptyList()
+        return dirs.mapNotNull { dir ->
+            val archives = dir.listFiles()?.filter { it.isFile && it.extension == "cbz" }.orEmpty()
+            if (archives.isEmpty()) return@mapNotNull null
+            SeriesStorageUsage(
+                workId = dir.name,
+                archiveCount = archives.size,
+                totalBytes = archives.sumOf { it.length() },
+            )
+        }.sortedByDescending { it.totalBytes }
+    }
 
     fun clearTemporaryCaches(): Long {
         val targets = listOf(
