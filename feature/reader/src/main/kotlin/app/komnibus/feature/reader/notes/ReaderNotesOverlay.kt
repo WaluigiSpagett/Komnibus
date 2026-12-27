@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -170,6 +171,17 @@ fun ReaderNotesOverlay(
                         dragOffsetX = dragOffsetX,
                         dragOffsetY = dragOffsetY,
                     )
+                    val latestCardLeft by rememberUpdatedState(cardRect.left)
+                    val latestCardTop by rememberUpdatedState(cardRect.top)
+                    val latestImageRect by rememberUpdatedState(imageRect)
+                    val latestViewportW by rememberUpdatedState(viewportW)
+                    val latestViewportH by rememberUpdatedState(viewportH)
+                    val latestScale by rememberUpdatedState(scale)
+                    val latestTx by rememberUpdatedState(translationX)
+                    val latestTy by rememberUpdatedState(translationY)
+                    val latestOnMoveNote by rememberUpdatedState(onMoveNote)
+                    val latestOnOpenThread by rememberUpdatedState(onOpenThread)
+                    val latestWidthNorm by rememberUpdatedState(note.widthNorm)
                     val stickyWidthDp = with(density) { cardRect.width.toDp() }
                     val clampedLeft = cardRect.left.roundToInt()
                     val clampedTop = cardRect.top.roundToInt()
@@ -182,32 +194,36 @@ fun ReaderNotesOverlay(
                             .width(stickyWidthDp)
                             .onSizeChanged { if (it.height > 0) measuredHeightPx = it.height.toFloat() }
                             .offset { IntOffset(clampedLeft, clampedTop) },
-                        onTap = { onOpenThread(thread) },
+                        onTap = { latestOnOpenThread(thread) },
                         onDragDelta = { dx, dy ->
                             dragOffsetX += dx
                             dragOffsetY += dy
                         },
-                        onDragFinished = {
-                            val newNorm = PageImageRectMapper.viewportToNormalized(
-                                viewportX = cardRect.left,
-                                viewportY = cardRect.top,
-                                imageRect = imageRect,
-                                viewportWidth = viewportW,
-                                viewportHeight = viewportH,
-                                scale = scale,
-                                translationX = translationX,
-                                translationY = translationY,
-                            )
+                        onDragCancelled = {
                             dragOffsetX = 0f
                             dragOffsetY = 0f
+                        },
+                        onDragFinished = {
+                            val newNorm = PageImageRectMapper.viewportToNormalized(
+                                viewportX = latestCardLeft,
+                                viewportY = latestCardTop,
+                                imageRect = latestImageRect,
+                                viewportWidth = latestViewportW,
+                                viewportHeight = latestViewportH,
+                                scale = latestScale,
+                                translationX = latestTx,
+                                translationY = latestTy,
+                            )
                             if (newNorm != null) {
                                 val safe = PageImageRectMapper.clampStickyPosition(
                                     xNorm = newNorm.x,
                                     yNorm = newNorm.y,
-                                    widthNorm = note.widthNorm,
+                                    widthNorm = latestWidthNorm,
                                 )
-                                onMoveNote(note.id, safe.x, safe.y)
+                                latestOnMoveNote(note.id, safe.x, safe.y)
                             }
+                            dragOffsetX = 0f
+                            dragOffsetY = 0f
                         },
                     )
                 }
@@ -267,10 +283,16 @@ private fun FrostedStickyNoteCard(
     onDragDelta: (Float, Float) -> Unit,
     onDragFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    onDragCancelled: () -> Unit = {},
 ) {
     val note = thread.note
     val accent = Color(note.authorColorHex)
-    var isPeeking by remember { mutableStateOf(false) }
+    var isPeeking by remember(note.id) { mutableStateOf(false) }
+    var isDragging by remember(note.id) { mutableStateOf(false) }
+    val latestOnTap by rememberUpdatedState(onTap)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragFinished by rememberUpdatedState(onDragFinished)
+    val latestOnDragCancelled by rememberUpdatedState(onDragCancelled)
 
     val cardAlpha by animateFloatAsState(
         targetValue = if (isPeeking) 0.10f else 1.0f,
@@ -308,14 +330,14 @@ private fun FrostedStickyNoteCard(
             )
             .pointerInput(note.id) {
                 detectTapGestures(
-                    onTap = { onTap() },
+                    onTap = { latestOnTap() },
                     onPress = {
-                        // Press & hold peeks underneath smoothly until finger lifts
+                        // Press & hold peeks underneath smoothly until finger lifts (suppressed during drag)
                         val releasedEarly = kotlinx.coroutines.withTimeoutOrNull(160L) {
                             tryAwaitRelease()
                             true
                         } ?: false
-                        if (!releasedEarly) {
+                        if (!releasedEarly && !isDragging) {
                             isPeeking = true
                             tryAwaitRelease()
                             isPeeking = false
@@ -333,11 +355,21 @@ private fun FrostedStickyNoteCard(
                     if (isMine) {
                         Modifier.pointerInput(note.id) {
                             detectDragGestures(
-                                onDragEnd = { onDragFinished() },
-                                onDragCancel = { onDragFinished() },
+                                onDragStart = {
+                                    isDragging = true
+                                    isPeeking = false
+                                },
+                                onDragEnd = {
+                                    isDragging = false
+                                    latestOnDragFinished()
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    latestOnDragCancelled()
+                                },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
-                                    onDragDelta(dragAmount.x, dragAmount.y)
+                                    latestOnDragDelta(dragAmount.x, dragAmount.y)
                                 },
                             )
                         }

@@ -61,9 +61,9 @@ class IssueDownloadWorker @AssistedInject constructor(
         entryDao.updateDownloadState(entryId, DownloadState.DOWNLOADING)
 
         val target = downloadStore.targetArchive(workId, entryId)
-        val temp = File(target.parentFile, "${target.name}.tmp")
+        val temp = File(target.parentFile, "${target.name}.tmp.${System.nanoTime()}")
 
-        return runCatching {
+        return try {
             val pages = source.getPageList(entryKey)
             require(pages.isNotEmpty()) { "No pages returned for entry $entryKey" }
 
@@ -95,14 +95,27 @@ class IssueDownloadWorker @AssistedInject constructor(
                 }
             }
 
-            if (target.exists()) target.delete()
-            check(temp.renameTo(target)) { "Failed to finalize offline CBZ archive" }
+            if (isStopped) {
+                temp.delete()
+                return Result.failure()
+            }
+            if (!temp.renameTo(target)) {
+                temp.copyTo(target, overwrite = true)
+                temp.delete()
+            }
             entryDao.updateDownloadState(entryId, DownloadState.DOWNLOADED)
             Result.success()
-        }.getOrElse {
+        } catch (ce: kotlinx.coroutines.CancellationException) {
             temp.delete()
-            entryDao.updateDownloadState(entryId, DownloadState.ERROR)
-            if (runAttemptCount < 2) Result.retry() else Result.failure()
+            throw ce
+        } catch (_: Throwable) {
+            temp.delete()
+            if (isStopped) {
+                Result.failure()
+            } else {
+                entryDao.updateDownloadState(entryId, DownloadState.ERROR)
+                if (runAttemptCount < 2) Result.retry() else Result.failure()
+            }
         }
     }
 
@@ -128,7 +141,7 @@ class KomnibusDownloadManager @Inject constructor(
     private val _isQueuePaused = MutableStateFlow(false)
     val isQueuePaused: StateFlow<Boolean> = _isQueuePaused.asStateFlow()
 
-    private val priorityEntryIds = mutableListOf<String>()
+    private val priorityEntryIds = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     suspend fun enqueueDownload(
         sourceId: String,
@@ -148,6 +161,7 @@ class KomnibusDownloadManager @Inject constructor(
         workId: String,
         entryId: String,
         entryKey: String,
+        policy: ExistingWorkPolicy = ExistingWorkPolicy.KEEP,
     ) {
         val input = Data.Builder()
             .putString(IssueDownloadWorker.KEY_SOURCE_ID, sourceId)
@@ -167,7 +181,7 @@ class KomnibusDownloadManager @Inject constructor(
             .build()
 
         WorkManager.getInstance(context)
-            .enqueueUniqueWork("download_$entryId", ExistingWorkPolicy.KEEP, request)
+            .enqueueUniqueWork("download_$entryId", policy, request)
     }
 
     suspend fun pauseQueue() {
@@ -182,23 +196,25 @@ class KomnibusDownloadManager @Inject constructor(
         _isQueuePaused.value = false
         val queued = entryDao.observeDownloadQueueEntries().first()
             .filter { it.downloadState == DownloadState.QUEUED }
+        val prioritySnapshot = synchronized(priorityEntryIds) { priorityEntryIds.toList() }
         val ordered = queued.sortedBy { entry ->
-            val idx = priorityEntryIds.indexOf(entry.id)
+            val idx = prioritySnapshot.indexOf(entry.id)
             if (idx >= 0) idx else Int.MAX_VALUE
         }
         for (entry in ordered) {
             val sourceId = sourceIdByWorkId[entry.workId] ?: continue
-            enqueueWorkerInternal(sourceId, entry.workId, entry.id, entry.sourceKey)
+            enqueueWorkerInternal(sourceId, entry.workId, entry.id, entry.sourceKey, policy = ExistingWorkPolicy.REPLACE)
         }
     }
 
     suspend fun moveToFront(entryId: String, sourceId: String, workId: String, entryKey: String) {
-        priorityEntryIds.remove(entryId)
-        priorityEntryIds.add(0, entryId)
+        synchronized(priorityEntryIds) {
+            priorityEntryIds.remove(entryId)
+            priorityEntryIds.add(0, entryId)
+        }
         entryDao.updateDownloadState(entryId, DownloadState.QUEUED)
         if (!_isQueuePaused.value) {
-            WorkManager.getInstance(context).cancelUniqueWork("download_$entryId")
-            enqueueWorkerInternal(sourceId, workId, entryId, entryKey)
+            enqueueWorkerInternal(sourceId, workId, entryId, entryKey, policy = ExistingWorkPolicy.REPLACE)
         }
     }
 

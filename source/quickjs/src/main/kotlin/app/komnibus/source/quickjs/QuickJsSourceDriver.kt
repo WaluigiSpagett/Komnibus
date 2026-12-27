@@ -113,9 +113,21 @@ class QuickJsSourceDriver @Inject constructor(
             val req = Request.Builder().url(pkg.downloadUrl).build()
             val rawBytes = okHttpClient.newCall(req).execute().use { resp ->
                 check(resp.isSuccessful) { "Download failed: HTTP ${resp.code}" }
-                resp.body?.bytes() ?: ByteArray(0)
+                val stream = resp.body?.byteStream() ?: error("Empty plugin download response.")
+                val maxBytes = 2 * 1024 * 1024
+                val buf = ByteArray(8 * 1024)
+                val out = java.io.ByteArrayOutputStream()
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read < 0) break
+                    total += read
+                    require(total <= maxBytes) { "Oversized plugin script (exceeds 2 MB limit)." }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
             }
-            require(rawBytes.isNotEmpty() && rawBytes.size <= 2 * 1024 * 1024) { "Invalid or oversized plugin script." }
+            require(rawBytes.isNotEmpty()) { "Invalid empty plugin script." }
 
             // Optional SHA-256 integrity verification on raw downloaded bytes
             pkg.signatureHash?.takeIf { it.isNotBlank() }?.let { expected ->
@@ -134,10 +146,9 @@ class QuickJsSourceDriver @Inject constructor(
                 "Plugin manifest id '${manifest.id}' does not match package id '${pkg.id}'"
             }
             val safeFileName = manifest.id.sanitizeFileId() + ".js"
-            val tmp = File(pluginsDir, "$safeFileName.tmp")
+            val tmp = File(pluginsDir, "$safeFileName.tmp.${System.nanoTime()}")
             val target = File(pluginsDir, safeFileName)
             tmp.writeBytes(rawBytes)
-            if (target.exists()) target.delete()
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()

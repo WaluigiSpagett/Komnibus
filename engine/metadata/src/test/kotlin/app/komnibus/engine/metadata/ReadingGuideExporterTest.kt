@@ -88,8 +88,38 @@ class ReadingGuideExporterTest {
         )
 
         val json = ReadingGuideExporter.exportToJson(guide, items)
+        assertTrue(json.contains("\"id\": \"g2\""))
         assertTrue(json.contains("\"title\": \"Secret Wars\""))
         assertTrue(json.contains("\"seriesTitle\": \"Secret Wars\""))
         assertTrue(json.contains("\"note\": \"Start here\""))
+        val decoded = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+            .decodeFromString<ReadingGuidePackDto>(json)
+        assertEquals("g2", decoded.id)
+        assertEquals(1, decoded.items.size)
+        assertEquals("Secret Wars", decoded.items.single().canonical.seriesTitle)
+    }
+
+    @Test
+    fun `exportToCblXml preserves subtitle as Summary`() {
+        val guide = ReadingGuide(
+            id = "g3",
+            repoId = "local",
+            title = "Event Guide",
+            subtitle = "Core reading order summary",
+            totalItems = 1,
+        )
+        val items = listOf(
+            ReadingGuideItem(
+                id = "i1",
+                guideId = "g3",
+                orderIndex = 1,
+                canonical = CanonicalIssueRef(seriesTitle = "Avengers", issueNumber = "1"),
+                tier = GuideItemTier.CORE,
+            ),
+        )
+        val xml = ReadingGuideExporter.exportToCblXml(guide, items)
+        assertTrue(xml.contains("<Summary>Core reading order summary</Summary>"))
+        val parsed = CblReadingListParser.parse(xml, fallbackTitle = "Fallback")
+        assertEquals("Core reading order summary", parsed.subtitle)
     }
 }

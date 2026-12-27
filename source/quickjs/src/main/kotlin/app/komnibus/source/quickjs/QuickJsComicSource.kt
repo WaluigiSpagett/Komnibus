@@ -265,6 +265,17 @@ class QuickJsComicSource(
          * - Blocks loopback, link-local, and RFC1918 private LAN IPs (including after redirects) to prevent SSRF
          */
         internal fun sandboxedClient(base: OkHttpClient): OkHttpClient = base.newBuilder()
+            .apply {
+                interceptors().clear()
+                networkInterceptors().clear()
+            }
+            .cache(null)
+            .addInterceptor { chain ->
+                val req = chain.request().newBuilder()
+                    .header("User-Agent", "Komnibus/1.0 QuickJS")
+                    .build()
+                chain.proceed(req)
+            }
             .cookieJar(CookieJar.NO_COOKIES)
             .dns(
                 object : Dns {
@@ -285,7 +296,18 @@ class QuickJsComicSource(
                 addr.isLinkLocalAddress ||
                 addr.isSiteLocalAddress ||
                 addr.isMulticastAddress ||
+                isBlockedIpv4Range(addr) ||
                 isUniqueLocalIpv6(addr)
+
+        private fun isBlockedIpv4Range(addr: InetAddress): Boolean {
+            val raw = addr.address
+            if (raw.size != 4) return false
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            return b0 == 0 || // 0.0.0.0/8
+                (b0 == 100 && b1 in 64..127) || // 100.64.0.0/10 (CGNAT / Tailscale)
+                (b0 == 198 && b1 in 18..19) // 198.18.0.0/15 (benchmark/reserved)
+        }
 
         private fun isUniqueLocalIpv6(addr: InetAddress): Boolean {
             val raw = addr.address

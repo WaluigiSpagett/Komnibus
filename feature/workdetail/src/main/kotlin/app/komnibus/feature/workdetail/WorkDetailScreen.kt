@@ -164,6 +164,7 @@ data class WorkDetailUiState(
     val myAuthorId: String = "local-reader",
     val partnerSeriesProgress: List<PartnerSeriesProgressUi> = emptyList(),
     val partnerMarkersByEntryId: Map<String, List<PartnerIssueMarker>> = emptyMap(),
+    val canonicalIssueKeysByEntryId: Map<String, String> = emptyMap(),
     val chapterFilter: ChapterFilter = ChapterFilter.ALL,
     val sortDescending: Boolean = false,
     val readingStatus: ReadingStatus = ReadingStatus.NONE,
@@ -316,7 +317,11 @@ class WorkDetailViewModel @Inject constructor(
                     notesSyncCoordinator.roster,
                 ) { party, workEntity, entryEntities, roster ->
                     if (party == null || workEntity == null) {
-                        emptyList<PartnerSeriesProgressUi>() to emptyMap<String, List<PartnerIssueMarker>>()
+                        Triple(
+                            emptyList<PartnerSeriesProgressUi>(),
+                            emptyMap<String, List<PartnerIssueMarker>>(),
+                            emptyMap<String, String>(),
+                        )
                     } else {
                         val seriesKey = comicIdentityResolver.computeCanonicalIssueKey(workEntity.title, "", null)
                             .substringBefore("#")
@@ -332,18 +337,22 @@ class WorkDetailViewModel @Inject constructor(
                             manifestMembers = roster.members,
                             partnerProgress = roster.partnerProgress,
                         )
+                        val keysByEntryId = entryEntities.associate { e ->
+                            e.id to comicIdentityResolver.computeCanonicalIssueKey(workEntity.title, e.title, e.number)
+                        }
                         val byEntryId = entryEntities.mapNotNull { e ->
-                            val issueKey = comicIdentityResolver.computeCanonicalIssueKey(workEntity.title, e.title, e.number)
+                            val issueKey = keysByEntryId[e.id] ?: return@mapNotNull null
                             val markers = issueMap[issueKey]
                             if (markers.isNullOrEmpty()) null else e.id to markers
                         }.toMap()
-                        seriesProgress to byEntryId
+                        Triple(seriesProgress, byEntryId, keysByEntryId)
                     }
-                }.collect { (seriesProgress, markersByEntryId) ->
+                }.collect { (seriesProgress, markersByEntryId, keysByEntryId) ->
                     _uiState.update {
                         it.copy(
                             partnerSeriesProgress = seriesProgress,
                             partnerMarkersByEntryId = markersByEntryId,
+                            canonicalIssueKeysByEntryId = keysByEntryId,
                         )
                     }
                 }
@@ -1456,9 +1465,10 @@ fun WorkDetailScreen(
                 )
                 state.seriesNotes.forEach { note ->
                     val matchedEntry = state.entries.firstOrNull { e ->
-                        activeWork != null &&
-                            e.title.equals(note.issueLabel, ignoreCase = true)
-                    } ?: state.entries.firstOrNull()
+                        state.canonicalIssueKeysByEntryId[e.id] == note.canonicalIssueKey
+                    } ?: state.entries.firstOrNull { e ->
+                        activeWork != null && e.title.equals(note.issueLabel, ignoreCase = true)
+                    }
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         shape = RoundedCornerShape(12.dp),
@@ -1500,13 +1510,14 @@ fun WorkDetailScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val isSpoilerHidden = note.authorId != state.myAuthorId &&
-                                    matchedEntry != null &&
-                                    !matchedEntry.isRead &&
-                                    note.pageIndex > matchedEntry.lastPageRead
+                                val isSpoilerHidden = note.authorId != state.myAuthorId && (
+                                    matchedEntry == null ||
+                                        (!matchedEntry.isRead && note.pageIndex > matchedEntry.lastPageRead)
+                                    )
                                 Text(
                                     text = if (isSpoilerHidden) {
-                                        "Spoiler hidden — read to page ${note.pageIndex + 1} (tap to jump)"
+                                        "Spoiler hidden — read to page ${note.pageIndex + 1}" +
+                                            if (matchedEntry != null) " (tap to jump)" else ""
                                     } else {
                                         note.body
                                     },

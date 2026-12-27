@@ -587,7 +587,7 @@ class KomnibusSyncManager @Inject constructor(
             val fileUrl = if (baseUrl.endsWith(".json")) baseUrl else "$baseUrl/komnibus_sync_v1.json"
             val authHeader = cfg.username.takeIf { it.isNotBlank() }?.let { Credentials.basic(it, cfg.password) }
 
-            val local = exportLocalSnapshot()
+            val local = exportCrossDeviceSnapshot()
             val getReq = Request.Builder().url(fileUrl).apply {
                 if (authHeader != null) header("Authorization", authHeader)
             }.get().build()
@@ -649,7 +649,15 @@ class KomnibusSyncManager @Inject constructor(
             snapshot.pullRules.forEach { pullListDao.upsertRule(it.toEntity()) }
             snapshot.repos.forEach { repoDao.upsert(it.toEntity()) }
             if (snapshot.notesParties.isNotEmpty()) {
-                notesDao.upsertParties(snapshot.notesParties.map { it.toEntity() })
+                val existingTokensByPartyId = notesDao.getAllParties().associate { it.partyId to it.githubToken }
+                notesDao.upsertParties(
+                    snapshot.notesParties.map { incoming ->
+                        val preservedToken = incoming.githubToken.ifBlank {
+                            existingTokensByPartyId[incoming.partyId].orEmpty()
+                        }
+                        incoming.copy(githubToken = preservedToken).toEntity()
+                    },
+                )
             }
             if (snapshot.pageNotes.isNotEmpty()) {
                 notesDao.upsertNotes(snapshot.pageNotes.map { it.toEntity() })

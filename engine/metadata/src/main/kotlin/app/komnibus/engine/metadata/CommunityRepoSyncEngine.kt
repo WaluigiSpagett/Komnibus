@@ -36,6 +36,7 @@ class CommunityRepoSyncEngine @Inject constructor(
         val rules = pullListDao.observeRules().first().map { it.toDomain() }
         val existing = pullListDao.observeReleases().first()
         if (existing.isEmpty()) return@withContext 0
+        val rulesById = rules.associateBy { it.id }
         val rematched = existing.map { entity ->
             val syntheticDto = WeeklyReleaseDto(
                 id = entity.id,
@@ -49,7 +50,18 @@ class CommunityRepoSyncEngine @Inject constructor(
                 aliases = entity.canonical.aliases,
             )
             val updated = PullRuleMatcher.toPullReleaseItem(syntheticDto, rules)
-            entity.copy(matchedRuleId = updated.matchedRuleId)
+            val existingRule = entity.matchedRuleId?.let { rulesById[it] }
+            val preservedRuleId = if (
+                updated.matchedRuleId == null &&
+                existingRule != null &&
+                (existingRule.kind == app.komnibus.core.model.PullRuleKind.CHARACTER ||
+                    existingRule.kind == app.komnibus.core.model.PullRuleKind.CREATOR)
+            ) {
+                existingRule.id
+            } else {
+                updated.matchedRuleId
+            }
+            entity.copy(matchedRuleId = preservedRuleId)
         }
         pullListDao.upsertReleases(rematched)
         rematched.count { it.matchedRuleId != null }

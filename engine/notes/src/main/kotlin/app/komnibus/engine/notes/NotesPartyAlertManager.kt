@@ -113,7 +113,7 @@ object PartyAlertEvaluator {
                 val mine = localProgressByKey[pComic.canonicalIssueKey]
                 val seriesKey = pComic.canonicalIssueKey.substringBefore("#")
                 val partnerAhead = if (mine != null) {
-                    (pComic.isRead && !mine.isRead) || pComic.maxPageRead > mine.maxPageRead
+                    !mine.isRead && (pComic.isRead || pComic.maxPageRead > mine.maxPageRead)
                 } else {
                     seriesKey.isNotBlank() && seriesKey in myStartedSeriesKeys
                 }
@@ -364,23 +364,31 @@ class NotesPartyAlertManager @Inject constructor(
         }
     }
 
+    private val feedLock = Any()
+
     fun markAllActivityRead() {
-        val updated = _activityFeed.value.map { if (it.isRead) it else it.copy(isRead = true) }
-        _activityFeed.value = updated
-        saveActivityFeed(updated)
+        synchronized(feedLock) {
+            val updated = _activityFeed.value.map { if (it.isRead) it else it.copy(isRead = true) }
+            _activityFeed.value = updated
+            saveActivityFeed(updated)
+        }
     }
 
     fun markActivityRead(activityId: String) {
-        val updated = _activityFeed.value.map {
-            if (it.id == activityId && !it.isRead) it.copy(isRead = true) else it
+        synchronized(feedLock) {
+            val updated = _activityFeed.value.map {
+                if (it.id == activityId && !it.isRead) it.copy(isRead = true) else it
+            }
+            _activityFeed.value = updated
+            saveActivityFeed(updated)
         }
-        _activityFeed.value = updated
-        saveActivityFeed(updated)
     }
 
     fun clearActivityFeed() {
-        _activityFeed.value = emptyList()
-        runCatching { activityFile.delete() }
+        synchronized(feedLock) {
+            _activityFeed.value = emptyList()
+            runCatching { activityFile.delete() }
+        }
     }
 
     suspend fun processSyncReport(
@@ -399,9 +407,21 @@ class NotesPartyAlertManager @Inject constructor(
             return
         }
 
+        val mergedLocalByKey = localProgress
+            .groupBy { it.canonicalIssueKey }
+            .mapValues { (_, list) ->
+                list.reduce { a, b ->
+                    a.copy(
+                        isRead = a.isRead || b.isRead,
+                        maxPageRead = maxOf(a.maxPageRead, b.maxPageRead),
+                        totalPages = maxOf(a.totalPages, b.totalPages),
+                        updatedAtEpochMs = maxOf(a.updatedAtEpochMs, b.updatedAtEpochMs),
+                    )
+                }
+            }
         val alerts = PartyAlertEvaluator.evaluate(
             myAuthorId = myAuthorId,
-            localProgressByKey = localProgress.associateBy { it.canonicalIssueKey },
+            localProgressByKey = mergedLocalByKey,
             partnerProgressFiles = report.partnerProgress,
             newPartnerNotes = report.newlyPulledPartnerNotes,
             alreadyNotifiedNoteIds = prefs.notifiedPartyNoteIds,
@@ -429,12 +449,14 @@ class NotesPartyAlertManager @Inject constructor(
             alert.activityItem?.let { newActivityItems += it }
         }
         if (newActivityItems.isNotEmpty()) {
-            val merged = (newActivityItems + _activityFeed.value)
-                .distinctBy { it.id }
-                .sortedByDescending { it.createdAtEpochMs }
-                .take(MAX_ACTIVITY_ITEMS)
-            _activityFeed.value = merged
-            saveActivityFeed(merged)
+            synchronized(feedLock) {
+                val merged = (newActivityItems + _activityFeed.value)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.createdAtEpochMs }
+                    .take(MAX_ACTIVITY_ITEMS)
+                _activityFeed.value = merged
+                saveActivityFeed(merged)
+            }
         }
         preferencesRepository.markPartyNotesNotified(newNoteIds)
         preferencesRepository.markPartyProgressNotified(newProgressKeys)
@@ -481,7 +503,14 @@ class NotesPartyAlertManager @Inject constructor(
     }.getOrDefault(emptyList())
 
     private fun saveActivityFeed(items: List<PartyActivityItem>) {
-        runCatching { activityFile.writeText(json.encodeToString(items)) }
+        runCatching {
+            val tmp = File(activityFile.parentFile, "${activityFile.name}.tmp.${System.nanoTime()}")
+            tmp.writeText(json.encodeToString(items))
+            if (!tmp.renameTo(activityFile)) {
+                tmp.copyTo(activityFile, overwrite = true)
+                tmp.delete()
+            }
+        }
     }
 
     companion object {

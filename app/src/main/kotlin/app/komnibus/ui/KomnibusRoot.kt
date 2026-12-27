@@ -5,7 +5,10 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -183,7 +186,11 @@ fun KomnibusRoot(
             return
         }
         navController.navigate(route) {
+            popUpTo<HomeRoute> {
+                saveState = true
+            }
             launchSingleTop = true
+            restoreState = true
         }
     }
 
@@ -593,12 +600,15 @@ fun KomnibusRoot(
         }
 
         if (isAppLocked) {
+            BackHandler(enabled = true) {}
             var lockMessage by remember { mutableStateOf<String?>(null) }
             var pinAttempt by remember { mutableStateOf("") }
+            val blockInteraction = remember { MutableInteractionSource() }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background),
+                    .background(MaterialTheme.colorScheme.background)
+                    .clickable(interactionSource = blockInteraction, indication = null) {},
                 contentAlignment = Alignment.Center,
             ) {
                 Column(

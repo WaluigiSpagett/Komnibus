@@ -570,7 +570,7 @@ class ReaderViewModel @Inject constructor(
                 activeFileFingerprint = localFileCandidate?.let { comicIdentityResolver.computeFastFileFingerprint(it) }
                 activeComicSlug = comicIdentityResolver.computeComicSlug(activeCanonicalIssueKey, activeFileFingerprint)
                 startNotesSession(entryId, activeCanonicalIssueKey, activeFileFingerprint)
-                if (pageList.isNotEmpty()) {
+                if (pageList.isNotEmpty() && !prefs.incognitoMode) {
                     entryDao.updateProgress(
                         entryId = entryId,
                         page = resumePage,
@@ -581,10 +581,13 @@ class ReaderViewModel @Inject constructor(
                     )
                     if (onFinalPage && !mode.isSmartPanel) {
                         markActiveGuideStepCompleted()
+                        triggerAutoCleanupIfRead(workId = work.id, sourceId = sourceId)
                     }
                     if (guideCtx?.nextItem != null && resumePage >= (pageList.lastIndex - 1).coerceAtLeast(0)) {
                         resolveNextGuideStep()
                     }
+                } else if (pageList.isNotEmpty() && guideCtx?.nextItem != null && resumePage >= (pageList.lastIndex - 1).coerceAtLeast(0)) {
+                    resolveNextGuideStep()
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(isLoading = false, error = err.message ?: "Unable to open issue.") }
@@ -731,7 +734,7 @@ class ReaderViewModel @Inject constructor(
                 },
             )
         }
-        if (finishedFinalPanel) {
+        if (finishedFinalPanel && !_uiState.value.incognitoMode) {
             markActiveGuideStepCompleted()
         }
         val entryId = activeEntryId ?: return
@@ -749,16 +752,21 @@ class ReaderViewModel @Inject constructor(
                     timestampMs = System.currentTimeMillis(),
                 )
                 if (finishedFinalPanel && activeWorkId.isNotBlank()) {
-                    val isLocal = activeSrcId?.startsWith("local:") == true ||
-                        (activeSrcId != null && sourceRegistry.getSourceById(activeSrcId)?.capabilities?.contains(app.komnibus.source.api.SourceCapability.OFFLINE_LOCAL) == true)
-                    downloadManager.autoCleanupReadDownloadsIfEnabled(
-                        workId = activeWorkId,
-                        isLocalOfflineSource = isLocal,
-                    )
+                    triggerAutoCleanupIfRead(workId = activeWorkId, sourceId = activeSrcId)
                 }
             }
             scheduleRemoteProgressSync(page, totalPages, finishedFinalPanel)
         }
+    }
+
+    private suspend fun triggerAutoCleanupIfRead(workId: String, sourceId: String?) {
+        if (workId.isBlank()) return
+        val isLocal = sourceId?.startsWith("local:") == true ||
+            (sourceId != null && sourceRegistry.getSourceById(sourceId)?.capabilities?.contains(app.komnibus.source.api.SourceCapability.OFFLINE_LOCAL) == true)
+        downloadManager.autoCleanupReadDownloadsIfEnabled(
+            workId = workId,
+            isLocalOfflineSource = isLocal,
+        )
     }
 
     private fun scheduleRemoteProgressSync(page: Int, totalPages: Int, isCompleted: Boolean) {
@@ -791,7 +799,7 @@ class ReaderViewModel @Inject constructor(
         }
         pipeline?.prefetchAround(clamped, radius = 2, sliceForWebtoon = _uiState.value.readingMode.isVertical)
 
-        if (reachedLast && !current.readingMode.isSmartPanel) {
+        if (reachedLast && !current.readingMode.isSmartPanel && !current.incognitoMode) {
             markActiveGuideStepCompleted()
         }
         if (clamped >= (total - 2).coerceAtLeast(0) && _uiState.value.guideContext?.nextItem != null) {
@@ -802,6 +810,7 @@ class ReaderViewModel @Inject constructor(
         val isCompleted = reachedLast && !current.readingMode.isSmartPanel
         if (!current.incognitoMode) {
             val nowMs = System.currentTimeMillis()
+            val activeSrcId = activeSourceId
             viewModelScope.launch {
                 entryDao.updateProgress(
                     entryId = entryId,
@@ -811,6 +820,9 @@ class ReaderViewModel @Inject constructor(
                     isRead = isCompleted,
                     timestampMs = nowMs,
                 )
+                if (isCompleted) {
+                    triggerAutoCleanupIfRead(workId = current.workId, sourceId = activeSrcId)
+                }
             }
             readingStatsStore.recordPageTurn(
                 entryId = entryId,
@@ -981,10 +993,11 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun setSmartPanelMlEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(smartPanelMlEnabled = enabled, cropGeneration = it.cropGeneration + 1) }
+        _uiState.update { it.copy(smartPanelMlEnabled = enabled) }
         viewModelScope.launch {
             preferencesRepository.setSmartPanelMlEnabled(enabled)
             smartPanelEngine.clearCache()
+            _uiState.update { it.copy(cropGeneration = it.cropGeneration + 1) }
         }
     }
 
@@ -1572,7 +1585,7 @@ fun ReaderScreen(
                     currentPageIndex = state.currentPageIndex,
                     scrollSyncToken = state.scrollSyncToken,
                     cropGeneration = state.cropGeneration,
-                    colorFilter = state.colorFilter.toComposeColorFilter(),
+                    colorFilter = effectiveColorFilter.toComposeColorFilter(),
                     autoScrollActive = webtoonAutoScrollActive,
                     autoScrollSpeed = state.webtoonAutoScrollSpeed,
                     onStopAutoScroll = { webtoonAutoScrollActive = false },
@@ -1603,7 +1616,7 @@ fun ReaderScreen(
                     isRtl = state.readingMode.isRtl,
                     tapZoneMode = state.tapZoneMode,
                     cropGeneration = state.cropGeneration,
-                    colorFilter = state.colorFilter.toComposeColorFilter(),
+                    colorFilter = effectiveColorFilter.toComposeColorFilter(),
                     showFloatingPill = !showHud && !state.showEndOfIssueBanner,
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
@@ -2698,7 +2711,8 @@ private fun PagedSpreadReader(
                                 event.changes.forEach { if (it.pressed) it.consume() }
                             }
                         } else if (pressedCount == 1 && !didTransform && !isAnimatingCurl) {
-                            // Unzoomed 1-finger horizontal drag drives AGSL page curl & page turn
+                            // Unzoomed 1-finger horizontal drag drives AGSL page curl & page turn (skip if child sticky note consumed drag)
+                            if (event.changes.any { it.isConsumed }) continue
                             dragAccumX += panChange.x
                             if (!didHorizontalSwipe && abs(dragAccumX) > touchSlop) {
                                 didHorizontalSwipe = true
@@ -3020,8 +3034,8 @@ private fun WebtoonVerticalReader(
                                 containerWidth = size.width.toFloat(),
                                 itemOffsetY = hitItem.offset.toFloat(),
                                 itemHeightPx = hitItem.size.toFloat(),
-                                scale = latestZoomScale,
-                                translationX = latestPanX,
+                                scale = 1f,
+                                translationX = 0f,
                             )
                             latestOnLongPressCreate(hitItem.index, pt.x, pt.y)
                         }
@@ -3038,8 +3052,8 @@ private fun WebtoonVerticalReader(
                                     containerWidth = size.width.toFloat(),
                                     itemOffsetY = hitItem.offset.toFloat(),
                                     itemHeightPx = hitItem.size.toFloat(),
-                                    scale = latestZoomScale,
-                                    translationX = latestPanX,
+                                    scale = 1f,
+                                    translationX = 0f,
                                 )
                                 latestOnPlaceStickyNote(hitItem.index, pt.x, pt.y)
                             }
@@ -3588,6 +3602,7 @@ private fun SmartPanelGuidedReader(
                                     event.changes.forEach { if (it.pressed) it.consume() }
                                 }
                             } else if (pressedCount == 1) {
+                                if (event.changes.any { it.isConsumed }) continue
                                 dragX += event.calculatePan().x
                                 if (!swiped && abs(dragX) > slop) {
                                     swiped = true

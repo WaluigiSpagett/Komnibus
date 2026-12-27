@@ -462,6 +462,7 @@ class LocalFolderComicSource(
 
         return runCatching {
             val uri = Uri.parse(entryKey.removePrefix("saf:"))
+            if (uri.scheme != "content") return@runCatching null
             val doc = DocumentFile.fromSingleUri(context, uri)
             val rawExt = doc?.name?.substringAfterLast('.', "cbz")?.lowercase() ?: "cbz"
             val ext = if (rawExt in setOf("cbz", "zip", "cbr", "rar", "cb7", "7z", "pdf")) rawExt else "cbz"
@@ -486,7 +487,7 @@ class LocalFolderComicSource(
     }
 
     private fun pruneSafCacheDir(dir: File, maxBytes: Long, preserve: File) {
-        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") } ?: return
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.contains(".tmp") } ?: return
         var total = files.sumOf { it.length() }
         if (total <= maxBytes) return
         for (old in files.sortedBy { it.lastModified() }) {

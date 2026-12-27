@@ -840,11 +840,13 @@ object ClassicCvPanelDetector {
                 }
             }
 
+            val safeL = l.coerceIn(0f, 0.98f)
+            val safeT = t.coerceIn(0f, 0.98f)
             boxes[i].copy(
-                left = l.coerceIn(0f, 0.98f),
-                top = t.coerceIn(0f, 0.98f),
-                right = r.coerceIn(l + 0.02f, 1f),
-                bottom = b.coerceIn(t + 0.02f, 1f),
+                left = safeL,
+                top = safeT,
+                right = r.coerceIn(safeL + 0.02f, 1f),
+                bottom = b.coerceIn(safeT + 0.02f, 1f),
             )
         }
     }

@@ -741,7 +741,23 @@ private fun ActivePartyDashboard(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         onPermissionResult(granted)
-        if (granted) onTogglePartyAlerts(true)
+        if (granted) {
+            onTogglePartyAlerts(true)
+        } else {
+            val activity = context as? android.app.Activity
+            val permanentlyDenied = activity != null &&
+                !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.POST_NOTIFICATIONS,
+                )
+            if (permanentlyDenied) {
+                runCatching {
+                    val intent = Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    context.startActivity(intent)
+                }
+            }
+        }
     }
 
     // In-app Party Activity / Alerts Inbox

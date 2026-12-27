@@ -175,4 +175,24 @@ class PartyAlertEvaluatorTest {
         )
         assertTrue(second.isEmpty())
     }
+
+    @Test
+    fun evaluate_doesNotTriggerReadAhead_whenUserAlreadyMarkedIssueRead() {
+        val mine = ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 4, totalPages = 20, isRead = true, updatedAtEpochMs = 100L)
+        val partner = AuthorPartyProgressFile(
+            partyId = "p1", authorId = "partner", authorName = "Maya", updatedAtEpochMs = 200L,
+            comics = listOf(
+                ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 19, totalPages = 20, isRead = true, updatedAtEpochMs = 200L),
+            ),
+        )
+        val alerts = PartyAlertEvaluator.evaluate(
+            myAuthorId = "reader-a",
+            localProgressByKey = mapOf("daredevil#1" to mine),
+            partnerProgressFiles = listOf(partner),
+            newPartnerNotes = emptyList(),
+            alreadyNotifiedNoteIds = emptySet(),
+            alreadyNotifiedProgressKeys = emptySet(),
+        )
+        assertTrue(alerts.isEmpty())
+    }
 }

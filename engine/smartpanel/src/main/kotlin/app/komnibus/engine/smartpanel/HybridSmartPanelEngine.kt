@@ -106,8 +106,9 @@ class HybridSmartPanelEngine @Inject constructor(
 
         // 3. Primary Neural Comic Panel + Speech-Bubble Detector + Hybrid Pixel-Gutter CV Refinement
         if (mlActive) {
+            val rawMl = mlDetector.detectRawWithMetadata(bitmap)
             val spreadHalfResult = if (isDoubleSpread && bitmap.width >= 128) {
-                detectCleanSpineDoubleSpread(bitmap, isRtl)
+                detectCleanSpineDoubleSpread(bitmap, isRtl, rawMl)
             } else {
                 null
             }
@@ -117,7 +118,6 @@ class HybridSmartPanelEngine @Inject constructor(
                 return@withContext ordered
             }
 
-            val rawMl = mlDetector.detectRawWithMetadata(bitmap)
             if (rawMl != null && rawMl.panels.isNotEmpty()) {
                 val refined = refineWithPixels(bitmap, rawMl.panels, isDoubleSpread = isDoubleSpread)
                 val squared = ClassicCvPanelDetector.squareAndAlignBoxes(refined)
@@ -175,7 +175,7 @@ class HybridSmartPanelEngine @Inject constructor(
         )
         val finalResult = when {
             cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 && !cvIsCoverOrNoZoom -> cvResult.copy(
-                detectorId = "cv-v3.2",
+                detectorId = if (mlActive) "onnx-yolo13n-v4.3-cv-fallback" else "cv-v3.2",
             )
             pageIndex == 0 || cvIsCoverOrNoZoom || (mlActive && !isDoubleSpread) -> PanelDetectionResult(
                 panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = 0.9f)),
@@ -196,9 +196,10 @@ class HybridSmartPanelEngine @Inject constructor(
     private suspend fun detectCleanSpineDoubleSpread(
         bitmap: Bitmap,
         isRtl: Boolean,
+        fullRaw: RawMlDetection? = null,
     ): Pair<List<PanelBox>, Float>? {
-        val fullRaw = mlDetector.detectRaw(bitmap)
-        val hasCrossSpinePanel = fullRaw?.first?.any { box ->
+        val resolvedFullRaw = fullRaw ?: mlDetector.detectRawWithMetadata(bitmap)
+        val hasCrossSpinePanel = resolvedFullRaw?.panels?.any { box ->
             val area = box.width * box.height
             box.left < 0.46f && box.right > 0.54f && area < 0.85f
         } == true

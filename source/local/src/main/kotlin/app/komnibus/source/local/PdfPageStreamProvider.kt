@@ -19,11 +19,12 @@ import kotlin.math.roundToInt
 object PdfPageStreamProvider {
 
     private const val MAX_RENDER_EDGE_PX = 2400
+    private val pdfLock = Any()
 
-    fun listPages(pdfFile: File): List<PageSource> {
+    fun listPages(pdfFile: File): List<PageSource> = synchronized(pdfLock) {
         ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { renderer ->
-                return (0 until renderer.pageCount).map { idx ->
+                (0 until renderer.pageCount).map { idx ->
                     PageSource(
                         index = idx,
                         archiveEntryPath = "${pdfFile.absolutePath}::pdf:$idx",
@@ -33,7 +34,7 @@ object PdfPageStreamProvider {
         }
     }
 
-    fun renderPage(pdfFile: File, pageIndex: Int): ImageStream {
+    fun renderPage(pdfFile: File, pageIndex: Int): ImageStream = synchronized(pdfLock) {
         ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             PdfRenderer(pfd).use { renderer ->
                 require(pageIndex in 0 until renderer.pageCount) {
@@ -54,7 +55,7 @@ object PdfPageStreamProvider {
                         val out = ByteArrayOutputStream()
                         bitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
                         val bytes = out.toByteArray()
-                        return ImageStream(
+                        ImageStream(
                             stream = ByteArrayInputStream(bytes),
                             mimeType = "image/jpeg",
                             contentLength = bytes.size.toLong(),

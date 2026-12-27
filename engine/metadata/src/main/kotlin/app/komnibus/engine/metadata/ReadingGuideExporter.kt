@@ -45,7 +45,7 @@ object ReadingGuideExporter {
         appendLine("""<ReadingList xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">""")
         appendLine("  <Name>${escapeXml(guide.title)}</Name>")
         if (!guide.subtitle.isNullOrBlank()) {
-            appendLine("  <Description>${escapeXml(guide.subtitle!!)}</Description>")
+            appendLine("  <Summary>${escapeXml(guide.subtitle!!)}</Summary>")
         }
         appendLine("  <Books>")
         items.sortedBy { it.orderIndex }.forEach { item ->
@@ -66,20 +66,18 @@ object ReadingGuideExporter {
         guide: ReadingGuide,
         items: List<ReadingGuideItem>,
     ): String {
-        val dto = ExportedGuideJson(
+        val dto = ReadingGuidePackDto(
+            id = guide.id,
             title = guide.title,
             subtitle = guide.subtitle,
+            coverUrl = guide.coverUrl,
             tags = guide.tags,
             items = items.sortedBy { it.orderIndex }.map { item ->
-                ExportedGuideItemJson(
-                    orderIndex = item.orderIndex,
-                    seriesTitle = item.canonical.seriesTitle,
-                    issueNumber = item.canonical.issueNumber,
-                    year = item.canonical.startYear,
-                    publisher = item.canonical.publisher,
-                    tier = item.tier.name,
+                ReadingGuideItemDto(
+                    order = item.orderIndex,
+                    tier = item.tier,
+                    canonical = item.canonical,
                     note = item.note,
-                    isCompleted = item.isCompleted,
                 )
             },
         )

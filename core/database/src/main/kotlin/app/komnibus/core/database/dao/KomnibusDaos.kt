@@ -160,7 +160,12 @@ interface EntryDao {
         """
         UPDATE entries
         SET isRead = :isRead,
-            lastReadAtEpochMs = CASE WHEN :isRead = 1 THEN :timestampMs ELSE lastReadAtEpochMs END
+            lastPageRead = CASE
+                WHEN :isRead = 1 AND totalPages > 0 THEN totalPages - 1
+                WHEN :isRead = 0 THEN 0
+                ELSE lastPageRead
+            END,
+            lastReadAtEpochMs = CASE WHEN :isRead = 1 THEN :timestampMs ELSE NULL END
         WHERE workId IN (:workIds)
         """,
     )

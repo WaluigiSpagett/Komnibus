@@ -30,7 +30,7 @@ class RateLimitInterceptor(
                 timestamps.removeFirst()
             }
             if (timestamps.size >= permits.coerceAtLeast(1)) {
-                val earliest = timestamps.first()
+                val earliest = timestamps.removeFirst()
                 val sleep = (periodMillis - (now - earliest)).coerceAtLeast(0L)
                 timestamps.addLast(now + sleep)
                 sleep

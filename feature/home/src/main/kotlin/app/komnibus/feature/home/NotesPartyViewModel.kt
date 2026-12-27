@@ -160,12 +160,12 @@ class NotesPartyViewModel @Inject constructor(
                 ?: worksBySeriesKey[seriesKey]
                 ?: works.firstOrNull {
                     val wk = comicIdentityResolver.computeCanonicalIssueKey(it.title, "", null).substringBefore("#")
-                    wk.isNotBlank() && note.canonicalIssueKey.startsWith(wk)
+                    wk.isNotBlank() && note.canonicalIssueKey.startsWith("$wk#")
                 }
             val matchedEntry = work?.let { w ->
                 entriesByWorkId[w.id].orEmpty().firstOrNull { e ->
                     comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number) == note.canonicalIssueKey
-                } ?: entriesByWorkId[w.id]?.firstOrNull()
+                }
             }
             RecentPartyNoteCardData(
                 note = note,
@@ -185,7 +185,7 @@ class NotesPartyViewModel @Inject constructor(
                 entriesByWorkId[w.id].orEmpty().firstOrNull { e ->
                     act.canonicalIssueKey.isNotBlank() &&
                         comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number) == act.canonicalIssueKey
-                } ?: entriesByWorkId[w.id]?.firstOrNull()
+                }
             }
             PartyActivityCardData(
                 item = act,
@@ -314,6 +314,8 @@ class NotesPartyViewModel @Inject constructor(
                 .onSuccess { initialized ->
                     notesDao.deactivateAllParties()
                     notesDao.upsertParty(initialized.toEntity())
+                    alertManager.clearActivityFeed()
+                    syncCoordinator.clearRosterCache()
                     if (uiState.value.partyAlertsEnabled) alertManager.schedulePeriodicCheck()
                     statusFlow.value = "Party created! Your rejoin code is ${initialized.rejoinCode}."
                     syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false)
@@ -362,6 +364,8 @@ class NotesPartyViewModel @Inject constructor(
                 .onSuccess { joined ->
                     notesDao.deactivateAllParties()
                     notesDao.upsertParty(joined.toEntity())
+                    alertManager.clearActivityFeed()
+                    syncCoordinator.clearRosterCache()
                     if (uiState.value.partyAlertsEnabled) alertManager.schedulePeriodicCheck()
                     // Auto-import any shared repository sources bundled in the Party invite
                     val existingUrls = repoDao.observeAll().first().map { "${it.kind}:${it.indexUrl}" }.toSet()
@@ -438,6 +442,8 @@ class NotesPartyViewModel @Inject constructor(
             )
             notesDao.deactivateAllParties()
             notesDao.upsertParty(membership.toEntity())
+            alertManager.clearActivityFeed()
+            syncCoordinator.clearRosterCache()
             if (uiState.value.partyAlertsEnabled) alertManager.schedulePeriodicCheck()
             val report = syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false).getOrNull()
             statusFlow.value = "Welcome back, ${member.displayName}! Pulled ${report?.pulledFiles ?: 0} comic file(s)."

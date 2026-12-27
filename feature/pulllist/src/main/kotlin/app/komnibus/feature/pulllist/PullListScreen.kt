@@ -160,8 +160,16 @@ data class PullListUiState(
                 .filter { item ->
                     when (selectedFilter) {
                         CalendarFilter.ALL -> true
-                        CalendarFilter.THIS_WEEK -> item.releaseDateIso == thisWed
-                        CalendarFilter.NEXT_WEEK -> item.releaseDateIso == nextWed
+                        CalendarFilter.THIS_WEEK -> {
+                            val d = runCatching { LocalDate.parse(item.releaseDateIso.take(10)) }.getOrNull()
+                            val base = BuiltInCalendarFetcher.computeCurrentNcbdWednesday(today)
+                            d != null && java.time.temporal.ChronoUnit.DAYS.between(base, d) in -3L..3L
+                        }
+                        CalendarFilter.NEXT_WEEK -> {
+                            val d = runCatching { LocalDate.parse(item.releaseDateIso.take(10)) }.getOrNull()
+                            val base = BuiltInCalendarFetcher.computeCurrentNcbdWednesday(today).plusWeeks(1)
+                            d != null && java.time.temporal.ChronoUnit.DAYS.between(base, d) in -3L..3L
+                        }
                         CalendarFilter.COMICS -> !item.id.startsWith("anilist-")
                         CalendarFilter.MANGA -> item.id.startsWith("anilist-")
                         CalendarFilter.MY_PULLS -> item.matchedRuleId != null
@@ -342,8 +350,9 @@ class PullListViewModel @Inject constructor(
         if (series.isEmpty()) return
         viewModelScope.launch {
             val rules = pullListDao.observeRules().first()
-            val existing = rules.firstOrNull {
-                it.kind == PullRuleKind.SERIES && it.targetKey.equals(series, ignoreCase = true)
+            val existing = rules.firstOrNull { rule ->
+                (release.matchedRuleId != null && rule.id == release.matchedRuleId) ||
+                    (rule.kind == PullRuleKind.SERIES && rule.targetKey.equals(series, ignoreCase = true))
             }
             if (existing != null) {
                 pullListDao.deleteRule(existing.id)
@@ -396,12 +405,20 @@ class PullListViewModel @Inject constructor(
         resolveJob?.cancel()
         _resolveState.value = ResolveSheetState(release = release, isResolving = true)
         resolveJob = viewModelScope.launch {
-            val matches = runCatching { resolver.resolve(release.canonical) }.getOrDefault(emptyList())
-            _resolveState.value = ResolveSheetState(
-                release = release,
-                isResolving = false,
-                candidates = matches,
-            )
+            val matches = try {
+                resolver.resolve(release.canonical)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (_resolveState.value.release?.id == release.id) {
+                _resolveState.value = ResolveSheetState(
+                    release = release,
+                    isResolving = false,
+                    candidates = matches,
+                )
+            }
         }
     }
 

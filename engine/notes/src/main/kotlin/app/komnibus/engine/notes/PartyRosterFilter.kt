@@ -176,7 +176,11 @@ object PartyRosterFilter {
         }
 
         return byIssue.mapValues { (_, list) ->
-            list.distinctBy { it.authorId }.sortedByDescending { it.updatedAtEpochMs }
+            list.sortedWith(
+                compareByDescending<PartnerIssueMarker> { it.isRead }
+                    .thenByDescending { it.maxPageRead }
+                    .thenByDescending { it.updatedAtEpochMs },
+            ).distinctBy { it.authorId }
         }
     }
 }

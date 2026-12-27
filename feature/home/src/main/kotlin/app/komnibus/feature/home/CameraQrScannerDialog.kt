@@ -95,11 +95,19 @@ fun CameraQrScannerDialog(
         ) {
             if (hasCameraPermission) {
                 val handled = remember { AtomicBoolean(false) }
+                val disposed = remember { AtomicBoolean(false) }
                 val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
                 val reader = remember { QRCodeReader() }
+                var boundProvider by remember { mutableStateOf<ProcessCameraProvider?>(null) }
+                var boundAnalysis by remember { mutableStateOf<ImageAnalysis?>(null) }
 
                 DisposableEffect(Unit) {
-                    onDispose { analysisExecutor.shutdown() }
+                    onDispose {
+                        disposed.set(true)
+                        runCatching { boundAnalysis?.clearAnalyzer() }
+                        runCatching { boundProvider?.unbindAll() }
+                        analysisExecutor.shutdown()
+                    }
                 }
 
                 AndroidView(
@@ -108,7 +116,8 @@ fun CameraQrScannerDialog(
                         val previewView = PreviewView(ctx)
                         val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                         cameraProviderFuture.addListener({
-                            val provider = cameraProviderFuture.get()
+                            if (disposed.get()) return@addListener
+                            val provider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
                             val preview = Preview.Builder().build().also {
                                 it.setSurfaceProvider(previewView.surfaceProvider)
                             }
@@ -117,15 +126,16 @@ fun CameraQrScannerDialog(
                                 .build()
                             analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                                 try {
-                                    if (!handled.get()) {
+                                    if (!handled.get() && !disposed.get()) {
                                         val plane = imageProxy.planes.firstOrNull()
                                         if (plane != null) {
                                             val buf = plane.buffer
                                             val data = ByteArray(buf.remaining())
                                             buf.get(data)
+                                            val rowStride = plane.rowStride.coerceAtLeast(imageProxy.width)
                                             val source = PlanarYUVLuminanceSource(
                                                 data,
-                                                imageProxy.width,
+                                                rowStride,
                                                 imageProxy.height,
                                                 0,
                                                 0,
@@ -134,7 +144,13 @@ fun CameraQrScannerDialog(
                                                 false,
                                             )
                                             val bitmap = BinaryBitmap(HybridBinarizer(source))
-                                            val decoded = runCatching { reader.decode(bitmap).text }.getOrNull()
+                                            val decoded = try {
+                                                reader.decode(bitmap).text
+                                            } catch (_: Throwable) {
+                                                null
+                                            } finally {
+                                                reader.reset()
+                                            }
                                             if (!decoded.isNullOrBlank() && handled.compareAndSet(false, true)) {
                                                 previewView.post { onQrDecoded(decoded) }
                                             }
@@ -144,6 +160,8 @@ fun CameraQrScannerDialog(
                                     imageProxy.close()
                                 }
                             }
+                            boundProvider = provider
+                            boundAnalysis = analysis
                             runCatching {
                                 provider.unbindAll()
                                 provider.bindToLifecycle(

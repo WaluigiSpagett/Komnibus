@@ -1847,12 +1847,20 @@ class GuideDetailViewModel @Inject constructor(
         resolveJob?.cancel()
         _resolveState.value = GuideResolveSheetState(item = item, isResolving = true)
         resolveJob = viewModelScope.launch {
-            val matches = runCatching { resolver.resolve(item.canonical) }.getOrDefault(emptyList())
-            _resolveState.value = GuideResolveSheetState(
-                item = item,
-                isResolving = false,
-                candidates = matches,
-            )
+            val matches = try {
+                resolver.resolve(item.canonical)
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            if (_resolveState.value.item?.id == item.id) {
+                _resolveState.value = GuideResolveSheetState(
+                    item = item,
+                    isResolving = false,
+                    candidates = matches,
+                )
+            }
         }
     }
 

@@ -113,9 +113,12 @@ class PageBitmapPipeline(
             withContext(Dispatchers.IO) {
                 try {
                     val rawBytes = source.fetchPageStream(pages[pageIndex]).use { it.stream.readBoundedBytes(MAX_PAGE_BYTES) }
-                    decodeAndSlice(pageIndex, rawBytes, sliceForWebtoon)?.also { decoded ->
+                    decodeAndSlice(pageIndex, rawBytes, sliceForWebtoon)?.let { decoded ->
                         if (generation.get() == expectedGen) {
                             cache.put(pageIndex, decoded)
+                            decoded
+                        } else {
+                            null
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -129,16 +132,27 @@ class PageBitmapPipeline(
 
     fun prefetchAround(centerPage: Int, radius: Int = 2, sliceForWebtoon: Boolean = false) {
         val range = (centerPage - 1).coerceAtLeast(0)..(centerPage + radius).coerceAtMost(pages.lastIndex)
+        prefetchJobs.entries.removeAll { (idx, job) ->
+            if (idx !in range) {
+                job.cancel()
+                true
+            } else {
+                !job.isActive
+            }
+        }
         for (idx in range) {
             if (cache.get(idx) != null) continue
             if (prefetchJobs[idx]?.isActive == true) continue
-            prefetchJobs[idx] = scope.launch(Dispatchers.IO) {
+            val job = scope.launch(Dispatchers.IO) {
                 loadPage(idx, sliceForWebtoon)
             }
+            prefetchJobs[idx] = job
+            job.invokeOnCompletion { prefetchJobs.remove(idx, job) }
         }
     }
 
     fun clear() {
+        generation.incrementAndGet()
         prefetchJobs.values.forEach { it.cancel() }
         prefetchJobs.clear()
         cache.evictAll()

@@ -146,13 +146,13 @@ class ReleaseNotificationWorker @AssistedInject constructor(
         }
 
         if (dueToday.isNotEmpty()) {
-            if (dueToday.size == 1) {
+            val posted = if (dueToday.size == 1) {
                 val item = dueToday.first()
                 notificationManager.postNotification(
                     title = "Out Today: ${item.title}",
                     body = listOfNotNull(item.canonical.publisher, "Tap to find across your sources in Komnibus.")
                         .joinToString(" • "),
-                    notificationId = item.id.hashCode(),
+                    notificationId = ("release_item_${item.id}").hashCode(),
                 )
             } else {
                 val preview = dueToday.take(4).joinToString(", ") { it.title }
@@ -160,10 +160,12 @@ class ReleaseNotificationWorker @AssistedInject constructor(
                 notificationManager.postNotification(
                     title = "${dueToday.size} New Comics Out Today!",
                     body = "$preview$suffix",
-                    notificationId = todayIso.hashCode(),
+                    notificationId = ("release_day_$todayIso").hashCode(),
                 )
             }
-            preferencesRepository.markReleasesNotified(dueToday.map { it.id }.toSet())
+            if (posted) {
+                preferencesRepository.markReleasesNotified(dueToday.map { it.id }.toSet())
+            }
         }
 
         return Result.success()

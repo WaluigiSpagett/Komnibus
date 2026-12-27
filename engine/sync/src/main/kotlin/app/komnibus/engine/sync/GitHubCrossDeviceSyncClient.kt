@@ -62,7 +62,9 @@ class GitHubCrossDeviceSyncClient @Inject constructor(
                     safeLocal
                 }
                 val serialized = json.encodeToString(merged)
-                check(!serialized.contains("ghp_") && !serialized.contains("github_pat_")) {
+                val hasTokenPrefix = listOf("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_")
+                    .any { serialized.contains(it) }
+                check(!serialized.contains(cleanToken) && !hasTokenPrefix) {
                     "Refusing to upload sync snapshot: raw GitHub token detected in payload."
                 }
                 val encoded = Base64.getEncoder().encodeToString(serialized.toByteArray(Charsets.UTF_8))
@@ -78,6 +80,7 @@ class GitHubCrossDeviceSyncClient @Inject constructor(
                     .header("Authorization", "Bearer $cleanToken")
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("User-Agent", "Komnibus/1.0")
                     .put(putBody.toRequestBody("application/json".toMediaType()))
                     .build()
 
@@ -101,6 +104,7 @@ class GitHubCrossDeviceSyncClient @Inject constructor(
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("User-Agent", "Komnibus/1.0")
             .get()
             .build()
         return okHttpClient.newCall(getReq).execute().use { resp ->
@@ -110,11 +114,28 @@ class GitHubCrossDeviceSyncClient @Inject constructor(
                     val body = resp.body?.string().orEmpty()
                     val dto = json.decodeFromString<SyncGitHubContentGet>(body)
                     val cleanB64 = dto.content.replace("\n", "").replace("\r", "")
-                    val decoded = String(Base64.getDecoder().decode(cleanB64), Charsets.UTF_8)
+                    val decoded = if (cleanB64.isBlank() && dto.sha.isNotBlank()) {
+                        val repoBase = apiUrl.substringBefore("/contents/")
+                        val blobReq = Request.Builder()
+                            .url("$repoBase/git/blobs/${dto.sha}")
+                            .header("Authorization", "Bearer $token")
+                            .header("Accept", "application/vnd.github.raw")
+                            .header("X-GitHub-Api-Version", "2022-11-28")
+                            .header("User-Agent", "Komnibus/1.0")
+                            .get()
+                            .build()
+                        okHttpClient.newCall(blobReq).execute().use { blobResp ->
+                            check(blobResp.isSuccessful) { "Failed to fetch large sync blob (HTTP ${blobResp.code})." }
+                            blobResp.body?.string().orEmpty()
+                        }
+                    } else {
+                        String(Base64.getDecoder().decode(cleanB64), Charsets.UTF_8)
+                    }
                     val snap = json.decodeFromString<KomnibusSyncSnapshot>(decoded)
                     dto.sha.takeIf { it.isNotBlank() } to snap
                 }
                 401, 403 -> error("GitHub auth failed (HTTP ${resp.code}). Check Contents: Read & write permission.")
+                429 -> error("GitHub rate limited (HTTP 429). Try again shortly.")
                 else -> error("Failed to fetch remote sync state (HTTP ${resp.code}).")
             }
         }

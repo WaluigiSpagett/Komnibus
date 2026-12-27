@@ -131,10 +131,21 @@ object LocalWifiSyncServer {
     }
 
     private fun findLocalIpv4(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        val candidates = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
             .filter { it.isUp && !it.isLoopback }
-            .flatMap { it.inetAddresses.toList() }
-            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress }
-            ?.hostAddress
+            .flatMap { iface ->
+                val name = iface.name.lowercase()
+                val score = when {
+                    name.startsWith("wlan") || name.startsWith("wifi") || name.startsWith("ap") -> 3
+                    name.startsWith("eth") -> 2
+                    name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet") -> 0
+                    else -> 1
+                }
+                iface.inetAddresses.toList()
+                    .filterIsInstance<Inet4Address>()
+                    .filter { !it.isLoopbackAddress }
+                    .map { addr -> (score * 2 + if (addr.isSiteLocalAddress) 1 else 0) to addr.hostAddress }
+            }
+        candidates.maxByOrNull { it.first }?.second
     }.getOrNull()
 }

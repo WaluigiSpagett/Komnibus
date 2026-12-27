@@ -385,9 +385,10 @@ class HomeViewModel @Inject constructor(
                 updateState,
                 storageBreakdown,
                 crashLogState,
-            ) { upd, storage, crashTs -> Triple(upd, storage, crashTs) },
+                hiddenShelvesUnlockedFlow,
+            ) { upd, storage, crashTs, unlocked -> listOf(upd, storage, crashTs, unlocked) },
         ) { a, b -> a to b },
-    ) { entries, libraryWorks, releases, guideAndQueue, (meta, utilTriple) ->
+    ) { entries, libraryWorks, releases, guideAndQueue, (meta, utilList) ->
         @Suppress("UNCHECKED_CAST")
         val pinnedGuides = guideAndQueue[0] as List<app.komnibus.core.database.entity.ReadingGuideEntity>
         @Suppress("UNCHECKED_CAST")
@@ -402,7 +403,10 @@ class HomeViewModel @Inject constructor(
         val discovered = meta[1] as List<WorkStub>
         val prefs = meta[2] as UserPreferences
         val isOnline = meta[3] as Boolean
-        val (updState, storage, crashTs) = utilTriple
+        val updState = utilList[0] as UpdateCheckState
+        val storage = utilList[1] as StorageBreakdown
+        val crashTs = utilList[2] as Long?
+        val hiddenUnlocked = utilList[3] as Boolean
         val sourceCount = activeSources.size
         val localSourceIds = activeSources
             .filter { SourceCapability.OFFLINE_LOCAL in it.capabilities }
@@ -419,7 +423,7 @@ class HomeViewModel @Inject constructor(
         val allContinueItems = entries.mapNotNull { e ->
             val domainEntry = e.toDomain()
             val work = worksById[domainEntry.workId] ?: return@mapNotNull null
-            val isHidden = !hiddenShelvesUnlockedFlow.value &&
+            val isHidden = !hiddenUnlocked &&
                 prefs.lockedShelves.isNotEmpty() &&
                 (prefs.workShelves[work.id]?.any { it in prefs.lockedShelves } == true)
             if (isHidden) return@mapNotNull null

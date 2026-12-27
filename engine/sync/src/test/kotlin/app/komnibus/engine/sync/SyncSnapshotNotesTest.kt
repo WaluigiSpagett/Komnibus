@@ -55,4 +55,48 @@ class SyncSnapshotNotesTest {
         assertTrue(decoded.noteReplies.isEmpty())
         assertTrue(decoded.noteReactions.isEmpty())
     }
+
+    @Test
+    fun withoutHiddenLockedShelves_stripsNotesRepliesReactionsAndBoundEntries() {
+        val hiddenWork = app.komnibus.core.model.Work(
+            id = "w-hidden", sourceId = "local:1", sourceKey = "k-h", title = "Secret Book",
+        )
+        val visibleWork = app.komnibus.core.model.Work(
+            id = "w-pub", sourceId = "local:1", sourceKey = "k-p", title = "Public Book",
+        )
+        val hiddenEntry = app.komnibus.core.model.Entry(
+            id = "e-hidden", workId = "w-hidden", sourceKey = "eh", title = "#1",
+        )
+        val hiddenNote = PageNote(
+            id = "n-hidden", partyId = "p1", comicSlug = "secret", canonicalIssueKey = "secret-book#1",
+            seriesTitle = "Secret Book", issueLabel = "#1", pageIndex = 0, xNorm = 0.2f, yNorm = 0.2f,
+            authorId = "a1", authorName = "Reader", authorColorHex = 0xFFD92626, body = "private",
+            createdAtEpochMs = 1L, updatedAtEpochMs = 1L,
+        )
+        val hiddenReply = NoteReply("r-h", "n-hidden", "p1", "secret", "a1", "Reader", 0xFFD92626, "priv", 2L, 2L)
+        val hiddenRx = NoteReaction("n-hidden", "p1", "secret", "a1", "Reader", "🔥", 3L)
+        val guideItem = app.komnibus.core.model.ReadingGuideItem(
+            id = "gi1", guideId = "g1", orderIndex = 1,
+            canonical = app.komnibus.core.model.CanonicalIssueRef(seriesTitle = "Secret Book", issueNumber = "1"),
+            tier = app.komnibus.core.model.GuideItemTier.CORE,
+            boundEntryId = "e-hidden",
+        )
+        val snap = KomnibusSyncSnapshot(
+            exportedAtEpochMs = 10L,
+            works = listOf(hiddenWork, visibleWork),
+            entries = listOf(hiddenEntry),
+            guideItems = listOf(guideItem),
+            pageNotes = listOf(hiddenNote),
+            noteReplies = listOf(hiddenReply),
+            noteReactions = listOf(hiddenRx),
+            workShelves = mapOf("w-hidden" to setOf("Vault")),
+        )
+        val stripped = snap.withoutHiddenLockedShelves(setOf("Vault"))
+        assertEquals(listOf(visibleWork), stripped.works)
+        assertTrue(stripped.entries.isEmpty())
+        assertTrue(stripped.pageNotes.isEmpty())
+        assertTrue(stripped.noteReplies.isEmpty())
+        assertTrue(stripped.noteReactions.isEmpty())
+        assertEquals(null, stripped.guideItems.single().boundEntryId)
+    }
 }

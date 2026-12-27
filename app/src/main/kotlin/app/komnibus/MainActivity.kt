@@ -149,7 +149,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        if (::appLockSessionState.isInitialized) {
+        if (!isChangingConfigurations && ::appLockSessionState.isInitialized) {
             appLockSessionState.onAppBackgrounded()
         }
     }
@@ -159,13 +159,16 @@ class MainActivity : ComponentActivity() {
         if (::connectivityObserver.isInitialized) {
             connectivityObserver.refreshNow()
         }
-        if (::syncManager.isInitialized) {
-            lifecycleScope.launch {
+        lifecycleScope.launch {
+            val locked = runCatching {
+                val prefs = preferencesRepository.preferences.first()
+                prefs.appLockEnabled && !appLockSessionState.isAppUnlocked.value
+            }.getOrDefault(false)
+            if (locked) return@launch
+            if (::syncManager.isInitialized) {
                 syncManager.syncWithGitHubRepo(isAutomatic = true)
             }
-        }
-        if (::notesSyncCoordinator.isInitialized) {
-            lifecycleScope.launch {
+            if (::notesSyncCoordinator.isInitialized) {
                 notesSyncCoordinator.syncOnAppOpen()
             }
         }

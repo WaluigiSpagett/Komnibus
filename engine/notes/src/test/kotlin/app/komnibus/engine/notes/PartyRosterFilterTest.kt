@@ -86,4 +86,21 @@ class PartyRosterFilterTest {
         assertEquals("Sam", issueMap["shared#2"]?.single()?.displayName)
         assertEquals(11, issueMap["shared#2"]?.single()?.maxPageRead)
     }
+
+    @Test
+    fun buildIssueProgressMap_picksBestProgressAcrossDuplicateSources() {
+        val partnerProg = listOf(
+            AuthorPartyProgressFile(
+                partyId = "p1", authorId = "partner", authorName = "Sam", updatedAtEpochMs = 900L,
+                comics = listOf(
+                    ComicReadProgress("shared#1", "Shared Comic", "#1", maxPageRead = 2, totalPages = 20, isRead = false, updatedAtEpochMs = 100L),
+                    ComicReadProgress("shared#1", "Shared Comic", "#1", maxPageRead = 19, totalPages = 20, isRead = true, updatedAtEpochMs = 50L),
+                ),
+            ),
+        )
+        val issueMap = PartyRosterFilter.buildIssueProgressMap("me", emptyList(), partnerProg)
+        val marker = issueMap["shared#1"]?.single()
+        assertTrue(marker?.isRead == true)
+        assertEquals(19, marker?.maxPageRead)
+    }
 }

@@ -16,6 +16,12 @@ class NotesSyncWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         val outcome = syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false)
-        return if (outcome.isSuccess) Result.success() else Result.retry()
+        return when {
+            outcome.isSuccess -> Result.success()
+            outcome.exceptionOrNull() is NotesSyncException.AuthError ||
+                outcome.exceptionOrNull() is NotesSyncException.RepoNotFound ||
+                outcome.exceptionOrNull() is NotesSyncException.TokenSafetyViolation -> Result.failure()
+            else -> Result.retry()
+        }
     }
 }

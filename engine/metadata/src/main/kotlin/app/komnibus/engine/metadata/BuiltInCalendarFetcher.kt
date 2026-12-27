@@ -411,10 +411,11 @@ class BuiltInCalendarFetcher @Inject constructor(
                 val fuzzyStartIso = media.startDate?.let { sd ->
                     val y = sd.year ?: return@let null
                     val m = (sd.month ?: 1).coerceIn(1, 12)
-                    val d = (sd.day ?: 1).coerceIn(1, 28)
+                    val maxDay = runCatching { java.time.YearMonth.of(y, m).lengthOfMonth() }.getOrDefault(28)
+                    val d = (sd.day ?: 1).coerceIn(1, maxDay)
                     runCatching { LocalDate.of(y, m, d).format(ISO_DATE_FMT) }.getOrNull()
                 }
-                if (preferStartDate && (fuzzyStartIso == null || fuzzyStartIso < fallbackDateIso.take(4) + "-01-01")) {
+                if (preferStartDate && (fuzzyStartIso == null || fuzzyStartIso < LocalDate.now().year.toString() + "-01-01")) {
                     return@mapNotNull null
                 }
 

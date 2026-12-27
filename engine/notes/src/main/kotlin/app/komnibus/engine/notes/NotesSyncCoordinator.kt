@@ -69,6 +69,9 @@ class NotesSyncCoordinator @Inject constructor(
     @Volatile
     private var lastAttemptEpochMs: Long = 0L
 
+    @Volatile
+    private var hydratedPartyIds: MutableSet<String> = mutableSetOf()
+
     suspend fun syncNow(minIntervalMs: Long = 0L, scheduleRetryOnFailure: Boolean = true): Result<NotesSyncReport> =
         mutex.withLock {
             val now = System.currentTimeMillis()
@@ -101,8 +104,11 @@ class NotesSyncCoordinator @Inject constructor(
                 alertManager.ensurePeriodicCheckScheduled()
             }
             val isIncognito = prefs?.incognitoMode ?: false
-            val localProgress = if (isIncognito) emptyList() else buildLocalProgressSnapshot()
-            val needsRosterHydration = _roster.value.members.isEmpty() || _roster.value.partnerProgress.isEmpty()
+            val lockedShelves = prefs?.lockedShelves ?: emptySet()
+            val workShelves = prefs?.workShelves ?: emptyMap()
+            val localProgress = if (isIncognito) emptyList() else buildLocalProgressSnapshot(lockedShelves, workShelves)
+            val needsRosterHydration = party.partyId !in hydratedPartyIds &&
+                (_roster.value.members.isEmpty() || _roster.value.partnerProgress.isEmpty())
             lastAttemptEpochMs = now
             _status.value = NotesSyncStatus.Syncing
             val result = transport.syncParty(
@@ -111,6 +117,12 @@ class NotesSyncCoordinator @Inject constructor(
                 forceHydratePartnerProgress = needsRosterHydration,
             )
             result.onSuccess { report ->
+                // Guard against race if user left or switched parties mid-sync
+                val stillActive = notesDao.getActiveParty()
+                if (stillActive == null || stillActive.partyId != party.partyId) {
+                    return@onSuccess
+                }
+                hydratedPartyIds.add(party.partyId)
                 _status.value = NotesSyncStatus.Synced(report)
                 if (report.partnerProgress.isNotEmpty()) {
                     val prev = _roster.value
@@ -135,8 +147,10 @@ class NotesSyncCoordinator @Inject constructor(
                         }
                     }
                 }
-                runCatching {
-                    alertManager.processSyncReport(party.authorId, localProgress, report)
+                if (!isIncognito) {
+                    runCatching {
+                        alertManager.processSyncReport(party.authorId, localProgress, report)
+                    }
                 }
             }.onFailure { err ->
                 _status.value = NotesSyncStatus.Error(err.message ?: "Sync failed — saved locally.")
@@ -156,16 +170,23 @@ class NotesSyncCoordinator @Inject constructor(
     suspend fun syncOnSessionEnd(): Result<NotesSyncReport> =
         syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = true)
 
-    fun clearRosterCache() {
+    suspend fun clearRosterCache() = mutex.withLock {
+        hydratedPartyIds.clear()
         _roster.value = CachedPartyRoster()
         runCatching { rosterFile.delete() }
     }
 
-    private suspend fun buildLocalProgressSnapshot(): List<ComicReadProgress> = runCatching {
+    private suspend fun buildLocalProgressSnapshot(
+        lockedShelves: Set<String> = emptySet(),
+        workShelves: Map<String, Set<String>> = emptyMap(),
+    ): List<ComicReadProgress> = runCatching {
         val worksById = workDao.getAll().associateBy { it.id }
         entryDao.getAll()
             .filter { it.isRead || it.lastPageRead > 0 }
             .mapNotNull { entry ->
+                val isHidden = lockedShelves.isNotEmpty() &&
+                    (workShelves[entry.workId]?.any { it in lockedShelves } == true)
+                if (isHidden) return@mapNotNull null
                 val work = worksById[entry.workId] ?: return@mapNotNull null
                 val key = comicIdentityResolver.computeCanonicalIssueKey(work.title, entry.title, entry.number)
                 ComicReadProgress(
@@ -186,7 +207,14 @@ class NotesSyncCoordinator @Inject constructor(
     }.getOrDefault(CachedPartyRoster())
 
     private fun saveRosterCache(data: CachedPartyRoster) {
-        runCatching { rosterFile.writeText(json.encodeToString(data)) }
+        runCatching {
+            val tmp = File(rosterFile.parentFile, "${rosterFile.name}.tmp.${System.nanoTime()}")
+            tmp.writeText(json.encodeToString(data))
+            if (!tmp.renameTo(rosterFile)) {
+                tmp.copyTo(rosterFile, overwrite = true)
+                tmp.delete()
+            }
+        }
     }
 
     fun enqueueRetryWorker() {

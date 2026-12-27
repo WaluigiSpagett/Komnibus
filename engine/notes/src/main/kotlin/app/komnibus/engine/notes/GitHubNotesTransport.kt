@@ -282,6 +282,7 @@ class GitHubNotesTransport @Inject constructor(
     ): Result<NotesSyncReport> =
         withContext(Dispatchers.IO) {
             runCatching {
+                val syncStartMs = System.currentTimeMillis()
                 val cachedShas = notesDao.getFileShas(party.partyId).associateBy { it.path }
                 var pulledFiles = 0
                 var pushedFiles = 0
@@ -332,6 +333,7 @@ class GitHubNotesTransport @Inject constructor(
                 val mergedRepliesToSave = mutableListOf<NoteReply>()
                 val mergedReactionsToSave = mutableListOf<NoteReaction>()
                 var totalRemoteNotes = 0
+                var hadSkippedOrFailedDownload = false
 
                 if (treeEntries != null) {
                     val authorFiles = treeEntries.filter { entry ->
@@ -343,10 +345,18 @@ class GitHubNotesTransport @Inject constructor(
                     for (entry in authorFiles) {
                         val known = cachedShas[entry.path]
                         if (known != null && known.sha == entry.sha) continue
-                        val content = getContentRawOrNull(party, entry.path) ?: continue
+                        val content = getContentRawOrNull(party, entry.path)
+                        if (content == null) {
+                            hadSkippedOrFailedDownload = true
+                            continue
+                        }
                         val parsed = runCatching {
                             json.decodeFromString<AuthorComicNotesFile>(content.first)
-                        }.getOrNull() ?: continue
+                        }.getOrNull()
+                        if (parsed == null) {
+                            hadSkippedOrFailedDownload = true
+                            continue
+                        }
 
                         totalRemoteNotes += parsed.notes.count { it.deletedAtEpochMs == null }
                         val existingNotes = notesDao.getNotesForParty(party.partyId).map { it.toDomain() }
@@ -540,12 +550,17 @@ class GitHubNotesTransport @Inject constructor(
                         continue
                     }
 
-                    val newSha = putWithConflictRetry(
+                    val (newSha, mergedFile) = putWithConflictRetry(
                         party = party,
                         repoPath = authorPath,
                         localFile = filePayloadObj,
                         existingSha = remoteExisting?.second ?: existingSha,
                     )
+                    if (mergedFile !== filePayloadObj) {
+                        if (mergedFile.notes.isNotEmpty()) notesDao.upsertNotes(mergedFile.notes.map { it.toEntity() })
+                        if (mergedFile.replies.isNotEmpty()) notesDao.upsertReplies(mergedFile.replies.map { it.toEntity() })
+                        if (mergedFile.reactions.isNotEmpty()) notesDao.upsertReactions(mergedFile.reactions.map { it.toEntity() })
+                    }
                     notesDao.upsertFileSha(
                         NoteRemoteFileShaEntity(
                             key = "${party.partyId}:$authorPath",
@@ -616,8 +631,8 @@ class GitHubNotesTransport @Inject constructor(
                     }
                 }
 
-                val now = System.currentTimeMillis()
-                notesDao.updatePartySyncMeta(party.partyId, now, newEtag)
+                val finalEtag = if (hadSkippedOrFailedDownload) party.lastTreeEtag else newEtag
+                notesDao.updatePartySyncMeta(party.partyId, syncStartMs, finalEtag)
 
                 NotesSyncReport(
                     pulledFiles = pulledFiles,
@@ -629,7 +644,7 @@ class GitHubNotesTransport @Inject constructor(
                     newlyPulledPartnerReactions = newlyPulledPartnerReactions.distinctBy { NotesMergeEngine.reactionKey(it) },
                     relatedNotesById = relatedNotesById,
                     partnerProgress = partnerProgressFiles,
-                    syncedAtEpochMs = now,
+                    syncedAtEpochMs = syncStartMs,
                 )
             }
         }
@@ -639,17 +654,18 @@ class GitHubNotesTransport @Inject constructor(
         repoPath: String,
         localFile: AuthorComicNotesFile,
         existingSha: String?,
-    ): String {
+    ): Pair<String, AuthorComicNotesFile> {
         val text = json.encodeToString(localFile)
         assertNoTokenLeak(text, party.githubToken)
         return try {
-            putFileText(
+            val sha = putFileText(
                 party = party,
                 repoPath = repoPath,
                 text = text,
                 commitMessage = "Sync ${party.displayName}'s notes for ${localFile.comicSlug}",
                 existingSha = existingSha,
             )
+            sha to localFile
         } catch (err: Conflict409Exception) {
             // Re-fetch remote version, CRDT merge, and retry PUT once
             val remoteRaw = getContentRawOrNull(party, repoPath)
@@ -668,13 +684,14 @@ class GitHubNotesTransport @Inject constructor(
             }
             val mergedText = json.encodeToString(mergedFile)
             assertNoTokenLeak(mergedText, party.githubToken)
-            putFileText(
+            val sha = putFileText(
                 party = party,
                 repoPath = repoPath,
                 text = mergedText,
                 commitMessage = "Merge ${party.displayName}'s notes for ${localFile.comicSlug}",
                 existingSha = remoteRaw?.second,
             )
+            sha to mergedFile
         }
     }
 
@@ -692,13 +709,32 @@ class GitHubNotesTransport @Inject constructor(
                     val body = resp.body?.string().orEmpty()
                     val parsed = json.decodeFromString<GitHubContentResponse>(body)
                     val cleanB64 = parsed.content.replace("\n", "").replace("\r", "")
-                    val decoded = if (cleanB64.isBlank()) "" else {
+                    val decoded = if (cleanB64.isBlank() && parsed.sha.isNotBlank()) {
+                        fetchGitBlobRaw(party, parsed.sha)
+                    } else if (cleanB64.isBlank()) {
+                        ""
+                    } else {
                         String(Base64.getDecoder().decode(cleanB64), Charsets.UTF_8)
                     }
                     decoded to parsed.sha
                 }
                 else -> throw classifyHttpError(resp.code, resp.body?.string().orEmpty())
             }
+        }
+    }
+
+    private fun fetchGitBlobRaw(party: NotesPartyMembership, sha: String): String {
+        val url = "$apiBaseUrl/repos/${party.repoOwner}/${party.repoName}/git/blobs/$sha"
+        val req = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer ${party.githubToken}")
+            .header("Accept", "application/vnd.github.raw")
+            .header("User-Agent", "Komnibus/1.0")
+            .get()
+            .build()
+        return executeCall(req).use { resp ->
+            if (!resp.isSuccessful) throw classifyHttpError(resp.code, resp.body?.string().orEmpty())
+            resp.body?.string().orEmpty()
         }
     }
 

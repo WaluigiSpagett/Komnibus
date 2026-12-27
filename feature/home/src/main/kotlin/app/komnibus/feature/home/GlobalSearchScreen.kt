@@ -30,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -99,9 +100,9 @@ class GlobalSearchViewModel @Inject constructor(
     private var searchJob: Job? = null
 
     fun onQueryChanged(query: String) {
-        _uiState.update { it.copy(query = query, hasSearched = false) }
+        searchJob?.cancel()
+        _uiState.update { it.copy(query = query, hasSearched = false, isSearching = false) }
         if (query.isBlank()) {
-            searchJob?.cancel()
             _uiState.value = GlobalSearchUiState()
         }
     }
@@ -144,8 +145,17 @@ class GlobalSearchViewModel @Inject constructor(
             val groups = coroutineScope {
                 sourceRegistry.sources.value.map { src ->
                     async {
-                        val items = runCatching { src.search(needle, page = 1).items.take(10) }
-                            .getOrDefault(emptyList())
+                        val items = try {
+                            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                                src.search(needle, page = 1).items
+                                    .distinctBy { it.sourceId to it.sourceKey }
+                                    .take(10)
+                            }.orEmpty()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
+                        }
                         if (items.isNotEmpty()) SourceSearchGroup(src.id, src.name, items) else null
                     }
                 }.awaitAll().filterNotNull()
@@ -174,8 +184,10 @@ fun GlobalSearchScreen(
     androidx.compose.runtime.LaunchedEffect(hiddenShelvesUnlocked) {
         viewModel.setHiddenShelvesUnlocked(hiddenShelvesUnlocked)
     }
+    var lastAppliedInitialQuery by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf("") }
     androidx.compose.runtime.LaunchedEffect(initialQuery) {
-        if (initialQuery.isNotBlank()) {
+        if (initialQuery.isNotBlank() && initialQuery != lastAppliedInitialQuery) {
+            lastAppliedInitialQuery = initialQuery
             viewModel.onQueryChanged(initialQuery)
             viewModel.executeSearch()
         }

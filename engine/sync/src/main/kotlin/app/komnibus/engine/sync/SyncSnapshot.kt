@@ -49,9 +49,24 @@ data class KomnibusSyncSnapshot(
         val visibleWorks = works.filterNot { it.id in hiddenWorkIds }
         val visibleEntries = entries.filterNot { it.workId in hiddenWorkIds }
         val hiddenEntryIds = entries.filter { it.workId in hiddenWorkIds }.map { it.id }.toSet()
+        val hiddenWorkTitles = works
+            .filter { it.id in hiddenWorkIds }
+            .map { it.title.lowercase().trim() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val hiddenNoteIds = pageNotes
+            .filter { it.seriesTitle.lowercase().trim() in hiddenWorkTitles }
+            .map { it.id }
+            .toSet()
         return copy(
             works = visibleWorks,
             entries = visibleEntries,
+            guideItems = guideItems.map { item ->
+                if (item.boundEntryId in hiddenEntryIds) item.copy(boundEntryId = null) else item
+            },
+            pageNotes = pageNotes.filterNot { it.id in hiddenNoteIds },
+            noteReplies = noteReplies.filterNot { it.noteId in hiddenNoteIds },
+            noteReactions = noteReactions.filterNot { it.noteId in hiddenNoteIds },
             workReadingStatuses = workReadingStatuses.filterKeys { it !in hiddenWorkIds },
             customShelves = customShelves.filterNot { it in lockedShelves },
             workShelves = workShelves

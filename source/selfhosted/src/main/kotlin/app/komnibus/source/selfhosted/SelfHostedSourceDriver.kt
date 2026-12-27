@@ -73,6 +73,8 @@ class SelfHostedSourceDriver @Inject constructor(
             SelfHostedKind.OPDS -> {
                 if (user != null) {
                     put("Authorization", Credentials.basic(user, secret))
+                } else {
+                    put("X-API-Key", secret)
                 }
             }
         }

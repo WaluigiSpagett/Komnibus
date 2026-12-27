@@ -992,8 +992,11 @@ fun LibraryScreen(
                         Spacer(Modifier.width(6.dp))
                         Text("Create Shelf")
                     }
-                    if (state.customShelves.isNotEmpty()) {
-                        state.customShelves.forEach { shelf ->
+                    val visibleManageShelves = state.customShelves.filter {
+                        state.hiddenShelvesUnlocked || it !in state.lockedShelves
+                    }
+                    if (visibleManageShelves.isNotEmpty()) {
+                        visibleManageShelves.forEach { shelf ->
                             val isLocked = shelf in state.lockedShelves
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1037,14 +1040,17 @@ fun LibraryScreen(
             title = { Text("Assign ${selectedIds.size} title(s) to shelf") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (state.customShelves.isEmpty()) {
+                    val visibleAssignShelves = state.customShelves.filter {
+                        state.hiddenShelvesUnlocked || it !in state.lockedShelves
+                    }
+                    if (visibleAssignShelves.isEmpty()) {
                         Text(
                             "Create a shelf below to organize your library.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        state.customShelves.forEach { shelf ->
+                        visibleAssignShelves.forEach { shelf ->
                             val allInShelf = selectedIds.all { state.workShelves[it]?.contains(shelf) == true }
                             Row(
                                 modifier = Modifier
