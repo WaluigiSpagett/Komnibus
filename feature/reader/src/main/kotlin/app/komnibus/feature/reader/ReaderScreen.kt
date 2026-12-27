@@ -19,6 +19,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
@@ -46,6 +47,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.Key
@@ -124,6 +126,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -159,6 +163,7 @@ import app.komnibus.engine.notes.PageImageRectMapper
 import app.komnibus.engine.notes.PageVisualHasher
 import app.komnibus.engine.notes.VisualAlignmentResult
 import app.komnibus.feature.reader.notes.CreateStickyNoteSheet
+import app.komnibus.feature.reader.notes.InlineStylusDraft
 import app.komnibus.feature.reader.notes.NoteThreadSheet
 import app.komnibus.feature.reader.notes.ReaderNotesOverlay
 import java.util.UUID
@@ -173,9 +178,12 @@ import app.komnibus.core.model.Work
 import app.komnibus.core.model.stableEntryId
 import app.komnibus.core.model.stableWorkId
 import app.komnibus.engine.downloader.KomnibusDownloadManager
+import androidx.compose.ui.graphics.FilterQuality
 import app.komnibus.engine.reader.DecodedPage
 import app.komnibus.engine.reader.NormalizedCropRect
 import app.komnibus.engine.reader.PageBitmapPipeline
+import app.komnibus.engine.reader.crispInkEffect
+import app.komnibus.engine.smartpanel.PanelAiUpscaler
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -265,6 +273,8 @@ data class ReaderUiState(
     val spreadSoloCoverPage: Boolean = true,
     val incognitoMode: Boolean = false,
     val smartPanelMlEnabled: Boolean = false,
+    val crispInkShaderEnabled: Boolean = false,
+    val panelAiUpscaleEnabled: Boolean = false,
     val tapZoneMode: ReaderTapZoneMode = ReaderTapZoneMode.STANDARD,
     val autoLandscapeSpread: Boolean = true,
     val isLandscape: Boolean = false,
@@ -324,6 +334,7 @@ class ReaderViewModel @Inject constructor(
     private val readingStatsStore: ReadingStatsStore,
     private val downloadManager: KomnibusDownloadManager,
     private val smartPanelEngine: HybridSmartPanelEngine,
+    private val panelAiUpscaler: PanelAiUpscaler,
     private val notesDao: NotesDao,
     private val notesSyncCoordinator: NotesSyncCoordinator,
     private val comicIdentityResolver: ComicIdentityResolver,
@@ -337,6 +348,7 @@ class ReaderViewModel @Inject constructor(
     val smartPanelStepEvents: SharedFlow<Int> = _smartPanelStepEvents.asSharedFlow()
 
     val mlModelStatus: StateFlow<MlModelStatus> = smartPanelEngine.mlModelStatus
+    val upscalerModelStatus: StateFlow<MlModelStatus> = panelAiUpscaler.status
 
     var pipeline: PageBitmapPipeline? = null
         private set
@@ -576,6 +588,8 @@ class ReaderViewModel @Inject constructor(
                         spreadSoloCoverPage = prefs.spreadSoloCoverPage,
                         incognitoMode = prefs.incognitoMode,
                         smartPanelMlEnabled = prefs.smartPanelMlEnabled,
+                        crispInkShaderEnabled = prefs.crispInkShaderEnabled,
+                        panelAiUpscaleEnabled = prefs.panelAiUpscaleEnabled,
                         tapZoneMode = prefs.readerTapZoneMode,
                         autoLandscapeSpread = prefs.autoLandscapeSpread,
                         webtoonAutoScrollSpeed = prefs.webtoonAutoScrollSpeed,
@@ -1062,6 +1076,60 @@ class ReaderViewModel @Inject constructor(
         }
     }
 
+    fun setCrispInkShaderEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(crispInkShaderEnabled = enabled) }
+        viewModelScope.launch { preferencesRepository.setCrispInkShaderEnabled(enabled) }
+    }
+
+    fun setPanelAiUpscaleEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(panelAiUpscaleEnabled = enabled) }
+        if (!enabled) panelAiUpscaler.clearCache()
+        viewModelScope.launch { preferencesRepository.setPanelAiUpscaleEnabled(enabled) }
+    }
+
+    fun downloadUpscalerModel(
+        url: String = PanelAiUpscaler.DEFAULT_MODEL_URL,
+        expectedSha256: String? = PanelAiUpscaler.DEFAULT_MODEL_SHA256,
+    ) {
+        viewModelScope.launch {
+            val res = panelAiUpscaler.downloadModel(url, expectedSha256)
+            if (res.isSuccess) {
+                preferencesRepository.setPanelAiUpscaleEnabled(true)
+                _uiState.update { it.copy(panelAiUpscaleEnabled = true) }
+            }
+        }
+    }
+
+    fun deleteUpscalerModel() {
+        viewModelScope.launch {
+            panelAiUpscaler.deleteModel()
+            preferencesRepository.setPanelAiUpscaleEnabled(false)
+            _uiState.update { it.copy(panelAiUpscaleEnabled = false) }
+        }
+    }
+
+    suspend fun enhancePanelBitmap(
+        pageIndex: Int,
+        decoded: DecodedPage,
+        panelIndex: Int,
+        box: PanelBox,
+    ): Pair<android.graphics.Bitmap, String>? {
+        val baseBmp = decoded.slices.firstOrNull() ?: return null
+        if (decoded.rawWidth > decoded.dimensions.width + 8) {
+            pipeline?.loadNativeRegion(pageIndex, box.left, box.top, box.right, box.bottom)?.let { region ->
+                return region to "HD"
+            }
+        }
+        val state = _uiState.value
+        if (state.panelAiUpscaleEnabled && panelAiUpscaler.isModelInstalled) {
+            val key = "${activeEntryId}:${pageIndex}:${panelIndex}:${state.cropGeneration}"
+            panelAiUpscaler.upscalePanel(key, baseBmp, box)?.let { upscaled ->
+                return upscaled to "AI HD"
+            }
+        }
+        return null
+    }
+
     fun setVolumeKeyNavigation(enabled: Boolean) {
         _uiState.update { it.copy(volumeKeyNavigation = enabled) }
         viewModelScope.launch { preferencesRepository.setVolumeKeyNavigation(enabled) }
@@ -1446,6 +1514,7 @@ class ReaderViewModel @Inject constructor(
         notesObserveJob?.cancel()
         notesTickerJob?.cancel()
         pipeline?.clear()
+        panelAiUpscaler.clearCache()
         super.onCleared()
     }
 }
@@ -1491,12 +1560,24 @@ fun ReaderScreen(
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val mlModelStatus by viewModel.mlModelStatus.collectAsStateWithLifecycle()
+    val upscalerModelStatus by viewModel.upscalerModelStatus.collectAsStateWithLifecycle()
     var showHud by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var webtoonAutoScrollActive by remember(state.activeEntryId) { mutableStateOf(false) }
     var placingStickyMode by remember(state.activeEntryId) { mutableStateOf(false) }
     var pendingStickyDraft by remember(state.activeEntryId) { mutableStateOf<Triple<Int, Float, Float>?>(null) }
+    var pendingInlineStylusDraft by remember(state.activeEntryId) { mutableStateOf<InlineStylusDraft?>(null) }
     var activeNoteThreadId by remember(state.activeEntryId, state.highlightNoteId) { mutableStateOf(state.highlightNoteId) }
+    val handleCreateNoteAt: (Int, Float, Float, Boolean) -> Unit = { pageIdx, nx, ny, isStylus ->
+        placingStickyMode = false
+        if (isStylus) {
+            pendingStickyDraft = null
+            pendingInlineStylusDraft = InlineStylusDraft(pageIdx, nx, ny)
+        } else {
+            pendingInlineStylusDraft = null
+            pendingStickyDraft = Triple(pageIdx, nx, ny)
+        }
+    }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1640,6 +1721,7 @@ fun ReaderScreen(
                     scrollSyncToken = state.scrollSyncToken,
                     cropGeneration = state.cropGeneration,
                     colorFilter = effectiveColorFilter.toComposeColorFilter(),
+                    crispInkEnabled = state.crispInkShaderEnabled,
                     autoScrollActive = webtoonAutoScrollActive,
                     autoScrollSpeed = state.webtoonAutoScrollSpeed,
                     onStopAutoScroll = { webtoonAutoScrollActive = false },
@@ -1653,11 +1735,16 @@ fun ReaderScreen(
                     onMoveNote = viewModel::moveStickyNote,
                     onPageDecoded = viewModel::recordPageVisualHash,
                     placingStickyMode = placingStickyMode,
-                    onPlaceStickyNote = { pageIdx, nx, ny ->
-                        placingStickyMode = false
-                        pendingStickyDraft = Triple(pageIdx, nx, ny)
+                    inlineStylusDraft = pendingInlineStylusDraft,
+                    myDisplayName = state.myDisplayName,
+                    myPinColorHex = state.myPinColorHex,
+                    onSaveInlineStylusDraft = { pageIdx, nx, ny, strokes ->
+                        viewModel.createStickyNote(pageIndex = pageIdx, xNorm = nx, yNorm = ny, body = "", inkStrokes = strokes)
+                        pendingInlineStylusDraft = null
                     },
-                    onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
+                    onDismissInlineStylusDraft = { pendingInlineStylusDraft = null },
+                    onPlaceStickyNote = handleCreateNoteAt,
+                    onLongPressCreate = handleCreateNoteAt,
                     loadPage = viewModel::loadDecodedPage,
                     onCurrentPageChanged = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onToggleHud = { showHud = !showHud },
@@ -1672,8 +1759,11 @@ fun ReaderScreen(
                     tapZoneMode = state.tapZoneMode,
                     cropGeneration = state.cropGeneration,
                     colorFilter = effectiveColorFilter.toComposeColorFilter(),
+                    crispInkEnabled = state.crispInkShaderEnabled,
+                    panelAiUpscaleEnabled = state.panelAiUpscaleEnabled,
                     showFloatingPill = !showHud && !state.showEndOfIssueBanner,
                     hardwareStepEvents = viewModel.smartPanelStepEvents,
+                    enhancePanel = viewModel::enhancePanelBitmap,
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
@@ -1684,11 +1774,16 @@ fun ReaderScreen(
                     onMoveNote = viewModel::moveStickyNote,
                     onPageDecoded = viewModel::recordPageVisualHash,
                     placingStickyMode = placingStickyMode,
-                    onPlaceStickyNote = { pageIdx, nx, ny ->
-                        placingStickyMode = false
-                        pendingStickyDraft = Triple(pageIdx, nx, ny)
+                    inlineStylusDraft = pendingInlineStylusDraft,
+                    myDisplayName = state.myDisplayName,
+                    myPinColorHex = state.myPinColorHex,
+                    onSaveInlineStylusDraft = { pageIdx, nx, ny, strokes ->
+                        viewModel.createStickyNote(pageIndex = pageIdx, xNorm = nx, yNorm = ny, body = "", inkStrokes = strokes)
+                        pendingInlineStylusDraft = null
                     },
-                    onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
+                    onDismissInlineStylusDraft = { pendingInlineStylusDraft = null },
+                    onPlaceStickyNote = handleCreateNoteAt,
+                    onLongPressCreate = handleCreateNoteAt,
                     loadPage = viewModel::loadDecodedPage,
                     loadPanels = viewModel::loadPanelsForPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
@@ -1708,6 +1803,7 @@ fun ReaderScreen(
                     dimensionsByPage = state.dimensionsByPage,
                     cropGeneration = state.cropGeneration,
                     colorFilter = effectiveColorFilter.toComposeColorFilter(),
+                    crispInkEnabled = state.crispInkShaderEnabled,
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
@@ -1718,11 +1814,16 @@ fun ReaderScreen(
                     onMoveNote = viewModel::moveStickyNote,
                     onPageDecoded = viewModel::recordPageVisualHash,
                     placingStickyMode = placingStickyMode,
-                    onPlaceStickyNote = { pageIdx, nx, ny ->
-                        placingStickyMode = false
-                        pendingStickyDraft = Triple(pageIdx, nx, ny)
+                    inlineStylusDraft = pendingInlineStylusDraft,
+                    myDisplayName = state.myDisplayName,
+                    myPinColorHex = state.myPinColorHex,
+                    onSaveInlineStylusDraft = { pageIdx, nx, ny, strokes ->
+                        viewModel.createStickyNote(pageIndex = pageIdx, xNorm = nx, yNorm = ny, body = "", inkStrokes = strokes)
+                        pendingInlineStylusDraft = null
                     },
-                    onLongPressCreate = { pageIdx, nx, ny -> pendingStickyDraft = Triple(pageIdx, nx, ny) },
+                    onDismissInlineStylusDraft = { pendingInlineStylusDraft = null },
+                    onPlaceStickyNote = handleCreateNoteAt,
+                    onLongPressCreate = handleCreateNoteAt,
                     loadPage = viewModel::loadDecodedPage,
                     onPageSelected = { page -> viewModel.onPageSelected(page, fromExternalControl = false) },
                     onToggleHud = { showHud = !showHud },
@@ -2569,6 +2670,136 @@ fun ReaderScreen(
                         }
                     }
                 }
+
+                HorizontalDivider()
+                Text(
+                    text = "Zoom Sharpness & AI Upscaling",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Crisp Ink GPU Sharpening (AGSL)")
+                        Text(
+                            text = "Instant 60fps ink & text sharpening across all modes (0 MB)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.crispInkShaderEnabled,
+                        onCheckedChange = viewModel::setCrispInkShaderEnabled,
+                    )
+                }
+
+                var upscalerUrlInput by remember { mutableStateOf("") }
+                var showCustomUpscalerUrl by remember { mutableStateOf(false) }
+                when (val up = upscalerModelStatus) {
+                    is MlModelStatus.NotInstalled -> {
+                        Text(
+                            text = "Optional on-demand upscaler for low-res web scans (${PanelAiUpscaler.DEFAULT_MODEL_NAME}). Native HD comics already decode at full 4K resolution.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(
+                            onClick = { viewModel.downloadUpscalerModel() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Download AI Upscaler (2.4 MB)")
+                        }
+                        TextButton(
+                            onClick = { showCustomUpscalerUrl = !showCustomUpscalerUrl },
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text(if (showCustomUpscalerUrl) "Hide custom URL" else "Use custom .onnx URL")
+                        }
+                        if (showCustomUpscalerUrl) {
+                            OutlinedTextField(
+                                value = upscalerUrlInput,
+                                onValueChange = { upscalerUrlInput = it },
+                                label = { Text("Custom Upscaler URL (.onnx)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedButton(
+                                enabled = upscalerUrlInput.isNotBlank(),
+                                onClick = { viewModel.downloadUpscalerModel(upscalerUrlInput, expectedSha256 = null) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Download Custom Upscaler")
+                            }
+                        }
+                    }
+                    is MlModelStatus.Downloading -> {
+                        Text(
+                            text = "Downloading AI upscaler... ${(up.progressFraction * 100).roundToInt()}%",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        LinearProgressIndicator(
+                            progress = { up.progressFraction },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    is MlModelStatus.Installed -> {
+                        val mb = "%.1f MB".format(up.fileSizeBytes / (1024f * 1024f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("AI Upscale Zoomed Panels")
+                                Text(
+                                    text = "Model installed ($mb) • runs on low-res panels only",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Switch(
+                                checked = state.panelAiUpscaleEnabled,
+                                onCheckedChange = viewModel::setPanelAiUpscaleEnabled,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::deleteUpscalerModel,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Remove Upscaler Model")
+                        }
+                    }
+                    is MlModelStatus.Error -> {
+                        Text(
+                            text = up.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                        Button(
+                            onClick = { viewModel.downloadUpscalerModel() },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Retry Default Download (2.4 MB)")
+                        }
+                        OutlinedTextField(
+                            value = upscalerUrlInput,
+                            onValueChange = { upscalerUrlInput = it },
+                            label = { Text("Custom Upscaler URL (.onnx)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (upscalerUrlInput.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = { viewModel.downloadUpscalerModel(upscalerUrlInput, expectedSha256 = null) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Download Custom Upscaler")
+                            }
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(20.dp))
             }
         }
@@ -2587,6 +2818,7 @@ private fun PagedSpreadReader(
     dimensionsByPage: Map<Int, PageDimensions> = emptyMap(),
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    crispInkEnabled: Boolean = false,
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
@@ -2597,8 +2829,13 @@ private fun PagedSpreadReader(
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
     placingStickyMode: Boolean = false,
-    onPlaceStickyNote: (Int, Float, Float) -> Unit = { _, _, _ -> },
-    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    inlineStylusDraft: InlineStylusDraft? = null,
+    myDisplayName: String = "You",
+    myPinColorHex: Long = NoteColorPalette.HERO_RED,
+    onSaveInlineStylusDraft: (Int, Float, Float, List<InkStroke>) -> Unit = { _, _, _, _ -> },
+    onDismissInlineStylusDraft: () -> Unit = {},
+    onPlaceStickyNote: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    onLongPressCreate: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     onPageSelected: (Int) -> Unit,
     onToggleHud: () -> Unit,
@@ -2665,6 +2902,8 @@ private fun PagedSpreadReader(
     val latestLongPress by rememberUpdatedState(onLongPressCreate)
     val latestPlacingStickyMode by rememberUpdatedState(placingStickyMode)
     val latestOnPlaceStickyNote by rememberUpdatedState(onPlaceStickyNote)
+    val latestHasInlineStylusDraft by rememberUpdatedState(inlineStylusDraft != null)
+    var lastDownWasStylus by remember { mutableStateOf(false) }
     val latestDimPairs by rememberUpdatedState(dimPairs)
     val latestGapPx by rememberUpdatedState(gapPx)
     val latestAnimatedZoom by rememberUpdatedState(animatedZoom)
@@ -2674,9 +2913,12 @@ private fun PagedSpreadReader(
         modifier = Modifier
             .fillMaxSize()
             .pointerInput(Unit) {
+                trackStylusGesture { lastDownWasStylus = it }
+            }
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onDoubleTap = { tapOffset ->
-                        if (latestPlacingStickyMode) return@detectTapGestures
+                        if (latestPlacingStickyMode || latestHasInlineStylusDraft) return@detectTapGestures
                         if (targetZoom > 1.05f) {
                             targetZoom = 1f
                             panOffset = Offset.Zero
@@ -2691,6 +2933,7 @@ private fun PagedSpreadReader(
                         }
                     },
                     onLongPress = { tapOffset ->
+                        if (latestHasInlineStylusDraft) return@detectTapGestures
                         val curPages = latestSpreads.getOrNull(latestSpreadIdx)?.visualPageIndices.orEmpty()
                         val mapped = PageImageRectMapper.spreadViewportToPageNormalized(
                             viewportX = tapOffset.x,
@@ -2705,10 +2948,11 @@ private fun PagedSpreadReader(
                             translationY = latestPanOffset.y,
                         )
                         if (mapped != null) {
-                            latestLongPress(mapped.first, mapped.second.x, mapped.second.y)
+                            latestLongPress(mapped.first, mapped.second.x, mapped.second.y, lastDownWasStylus)
                         }
                     },
                     onTap = { tapOffset ->
+                        if (latestHasInlineStylusDraft) return@detectTapGestures
                         if (latestPlacingStickyMode) {
                             val curPages = latestSpreads.getOrNull(latestSpreadIdx)?.visualPageIndices.orEmpty()
                             val mapped = PageImageRectMapper.spreadViewportToPageNormalized(
@@ -2724,7 +2968,7 @@ private fun PagedSpreadReader(
                                 translationY = latestPanOffset.y,
                             )
                             if (mapped != null) {
-                                latestOnPlaceStickyNote(mapped.first, mapped.second.x, mapped.second.y)
+                                latestOnPlaceStickyNote(mapped.first, mapped.second.x, mapped.second.y, lastDownWasStylus)
                             }
                             return@detectTapGestures
                         }
@@ -2752,6 +2996,7 @@ private fun PagedSpreadReader(
                         val zoomChange = event.calculateZoom()
                         val panChange = event.calculatePan()
 
+                        if (latestHasInlineStylusDraft) continue
                         if (pressedCount >= 2 || targetZoom > 1.02f) {
                             // Multi-touch pinch or zoomed pan
                             if (abs(zoomChange - 1f) > 0.005f || panChange != Offset.Zero) {
@@ -2812,6 +3057,7 @@ private fun PagedSpreadReader(
                 hingeGutterDp = hingeGutterDp,
                 cropGeneration = cropGeneration,
                 colorFilter = colorFilter,
+                crispInkEnabled = crispInkEnabled,
                 loadPage = loadPage,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -2823,6 +3069,7 @@ private fun PagedSpreadReader(
             hingeGutterDp = hingeGutterDp,
             cropGeneration = cropGeneration,
             colorFilter = colorFilter,
+            crispInkEnabled = crispInkEnabled,
             noteThreads = noteThreads,
             notePageOffset = notePageOffset,
             pageVisualHashes = pageVisualHashes,
@@ -2833,6 +3080,11 @@ private fun PagedSpreadReader(
             onMoveNote = onMoveNote,
             onPageDecoded = onPageDecoded,
             onLongPressCreate = onLongPressCreate,
+            inlineStylusDraft = inlineStylusDraft,
+            myDisplayName = myDisplayName,
+            myPinColorHex = myPinColorHex,
+            onSaveInlineStylusDraft = onSaveInlineStylusDraft,
+            onDismissInlineStylusDraft = onDismissInlineStylusDraft,
             loadPage = loadPage,
             modifier = Modifier
                 .fillMaxSize()
@@ -2868,6 +3120,7 @@ private fun SpreadContentView(
     hingeGutterDp: androidx.compose.ui.unit.Dp = 0.dp,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    crispInkEnabled: Boolean = false,
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
@@ -2877,7 +3130,12 @@ private fun SpreadContentView(
     onOpenThread: (NoteThread) -> Unit = {},
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
-    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    onLongPressCreate: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    inlineStylusDraft: InlineStylusDraft? = null,
+    myDisplayName: String = "You",
+    myPinColorHex: Long = NoteColorPalette.HERO_RED,
+    onSaveInlineStylusDraft: (Int, Float, Float, List<InkStroke>) -> Unit = { _, _, _, _ -> },
+    onDismissInlineStylusDraft: () -> Unit = {},
     loadPage: suspend (Int) -> DecodedPage?,
     modifier: Modifier = Modifier,
 ) {
@@ -2927,11 +3185,15 @@ private fun SpreadContentView(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = "Page ${pageIdx + 1}",
                             contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
                             colorFilter = colorFilter,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .crispInkEffect(enabled = crispInkEnabled),
                         )
                         val pageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == pageIdx }
-                        if (pageNotes.isNotEmpty()) {
+                        val pageInlineDraft = inlineStylusDraft?.takeIf { it.pageIndex == pageIdx }
+                        if (pageNotes.isNotEmpty() || pageInlineDraft != null) {
                             val cropRect = s.page.cropRect
                             val (matched, unmatched) = pageNotes.partition { t ->
                                 val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
@@ -2949,6 +3211,13 @@ private fun SpreadContentView(
                                 imageWidth = bmp.width,
                                 imageHeight = bmp.height,
                                 highlightedNoteId = highlightNoteId,
+                                inlineStylusDraft = pageInlineDraft,
+                                myDisplayName = myDisplayName,
+                                myPinColorHex = myPinColorHex,
+                                onSaveInlineStylusDraft = { nx, ny, strokes ->
+                                    onSaveInlineStylusDraft(pageIdx, nx, ny, strokes)
+                                },
+                                onDismissInlineStylusDraft = onDismissInlineStylusDraft,
                                 onOpenThread = onOpenThread,
                                 onMoveNote = { id, nx, ny ->
                                     val (ux, uy) = cropRect.toUncropped(nx, ny)
@@ -2984,6 +3253,7 @@ private fun WebtoonVerticalReader(
     scrollSyncToken: Int,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    crispInkEnabled: Boolean = false,
     autoScrollActive: Boolean = false,
     autoScrollSpeed: Float = 1.0f,
     onStopAutoScroll: () -> Unit = {},
@@ -2997,8 +3267,13 @@ private fun WebtoonVerticalReader(
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
     placingStickyMode: Boolean = false,
-    onPlaceStickyNote: (Int, Float, Float) -> Unit = { _, _, _ -> },
-    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    inlineStylusDraft: InlineStylusDraft? = null,
+    myDisplayName: String = "You",
+    myPinColorHex: Long = NoteColorPalette.HERO_RED,
+    onSaveInlineStylusDraft: (Int, Float, Float, List<InkStroke>) -> Unit = { _, _, _, _ -> },
+    onDismissInlineStylusDraft: () -> Unit = {},
+    onPlaceStickyNote: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    onLongPressCreate: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     onCurrentPageChanged: (Int) -> Unit,
     onToggleHud: () -> Unit,
@@ -3060,6 +3335,8 @@ private fun WebtoonVerticalReader(
     }
 
     val latestPlacingStickyMode by rememberUpdatedState(placingStickyMode)
+    val latestHasInlineStylusDraft by rememberUpdatedState(inlineStylusDraft != null)
+    var lastDownWasStylus by remember { mutableStateOf(false) }
     val latestOnPlaceStickyNote by rememberUpdatedState(onPlaceStickyNote)
     val latestOnLongPressCreate by rememberUpdatedState(onLongPressCreate)
     val latestZoomScale by rememberUpdatedState(zoomScale)
@@ -3070,6 +3347,7 @@ private fun WebtoonVerticalReader(
 
     LazyColumn(
         state = listState,
+        userScrollEnabled = inlineStylusDraft == null,
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
@@ -3078,9 +3356,12 @@ private fun WebtoonVerticalReader(
                 translationX = panX
             }
             .pointerInput(entryId) {
+                trackStylusGesture { lastDownWasStylus = it }
+            }
+            .pointerInput(entryId) {
                 detectTapGestures(
                     onDoubleTap = { tap ->
-                        if (latestPlacingStickyMode) return@detectTapGestures
+                        if (latestPlacingStickyMode || latestHasInlineStylusDraft) return@detectTapGestures
                         if (targetZoom > 1.05f) {
                             targetZoom = 1f
                             panX = 0f
@@ -3092,6 +3373,7 @@ private fun WebtoonVerticalReader(
                         }
                     },
                     onLongPress = { tap ->
+                        if (latestHasInlineStylusDraft) return@detectTapGestures
                         val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
                             tap.y.toInt() in item.offset..(item.offset + item.size)
                         } ?: listState.layoutInfo.visibleItemsInfo.firstOrNull()
@@ -3105,10 +3387,11 @@ private fun WebtoonVerticalReader(
                                 scale = latestZoomScale,
                                 translationX = latestPanX,
                             )
-                            latestOnLongPressCreate(hitItem.index, pt.x, pt.y)
+                            latestOnLongPressCreate(hitItem.index, pt.x, pt.y, lastDownWasStylus)
                         }
                     },
                     onTap = { tap ->
+                        if (latestHasInlineStylusDraft) return@detectTapGestures
                         if (latestPlacingStickyMode) {
                             val hitItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
                                 tap.y.toInt() in item.offset..(item.offset + item.size)
@@ -3123,7 +3406,7 @@ private fun WebtoonVerticalReader(
                                     scale = latestZoomScale,
                                     translationX = latestPanX,
                                 )
-                                latestOnPlaceStickyNote(hitItem.index, pt.x, pt.y)
+                                latestOnPlaceStickyNote(hitItem.index, pt.x, pt.y, lastDownWasStylus)
                             }
                             return@detectTapGestures
                         }
@@ -3175,12 +3458,16 @@ private fun WebtoonVerticalReader(
                                     bitmap = slice.asImageBitmap(),
                                     contentDescription = "Strip page ${pageIdx + 1}",
                                     contentScale = ContentScale.FillWidth,
+                                    filterQuality = FilterQuality.High,
                                     colorFilter = colorFilter,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .crispInkEffect(enabled = crispInkEnabled),
                                 )
                             }
                         }
-                        if (pageNotes.isNotEmpty()) {
+                        val pageInlineDraft = inlineStylusDraft?.takeIf { it.pageIndex == pageIdx }
+                        if (pageNotes.isNotEmpty() || pageInlineDraft != null) {
                             val (matched, unmatched) = pageNotes.partition { t ->
                                 val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
                                 alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
@@ -3194,6 +3481,13 @@ private fun WebtoonVerticalReader(
                                 imageHeight = totalBmpH,
                                 isFillWidthWebtoon = true,
                                 highlightedNoteId = highlightNoteId,
+                                inlineStylusDraft = pageInlineDraft,
+                                myDisplayName = myDisplayName,
+                                myPinColorHex = myPinColorHex,
+                                onSaveInlineStylusDraft = { nx, ny, strokes ->
+                                    onSaveInlineStylusDraft(pageIdx, nx, ny, strokes)
+                                },
+                                onDismissInlineStylusDraft = onDismissInlineStylusDraft,
                                 onOpenThread = onOpenThread,
                                 onMoveNote = onMoveNote,
                                 modifier = Modifier.matchParentSize(),
@@ -3243,8 +3537,11 @@ private fun SmartPanelGuidedReader(
     tapZoneMode: ReaderTapZoneMode,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
+    crispInkEnabled: Boolean = false,
+    panelAiUpscaleEnabled: Boolean = false,
     showFloatingPill: Boolean,
     hardwareStepEvents: SharedFlow<Int>? = null,
+    enhancePanel: suspend (Int, DecodedPage, Int, PanelBox) -> Pair<android.graphics.Bitmap, String>? = { _, _, _, _ -> null },
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
@@ -3255,8 +3552,13 @@ private fun SmartPanelGuidedReader(
     onMoveNote: (String, Float, Float) -> Unit = { _, _, _ -> },
     onPageDecoded: (Int, DecodedPage) -> Unit = { _, _ -> },
     placingStickyMode: Boolean = false,
-    onPlaceStickyNote: (Int, Float, Float) -> Unit = { _, _, _ -> },
-    onLongPressCreate: (Int, Float, Float) -> Unit = { _, _, _ -> },
+    inlineStylusDraft: InlineStylusDraft? = null,
+    myDisplayName: String = "You",
+    myPinColorHex: Long = NoteColorPalette.HERO_RED,
+    onSaveInlineStylusDraft: (Int, Float, Float, List<InkStroke>) -> Unit = { _, _, _, _ -> },
+    onDismissInlineStylusDraft: () -> Unit = {},
+    onPlaceStickyNote: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
+    onLongPressCreate: (Int, Float, Float, Boolean) -> Unit = { _, _, _, _ -> },
     loadPage: suspend (Int) -> DecodedPage?,
     loadPanels: suspend (Int, DecodedPage, Boolean) -> List<PanelBox>,
     onPageSelected: (Int) -> Unit,
@@ -3278,6 +3580,9 @@ private fun SmartPanelGuidedReader(
     var showPanelMapOverlay by remember { mutableStateOf(false) }
     var manualZoom by remember { mutableFloatStateOf(1f) }
     var manualPan by remember { mutableStateOf(Offset.Zero) }
+    var enhancedPanel by remember(currentPageIndex, cropGeneration, panelAiUpscaleEnabled) {
+        mutableStateOf<Triple<Int, android.graphics.Bitmap, String>?>(null)
+    }
     LaunchedEffect(currentPageIndex, stopIndex, mapJumpPanelIndex) {
         manualZoom = 1f
         manualPan = Offset.Zero
@@ -3407,6 +3712,8 @@ private fun SmartPanelGuidedReader(
         val latestPlacingStickyMode by rememberUpdatedState(placingStickyMode)
         val latestOnPlaceStickyNote by rememberUpdatedState(onPlaceStickyNote)
         val latestOnLongPressCreate by rememberUpdatedState(onLongPressCreate)
+        val latestHasInlineStylusDraft by rememberUpdatedState(inlineStylusDraft != null)
+        var lastDownWasStylus by remember { mutableStateOf(false) }
         val latestOnPageSelected by rememberUpdatedState(onPageSelected)
         val latestOnPanelChanged by rememberUpdatedState(onPanelChanged)
         val latestOnToggleHud by rememberUpdatedState(onToggleHud)
@@ -3573,9 +3880,12 @@ private fun SmartPanelGuidedReader(
             modifier = Modifier
                 .fillMaxSize()
                 .pointerInput(Unit) {
+                    trackStylusGesture { lastDownWasStylus = it }
+                }
+                .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = { tap ->
-                            if (latestPlacingStickyMode) return@detectTapGestures
+                            if (latestPlacingStickyMode || latestHasInlineStylusDraft) return@detectTapGestures
                             if (latestManualZoom > 1.05f) {
                                 manualZoom = 1f
                                 manualPan = Offset.Zero
@@ -3594,7 +3904,7 @@ private fun SmartPanelGuidedReader(
                             }
                         },
                         onLongPress = { tap ->
-                            if (!latestShowPanelMap && !latestPlacingStickyMode) {
+                            if (!latestShowPanelMap && !latestPlacingStickyMode && !latestHasInlineStylusDraft) {
                                 val fitRect = PageImageRectMapper.computeFitRect(
                                     containerWidth = latestViewW,
                                     containerHeight = latestViewH,
@@ -3612,11 +3922,12 @@ private fun SmartPanelGuidedReader(
                                     translationY = latestTy,
                                 )
                                 if (norm != null) {
-                                    latestOnLongPressCreate(latestCurrentPageIndex, norm.x, norm.y)
+                                    latestOnLongPressCreate(latestCurrentPageIndex, norm.x, norm.y, lastDownWasStylus)
                                 }
                             }
                         },
                         onTap = { tap ->
+                            if (latestHasInlineStylusDraft) return@detectTapGestures
                             if (latestPlacingStickyMode) {
                                 val fitRect = PageImageRectMapper.computeFitRect(
                                     containerWidth = latestViewW,
@@ -3635,7 +3946,7 @@ private fun SmartPanelGuidedReader(
                                     translationY = latestTy,
                                 )
                                 if (norm != null) {
-                                    latestOnPlaceStickyNote(latestCurrentPageIndex, norm.x, norm.y)
+                                    latestOnPlaceStickyNote(latestCurrentPageIndex, norm.x, norm.y, lastDownWasStylus)
                                 }
                                 return@detectTapGestures
                             }
@@ -3688,6 +3999,7 @@ private fun SmartPanelGuidedReader(
                         do {
                             val event = awaitPointerEvent()
                             val pressedCount = event.changes.count { it.pressed }
+                            if (latestHasInlineStylusDraft) continue
                             if (pressedCount >= 2 || latestManualZoom > 1.02f) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
@@ -3720,7 +4032,7 @@ private fun SmartPanelGuidedReader(
                             }
                         } while (event.changes.any { it.pressed })
 
-                        if (swiped && !pinched && latestManualZoom <= 1.02f && !latestPlacingStickyMode) {
+                        if (swiped && !pinched && latestManualZoom <= 1.02f && !latestPlacingStickyMode && !latestHasInlineStylusDraft) {
                             val directional = if (latestIsRtl) dragX else -dragX
                             val threshold = size.width * 0.14f
                             when {
@@ -3747,11 +4059,54 @@ private fun SmartPanelGuidedReader(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = "Smart Panel Page ${currentPageIndex + 1}",
                     contentScale = ContentScale.Fit,
+                    filterQuality = FilterQuality.High,
                     colorFilter = colorFilter,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .crispInkEffect(enabled = crispInkEnabled),
                 )
+                LaunchedEffect(currentPageIndex, activePanelIndex, panels, panelAiUpscaleEnabled, cropGeneration, isOverview) {
+                    if (isOverview || activePanelIndex !in panels.indices) {
+                        enhancedPanel = null
+                        return@LaunchedEffect
+                    }
+                    val loadedPage = (loadState as? PageDecodeState.Loaded)?.page ?: return@LaunchedEffect
+                    val box = panels[activePanelIndex]
+                    val res = enhancePanel(currentPageIndex, loadedPage, activePanelIndex, box)
+                    enhancedPanel = res?.let { (ebmp, tag) -> Triple(activePanelIndex, ebmp, tag) }
+                    // Quietly prefetch the next panel stop into LRU cache
+                    val nextPanelIdx = stops.getOrNull(stopIndex + 1)?.panelIndex ?: -1
+                    if (nextPanelIdx in panels.indices) {
+                        runCatching { enhancePanel(currentPageIndex, loadedPage, nextPanelIdx, panels[nextPanelIdx]) }
+                    }
+                }
+                val activeEnhanced = enhancedPanel?.takeIf { it.first == activePanelIndex && !isOverview && !it.second.isRecycled }
+                if (activeEnhanced != null) {
+                    val box = panels.getOrNull(activePanelIndex)
+                    if (box != null) {
+                        val density = LocalDensity.current
+                        val pLeftDp = with(density) { (leftOff + box.left * fittedW).toDp() }
+                        val pTopDp = with(density) { (topOff + box.top * fittedH).toDp() }
+                        val pWidthDp = with(density) { (box.width * fittedW).toDp() }
+                        val pHeightDp = with(density) { (box.height * fittedH).toDp() }
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            Image(
+                                bitmap = activeEnhanced.second.asImageBitmap(),
+                                contentDescription = "Enhanced panel ${activePanelIndex + 1}",
+                                contentScale = ContentScale.FillBounds,
+                                filterQuality = FilterQuality.High,
+                                colorFilter = colorFilter,
+                                modifier = Modifier
+                                    .offset(x = pLeftDp, y = pTopDp)
+                                    .size(width = pWidthDp, height = pHeightDp)
+                                    .crispInkEffect(enabled = crispInkEnabled),
+                            )
+                        }
+                    }
+                }
                 val panelPageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == currentPageIndex }
-                if (panelPageNotes.isNotEmpty()) {
+                val panelInlineDraft = inlineStylusDraft?.takeIf { it.pageIndex == currentPageIndex }
+                if (panelPageNotes.isNotEmpty() || panelInlineDraft != null) {
                     val cropRect = (loadedState as PageDecodeState.Loaded).page.cropRect
                     val (matched, unmatched) = panelPageNotes.partition { t ->
                         val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, currentPageIndex, pageVisualHashes)
@@ -3769,6 +4124,13 @@ private fun SmartPanelGuidedReader(
                         imageWidth = bmp.width,
                         imageHeight = bmp.height,
                         highlightedNoteId = highlightNoteId,
+                        inlineStylusDraft = panelInlineDraft,
+                        myDisplayName = myDisplayName,
+                        myPinColorHex = myPinColorHex,
+                        onSaveInlineStylusDraft = { nx, ny, strokes ->
+                            onSaveInlineStylusDraft(currentPageIndex, nx, ny, strokes)
+                        },
+                        onDismissInlineStylusDraft = onDismissInlineStylusDraft,
                         onOpenThread = onOpenThread,
                         onMoveNote = { id, nx, ny ->
                             val (ux, uy) = cropRect.toUncropped(nx, ny)
@@ -3854,7 +4216,8 @@ private fun SmartPanelGuidedReader(
                             } else if (isOverview) {
                                 if (stops.size <= 1) "FULL PAGE" else "FULL PAGE • TAP TO ZOOM"
                             } else {
-                                "PANEL ${activePanelIndex + 1} / ${panels.size}"
+                                "PANEL ${activePanelIndex + 1} / ${panels.size}" +
+                                    (enhancedPanel?.takeIf { it.first == activePanelIndex && !isOverview }?.let { " • ${it.third}" } ?: "")
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Black,
@@ -4221,6 +4584,23 @@ private fun ReadingMode.displayLabel(): String = when (this) {
     ReadingMode.WEBTOON_VERTICAL -> "Webtoon Vertical"
     ReadingMode.SMART_PANEL_LTR -> "Smart Panel (LTR)"
     ReadingMode.SMART_PANEL_RTL -> "Smart Panel (RTL)"
+}
+
+private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.trackStylusGesture(
+    onStylusChanged: (Boolean) -> Unit,
+) {
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var sawStylus = down.type == PointerType.Stylus || down.type == PointerType.Eraser
+        onStylusChanged(sawStylus)
+        do {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (!sawStylus && event.changes.any { it.type == PointerType.Stylus || it.type == PointerType.Eraser }) {
+                sawStylus = true
+                onStylusChanged(true)
+            }
+        } while (event.changes.any { it.pressed })
+    }
 }
 
 private class OfflineCbzSource(private val archive: File) : ComicSource {

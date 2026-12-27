@@ -25,6 +25,8 @@ data class DecodedPage(
     val slices: List<Bitmap>,
     val dimensions: PageDimensions,
     val cropRect: NormalizedCropRect = NormalizedCropRect(),
+    val rawWidth: Int = dimensions.width,
+    val rawHeight: Int = dimensions.height,
 )
 
 /**
@@ -35,11 +37,11 @@ class PageBitmapPipeline(
     private val source: ComicSource,
     private val pages: List<PageSource>,
     private val scope: CoroutineScope,
-    private val maxEdgePx: Int = 2200,
+    private val maxEdgePx: Int = 3840,
     private val webtoonSliceHeightPx: Int = 2400,
     @Volatile var cropBorders: Boolean = false,
 ) {
-    private val maxCacheBytes: Int = ((Runtime.getRuntime().maxMemory() / 5L).coerceIn(24L * 1024 * 1024, 192L * 1024 * 1024)).toInt()
+    private val maxCacheBytes: Int = ((Runtime.getRuntime().maxMemory() / 4L).coerceIn(32L * 1024 * 1024, 256L * 1024 * 1024)).toInt()
 
     private val cache = object : LruCache<Int, DecodedPage>(maxCacheBytes) {
         override fun sizeOf(key: Int, value: DecodedPage): Int =
@@ -48,6 +50,10 @@ class PageBitmapPipeline(
 
     private val thumbnailCache = object : LruCache<Int, Bitmap>(12 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap): Int = value.allocationByteCount
+    }
+
+    private val rawBytesCache = object : LruCache<Int, ByteArray>(16 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: ByteArray): Int = value.size
     }
 
     private val pageLocks = ConcurrentHashMap<Int, Mutex>()
@@ -59,6 +65,7 @@ class PageBitmapPipeline(
         prefetchJobs.values.forEach { it.cancel() }
         prefetchJobs.clear()
         cache.evictAll()
+        rawBytesCache.evictAll()
     }
 
     suspend fun loadThumbnail(pageIndex: Int, maxThumbEdgePx: Int = 180): Bitmap? {
@@ -158,6 +165,49 @@ class PageBitmapPipeline(
         prefetchJobs.clear()
         cache.evictAll()
         thumbnailCache.evictAll()
+        rawBytesCache.evictAll()
+    }
+
+    /**
+     * Decodes a zoomed panel region at 100% native resolution via [BitmapRegionDecoder]
+     * when the base page had to be downsampled (`sampleSize > 1`). Returns `null` if the
+     * page was already decoded at full 1:1 native resolution.
+     */
+    suspend fun loadNativeRegion(
+        pageIndex: Int,
+        leftNorm: Float,
+        topNorm: Float,
+        rightNorm: Float,
+        bottomNorm: Float,
+        maxRegionEdgePx: Int = 2048,
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val bytes = rawBytesCache.get(pageIndex) ?: return@withContext null
+        val cached = cache.get(pageIndex) ?: return@withContext null
+        val cropRect = cached.cropRect
+        val (uLeft, uTop) = cropRect.toUncropped(leftNorm.coerceIn(0f, 1f), topNorm.coerceIn(0f, 1f))
+        val (uRight, uBottom) = cropRect.toUncropped(rightNorm.coerceIn(0f, 1f), bottomNorm.coerceIn(0f, 1f))
+        if (uRight <= uLeft || uBottom <= uTop) return@withContext null
+        runCatching {
+            val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+            try {
+                val rw = decoder.width
+                val rh = decoder.height
+                val l = (uLeft * rw).toInt().coerceIn(0, (rw - 1).coerceAtLeast(0))
+                val t = (uTop * rh).toInt().coerceIn(0, (rh - 1).coerceAtLeast(0))
+                val r = (uRight * rw).toInt().coerceIn(l + 1, rw)
+                val b = (uBottom * rh).toInt().coerceIn(t + 1, rh)
+                val regionMaxEdge = maxOf(r - l, b - t)
+                var sample = 1
+                while (regionMaxEdge / sample > maxRegionEdgePx) sample *= 2
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                decoder.decodeRegion(Rect(l, t, r, b), opts)
+            } finally {
+                decoder.recycle()
+            }
+        }.getOrNull()
     }
 
     private fun decodeAndSlice(
@@ -172,6 +222,9 @@ class PageBitmapPipeline(
         if (rawW <= 0 || rawH <= 0) return null
 
         val sampleSize = computeSampleSize(rawW, rawH, maxEdgePx, sliceForWebtoon)
+        if (sampleSize > 1 && bytes.size <= MAX_RAW_BYTES_CACHE_ITEM) {
+            rawBytesCache.put(pageIndex, bytes)
+        }
         val decodeOpts = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -186,7 +239,13 @@ class PageBitmapPipeline(
             if (!regionSlices.isNullOrEmpty()) {
                 val totalH = regionSlices.sumOf { it.height }
                 val dims = PageDimensions(width = regionSlices.first().width, height = totalH)
-                return DecodedPage(pageIndex = pageIndex, slices = regionSlices, dimensions = dims)
+                return DecodedPage(
+                    pageIndex = pageIndex,
+                    slices = regionSlices,
+                    dimensions = dims,
+                    rawWidth = rawW,
+                    rawHeight = rawH,
+                )
             }
         }
 
@@ -207,7 +266,14 @@ class PageBitmapPipeline(
         } else {
             listOf(full)
         }
-        return DecodedPage(pageIndex = pageIndex, slices = slices, dimensions = dims, cropRect = cropRect)
+        return DecodedPage(
+            pageIndex = pageIndex,
+            slices = slices,
+            dimensions = dims,
+            cropRect = cropRect,
+            rawWidth = (rawW * cropRect.width).toInt().coerceAtLeast(full.width),
+            rawHeight = (rawH * cropRect.height).toInt().coerceAtLeast(full.height),
+        )
     }
 
     private fun decodeTallRegions(
@@ -280,5 +346,6 @@ class PageBitmapPipeline(
 
     companion object {
         private const val MAX_PAGE_BYTES = 50 * 1024 * 1024
+        private const val MAX_RAW_BYTES_CACHE_ITEM = 12 * 1024 * 1024
     }
 }

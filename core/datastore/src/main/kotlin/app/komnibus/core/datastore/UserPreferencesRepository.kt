@@ -48,6 +48,8 @@ data class UserPreferences(
     val readerColorFilter: ReaderColorFilter = ReaderColorFilter.NONE,
     val readerBrightnessDim: Float = 0f,
     val smartPanelMlEnabled: Boolean = true,
+    val crispInkShaderEnabled: Boolean = false,
+    val panelAiUpscaleEnabled: Boolean = false,
     val defaultWesternReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val defaultMangaReadingMode: ReadingMode = ReadingMode.SINGLE_PAGE_RTL,
     val releaseAlertsEnabled: Boolean = false,
@@ -106,6 +108,8 @@ class UserPreferencesRepository @Inject constructor(
         val READER_COLOR_FILTER = stringPreferencesKey("reader_color_filter")
         val READER_BRIGHTNESS_DIM = floatPreferencesKey("reader_brightness_dim")
         val SMART_PANEL_ML_ENABLED = booleanPreferencesKey("smart_panel_ml_enabled")
+        val CRISP_INK_SHADER_ENABLED = booleanPreferencesKey("crisp_ink_shader_enabled")
+        val PANEL_AI_UPSCALE_ENABLED = booleanPreferencesKey("panel_ai_upscale_enabled")
         val DEFAULT_WESTERN_MODE = stringPreferencesKey("default_western_mode")
         val DEFAULT_MANGA_MODE = stringPreferencesKey("default_manga_mode")
         val RELEASE_ALERTS_ENABLED = booleanPreferencesKey("release_alerts_enabled")
@@ -167,6 +171,8 @@ class UserPreferencesRepository @Inject constructor(
                 ?: ReaderColorFilter.NONE,
             readerBrightnessDim = (prefs[Keys.READER_BRIGHTNESS_DIM] ?: 0f).coerceIn(0f, 0.75f),
             smartPanelMlEnabled = prefs[Keys.SMART_PANEL_ML_ENABLED] ?: true,
+            crispInkShaderEnabled = prefs[Keys.CRISP_INK_SHADER_ENABLED] ?: false,
+            panelAiUpscaleEnabled = prefs[Keys.PANEL_AI_UPSCALE_ENABLED] ?: false,
             defaultWesternReadingMode = prefs[Keys.DEFAULT_WESTERN_MODE]
                 ?.let { runCatching { ReadingMode.valueOf(it) }.getOrNull() }
                 ?: ReadingMode.SINGLE_PAGE_LTR,
@@ -296,6 +302,14 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setSmartPanelMlEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.SMART_PANEL_ML_ENABLED] = enabled }
+    }
+
+    suspend fun setCrispInkShaderEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CRISP_INK_SHADER_ENABLED] = enabled }
+    }
+
+    suspend fun setPanelAiUpscaleEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.PANEL_AI_UPSCALE_ENABLED] = enabled }
     }
 
     suspend fun setReleaseAlertsEnabled(enabled: Boolean) {

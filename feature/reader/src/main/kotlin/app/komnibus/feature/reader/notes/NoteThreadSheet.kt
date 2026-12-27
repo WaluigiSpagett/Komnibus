@@ -5,7 +5,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,15 +48,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -83,6 +79,7 @@ fun CreateStickyNoteSheet(
     var body by remember { mutableStateOf("") }
     var isDoodleMode by remember { mutableStateOf(false) }
     var inkColorHex by remember { mutableLongStateOf(authorColorHex) }
+    val latestInkColorHex by rememberUpdatedState(inkColorHex)
     val strokes = remember { mutableStateListOf<InkStroke>() }
     var activePoints by remember { mutableStateOf<List<InkPoint>>(emptyList()) }
 
@@ -186,51 +183,20 @@ fun CreateStickyNoteSheet(
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFFDFBF0))
                         .border(1.5.dp, Color(authorColorHex).copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-                        .pointerInput(inkColorHex) {
-                            detectDragGestures(
-                                onDragStart = { start ->
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    val h = size.height.toFloat().coerceAtLeast(1f)
-                                    activePoints = listOf(InkPoint((start.x / w).coerceIn(0f, 1f), (start.y / h).coerceIn(0f, 1f)))
+                        .pointerInput(Unit) {
+                            detectInkDrawing(
+                                stylusOnly = false,
+                                onActivePointsChanged = { activePoints = it },
+                                onStrokeCommitted = { finalized ->
+                                    strokes.add(InkStroke(points = finalized, colorHex = latestInkColorHex))
                                 },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    val w = size.width.toFloat().coerceAtLeast(1f)
-                                    val h = size.height.toFloat().coerceAtLeast(1f)
-                                    val pt = InkPoint((change.position.x / w).coerceIn(0f, 1f), (change.position.y / h).coerceIn(0f, 1f))
-                                    activePoints = activePoints + pt
-                                },
-                                onDragEnd = {
-                                    if (activePoints.isNotEmpty()) {
-                                        strokes.add(InkStroke(points = activePoints, colorHex = inkColorHex))
-                                        activePoints = emptyList()
-                                    }
-                                },
-                                onDragCancel = { activePoints = emptyList() },
+                                onEraseLastStroke = { strokes.removeLastOrNull() },
                             )
                         },
                 ) {
                     Canvas(modifier = Modifier.fillMaxWidth().height(170.dp)) {
-                        val allStrokes = if (activePoints.isNotEmpty()) {
-                            strokes + InkStroke(activePoints, inkColorHex)
-                        } else {
-                            strokes
-                        }
-                        allStrokes.forEach { stroke ->
-                            if (stroke.points.size >= 2) {
-                                val path = Path().apply {
-                                    moveTo(stroke.points.first().x * size.width, stroke.points.first().y * size.height)
-                                    stroke.points.drop(1).forEach { pt ->
-                                        lineTo(pt.x * size.width, pt.y * size.height)
-                                    }
-                                }
-                                drawPath(
-                                    path = path,
-                                    color = Color(stroke.colorHex),
-                                    style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                )
-                            }
-                        }
+                        strokes.forEach { drawInkStroke(it, strokeWidthPx = 6f) }
+                        drawInkPoints(activePoints, Color(inkColorHex), strokeWidthPx = 6f)
                     }
                     if (strokes.isEmpty() && activePoints.isEmpty()) {
                         Text(
@@ -392,19 +358,7 @@ fun NoteThreadSheet(
                                 .padding(10.dp),
                         ) {
                             note.inkStrokes.forEach { stroke ->
-                                if (stroke.points.size >= 2) {
-                                    val path = Path().apply {
-                                        moveTo(stroke.points.first().x * size.width, stroke.points.first().y * size.height)
-                                        stroke.points.drop(1).forEach { pt ->
-                                            lineTo(pt.x * size.width, pt.y * size.height)
-                                        }
-                                    }
-                                    drawPath(
-                                        path = path,
-                                        color = Color(stroke.colorHex),
-                                        style = Stroke(width = 6f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                    )
-                                }
+                                drawInkStroke(stroke, strokeWidthPx = 6f)
                             }
                         }
                     } else {

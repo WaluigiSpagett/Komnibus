@@ -26,15 +26,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DragIndicator
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,10 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -58,11 +60,24 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.komnibus.core.model.InkPoint
+import app.komnibus.core.model.InkStroke
+import app.komnibus.core.model.NoteColorPalette
 import app.komnibus.core.model.NoteThread
 import app.komnibus.core.model.StickyNoteVisibilityMode
 import app.komnibus.engine.notes.MappedRect
 import app.komnibus.engine.notes.PageImageRectMapper
 import kotlin.math.roundToInt
+
+/**
+ * Active in-place post-it draft dropped via stylus long-press/tap so the user can
+ * write directly on the comic page without opening a modal bottom sheet.
+ */
+data class InlineStylusDraft(
+    val pageIndex: Int,
+    val xNorm: Float,
+    val yNorm: Float,
+)
 
 /**
  * Translucent frosted-glass sticky note overlay rendered in normalized page-image coordinates
@@ -72,6 +87,7 @@ import kotlin.math.roundToInt
  * - **Press & hold** any sticky note to peek underneath (fades smoothly to ~10% ghost outline).
  * - **Tap** a sticky note to open its two-way reply thread & emoji reactions.
  * - **Drag** the colored top tape strip on your own sticky note to reposition it.
+ * - **Stylus hold** drops an inline post-it right on the page for direct handwriting with palm rejection.
  */
 @Composable
 fun ReaderNotesOverlay(
@@ -86,11 +102,18 @@ fun ReaderNotesOverlay(
     scale: Float = 1f,
     translationX: Float = 0f,
     translationY: Float = 0f,
+    inlineStylusDraft: InlineStylusDraft? = null,
+    myDisplayName: String = "You",
+    myPinColorHex: Long = NoteColorPalette.HERO_RED,
+    onSaveInlineStylusDraft: (xNorm: Float, yNorm: Float, inkStrokes: List<InkStroke>) -> Unit = { _, _, _ -> },
+    onDismissInlineStylusDraft: () -> Unit = {},
     onOpenThread: (NoteThread) -> Unit,
     onMoveNote: (noteId: String, xNorm: Float, yNorm: Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    if (visibilityMode == StickyNoteVisibilityMode.HIDDEN || (threads.isEmpty() && unmatchedThreads.isEmpty())) {
+    if (inlineStylusDraft == null &&
+        (visibilityMode == StickyNoteVisibilityMode.HIDDEN || (threads.isEmpty() && unmatchedThreads.isEmpty()))
+    ) {
         return
     }
     val density = LocalDensity.current
@@ -232,6 +255,69 @@ fun ReaderNotesOverlay(
             }
         }
 
+        if (inlineStylusDraft != null) {
+            var draftDragX by remember(inlineStylusDraft) { mutableFloatStateOf(0f) }
+            var draftDragY by remember(inlineStylusDraft) { mutableFloatStateOf(0f) }
+            var draftHeightPx by remember(inlineStylusDraft) { mutableFloatStateOf(0f) }
+            val desiredMinWidth = with(density) { 196.dp.toPx() }
+            val insetPx = with(density) { 4.dp.toPx() }
+            val draftWidthNorm = (maxOf(desiredMinWidth, imageRect.width * 0.44f) / imageRect.width.coerceAtLeast(1f))
+                .coerceIn(0.28f, 0.96f)
+            val cardRect = PageImageRectMapper.computeStickyCardRect(
+                xNorm = inlineStylusDraft.xNorm,
+                yNorm = inlineStylusDraft.yNorm,
+                widthNorm = draftWidthNorm,
+                imageRect = imageRect,
+                measuredHeightPx = draftHeightPx.takeIf { it > 0f },
+                minWidthPx = desiredMinWidth.coerceAtMost(imageRect.width.coerceAtLeast(1f)),
+                insetPx = insetPx,
+                dragOffsetX = draftDragX,
+                dragOffsetY = draftDragY,
+            )
+            val latestCardLeft by rememberUpdatedState(cardRect.left)
+            val latestCardTop by rememberUpdatedState(cardRect.top)
+            val latestImageRect by rememberUpdatedState(imageRect)
+            val latestViewportW by rememberUpdatedState(viewportW)
+            val latestViewportH by rememberUpdatedState(viewportH)
+            val latestScale by rememberUpdatedState(scale)
+            val latestTx by rememberUpdatedState(translationX)
+            val latestTy by rememberUpdatedState(translationY)
+            val latestOnSave by rememberUpdatedState(onSaveInlineStylusDraft)
+            val draftWidthDp = with(density) { cardRect.width.toDp() }
+
+            InlineStylusStickyCard(
+                authorName = myDisplayName,
+                accentColorHex = myPinColorHex,
+                modifier = Modifier
+                    .width(draftWidthDp)
+                    .onSizeChanged { if (it.height > 0) draftHeightPx = it.height.toFloat() }
+                    .offset { IntOffset(cardRect.left.roundToInt(), cardRect.top.roundToInt()) },
+                onDragDelta = { dx, dy ->
+                    draftDragX += dx
+                    draftDragY += dy
+                },
+                onDiscard = onDismissInlineStylusDraft,
+                onSave = { strokes ->
+                    val newNorm = PageImageRectMapper.viewportToNormalized(
+                        viewportX = latestCardLeft,
+                        viewportY = latestCardTop,
+                        imageRect = latestImageRect,
+                        viewportWidth = latestViewportW,
+                        viewportHeight = latestViewportH,
+                        scale = latestScale,
+                        translationX = latestTx,
+                        translationY = latestTy,
+                    )
+                    val safe = if (newNorm != null) {
+                        PageImageRectMapper.clampStickyPosition(newNorm.x, newNorm.y)
+                    } else {
+                        PageImageRectMapper.clampStickyPosition(inlineStylusDraft.xNorm, inlineStylusDraft.yNorm)
+                    }
+                    latestOnSave(safe.x, safe.y, strokes)
+                },
+            )
+        }
+
         // Visual-check safety dock: notes whose perceptual dHash did not match this page (even ±2)
         // never awkwardly cover unrelated artwork.
         if (unmatchedThreads.isNotEmpty()) {
@@ -269,6 +355,170 @@ fun ReaderNotesOverlay(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InlineStylusStickyCard(
+    authorName: String,
+    accentColorHex: Long,
+    onDragDelta: (Float, Float) -> Unit,
+    onDiscard: () -> Unit,
+    onSave: (List<InkStroke>) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val accent = Color(accentColorHex)
+    var inkColorHex by remember { mutableLongStateOf(0xFF14181FL) }
+    val latestInkColorHex by rememberUpdatedState(inkColorHex)
+    val strokes = remember { mutableStateListOf<InkStroke>() }
+    var activePoints by remember { mutableStateOf<List<InkPoint>>(emptyList()) }
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnSave by rememberUpdatedState(onSave)
+    val latestOnDiscard by rememberUpdatedState(onDiscard)
+    val shape = RoundedCornerShape(topStart = 4.dp, topEnd = 10.dp, bottomEnd = 10.dp, bottomStart = 10.dp)
+    val palette = remember(accentColorHex) {
+        (listOf(0xFF14181FL, accentColorHex) + NoteColorPalette.all.map { it.second })
+            .distinct()
+            .take(5)
+    }
+
+    Column(
+        modifier = modifier
+            .shadow(10.dp, shape)
+            .clip(shape)
+            .background(Color(0xF0FFFBEB))
+            .border(2.dp, accent, shape),
+    ) {
+        // Colored top tape bar: drag to nudge + Undo / Discard / Save
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(accent.copy(alpha = 0.94f))
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        latestOnDragDelta(dragAmount.x, dragAmount.y)
+                    }
+                }
+                .padding(start = 6.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f),
+            ) {
+                Icon(
+                    Icons.Rounded.DragIndicator,
+                    contentDescription = "Drag post-it note",
+                    tint = Color.White.copy(alpha = 0.9f),
+                    modifier = Modifier.size(13.dp),
+                )
+                Text(
+                    text = authorName.ifBlank { "You" },
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    enabled = strokes.isNotEmpty(),
+                    onClick = { strokes.removeLastOrNull() },
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "Undo stroke",
+                        tint = Color.White.copy(alpha = if (strokes.isNotEmpty()) 1f else 0.45f),
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { latestOnDiscard() },
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Discard note",
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                IconButton(
+                    enabled = strokes.isNotEmpty(),
+                    onClick = { latestOnSave(strokes.toList()) },
+                    modifier = Modifier.size(26.dp),
+                ) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        contentDescription = "Save note",
+                        tint = Color.White.copy(alpha = if (strokes.isNotEmpty()) 1f else 0.45f),
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+
+        // Direct in-place stylus handwriting canvas with palm rejection
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(128.dp)
+                .pointerInput(Unit) {
+                    detectInkDrawing(
+                        stylusOnly = true,
+                        onActivePointsChanged = { activePoints = it },
+                        onStrokeCommitted = { finalized ->
+                            strokes.add(InkStroke(points = finalized, colorHex = latestInkColorHex))
+                        },
+                        onEraseLastStroke = { strokes.removeLastOrNull() },
+                    )
+                },
+        ) {
+            if (strokes.isEmpty() && activePoints.isEmpty()) {
+                Text(
+                    text = "Write with stylus…",
+                    color = Color(0xFF64748B).copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.align(Alignment.Center),
+                )
+            }
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                strokes.forEach { drawInkStroke(it, strokeWidthPx = 4.5f) }
+                drawInkPoints(activePoints, Color(inkColorHex), strokeWidthPx = 4.5f)
+            }
+        }
+
+        // Compact bottom ink color dots
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0x14000000))
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            palette.forEach { hex ->
+                val selected = hex == inkColorHex
+                Box(
+                    modifier = Modifier
+                        .size(if (selected) 20.dp else 15.dp)
+                        .clip(CircleShape)
+                        .background(Color(hex))
+                        .border(
+                            width = if (selected) 2.dp else 1.dp,
+                            color = if (selected) accent else Color.White.copy(alpha = 0.7f),
+                            shape = CircleShape,
+                        )
+                        .clickable { inkColorHex = hex },
+                )
             }
         }
     }
@@ -419,19 +669,7 @@ private fun FrostedStickyNoteCard(
                     .padding(horizontal = 6.dp, vertical = 5.dp),
             ) {
                 note.inkStrokes.forEach { stroke ->
-                    if (stroke.points.size >= 2) {
-                        val path = Path().apply {
-                            moveTo(stroke.points.first().x * size.width, stroke.points.first().y * size.height)
-                            stroke.points.drop(1).forEach { pt ->
-                                lineTo(pt.x * size.width, pt.y * size.height)
-                            }
-                        }
-                        drawPath(
-                            path = path,
-                            color = Color(stroke.colorHex),
-                            style = Stroke(width = 4.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                        )
-                    }
+                    drawInkStroke(stroke, strokeWidthPx = 4.5f)
                 }
             }
         } else {
