@@ -70,7 +70,7 @@ data class WorkReadingStatsRow(
 
 @Dao
 interface EntryDao {
-    @Query("SELECT * FROM entries WHERE workId = :workId ORDER BY number ASC, title ASC")
+    @Query("SELECT * FROM entries WHERE workId = :workId ORDER BY CASE WHEN number IS NULL THEN 1 ELSE 0 END, number ASC, title ASC")
     fun observeEntriesForWork(workId: String): Flow<List<EntryEntity>>
 
     @Query(
@@ -95,7 +95,7 @@ interface EntryDao {
         SET lastPageRead = :page,
             totalPages = CASE WHEN :totalPages > 0 THEN :totalPages ELSE totalPages END,
             lastPanelIndex = :panelIndex,
-            isRead = :isRead,
+            isRead = CASE WHEN :isRead = 1 THEN 1 ELSE isRead END,
             lastReadAtEpochMs = :timestampMs
         WHERE id = :entryId
         """,

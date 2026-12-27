@@ -35,6 +35,9 @@ interface NotesDao {
     @Query("UPDATE notes_parties SET lastSyncedAtEpochMs = :syncedAtMs, lastTreeEtag = :etag WHERE partyId = :partyId")
     suspend fun updatePartySyncMeta(partyId: String, syncedAtMs: Long, etag: String?)
 
+    @Query("UPDATE notes_parties SET githubToken = :token, lastTreeEtag = NULL WHERE partyId = :partyId")
+    suspend fun updatePartyToken(partyId: String, token: String)
+
     @Query("DELETE FROM notes_parties WHERE partyId = :partyId")
     suspend fun deleteParty(partyId: String)
 

@@ -142,6 +142,7 @@ fun NotesPartySheet(
         rejoinCode: String,
     ) -> Unit,
     onSyncNow: () -> Unit,
+    onUpdatePartyToken: (String) -> Unit = {},
     onTogglePartyAlerts: (Boolean) -> Unit = {},
     onPermissionResult: (Boolean) -> Unit = {},
     onSendTestAlert: () -> Unit = {},
@@ -220,6 +221,7 @@ fun NotesPartySheet(
                     allPartnerProgress = allPartnerProgress,
                     fmt = fmt,
                     onSyncNow = onSyncNow,
+                    onUpdatePartyToken = onUpdatePartyToken,
                     onTogglePartyAlerts = onTogglePartyAlerts,
                     onPermissionResult = onPermissionResult,
                     onSendTestAlert = onSendTestAlert,
@@ -568,6 +570,7 @@ private fun ActivePartyDashboard(
     allPartnerProgress: List<PartnerProgressCardData>,
     fmt: SimpleDateFormat,
     onSyncNow: () -> Unit,
+    onUpdatePartyToken: (String) -> Unit = {},
     onTogglePartyAlerts: (Boolean) -> Unit,
     onPermissionResult: (Boolean) -> Unit,
     onSendTestAlert: () -> Unit,
@@ -578,21 +581,43 @@ private fun ActivePartyDashboard(
     onShareQr: (includeRejoinCode: Boolean) -> Unit,
 ) {
     val context = LocalContext.current
+    val tokenMissing = party.githubToken.isBlank()
+    var showTokenEditor by remember(party.partyId, tokenMissing) { mutableStateOf(tokenMissing) }
+    var tokenInput by remember(party.partyId) { mutableStateOf("") }
+    var showTokenQrScanner by remember { mutableStateOf(false) }
+
     val inviteUri = remember(party) {
-        PartyQrCodec.encodeInviteUri(
-            PartyInvitePayload(
-                partyId = party.partyId,
-                partyName = party.partyName,
-                repoOwner = party.repoOwner,
-                repoName = party.repoName,
-                branch = party.branch,
-                token = party.githubToken,
-                sharedSources = party.sharedSources,
-            ),
-        )
+        if (tokenMissing) {
+            null
+        } else {
+            PartyQrCodec.encodeInviteUri(
+                PartyInvitePayload(
+                    partyId = party.partyId,
+                    partyName = party.partyName,
+                    repoOwner = party.repoOwner,
+                    repoName = party.repoName,
+                    branch = party.branch,
+                    token = party.githubToken,
+                    sharedSources = party.sharedSources,
+                ),
+            )
+        }
     }
     val qrBitmap = remember(inviteUri) {
-        runCatching { PartyQrCodec.renderQrBitmap(inviteUri, 384) }.getOrNull()
+        inviteUri?.let { uri -> runCatching { PartyQrCodec.renderQrBitmap(uri, 384) }.getOrNull() }
+    }
+
+    if (showTokenQrScanner) {
+        CameraQrScannerDialog(
+            title = "Scan Party QR to Restore Token",
+            onQrDecoded = { scanned ->
+                showTokenQrScanner = false
+                tokenInput = scanned
+                onUpdatePartyToken(scanned)
+                showTokenEditor = false
+            },
+            onDismiss = { showTokenQrScanner = false },
+        )
     }
 
     Surface(
@@ -637,6 +662,89 @@ private fun ActivePartyDashboard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+        }
+    }
+
+    // Missing/Rotate GitHub Token Card
+    if (tokenMissing) {
+        Surface(
+            color = MaterialTheme.colorScheme.errorContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "GitHub token missing on this device",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text = "Paste your fine-grained GitHub token or scan your Party QR to finish connecting without leaving your party.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+        }
+    }
+
+    if (showTokenEditor) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(12.dp),
+            border = BorderStroke(
+                1.dp,
+                if (tokenMissing) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                else MaterialTheme.colorScheme.outlineVariant,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = if (tokenMissing) "Finish Connecting Party" else "Update GitHub Token",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                OutlinedTextField(
+                    value = tokenInput,
+                    onValueChange = { tokenInput = it },
+                    label = { Text("GitHub token or Party invite link") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(
+                        enabled = !isBusy,
+                        onClick = { showTokenQrScanner = true },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Scan QR", maxLines = 1)
+                    }
+                    Button(
+                        enabled = !isBusy && tokenInput.isNotBlank(),
+                        onClick = {
+                            onUpdatePartyToken(tokenInput)
+                            tokenInput = ""
+                            if (!tokenMissing) showTokenEditor = false
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Save & Sync", maxLines = 1)
+                    }
+                }
+            }
         }
     }
 
@@ -710,7 +818,7 @@ private fun ActivePartyDashboard(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Button(
-            enabled = !isBusy,
+            enabled = !isBusy && !tokenMissing,
             onClick = onSyncNow,
             modifier = Modifier.weight(1f),
         ) {
@@ -719,6 +827,7 @@ private fun ActivePartyDashboard(
             Text(if (isBusy) "Syncing…" else "Sync Now", maxLines = 1)
         }
         OutlinedButton(
+            enabled = !tokenMissing,
             onClick = { onShareQr(false) },
             modifier = Modifier.weight(1f),
         ) {
@@ -729,12 +838,25 @@ private fun ActivePartyDashboard(
     }
 
     OutlinedButton(
+        enabled = !tokenMissing,
         onClick = { onShareQr(true) },
         modifier = Modifier.fillMaxWidth(),
     ) {
         Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(modifier = Modifier.width(8.dp))
         Text("Save Personal Recovery QR")
+    }
+
+    if (!tokenMissing) {
+        OutlinedButton(
+            enabled = !isBusy,
+            onClick = { showTokenEditor = !showTokenEditor },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(if (showTokenEditor) "Hide Token Editor" else "Update GitHub Token")
+        }
     }
 
     val notifPermissionLauncher = rememberLauncherForActivityResult(

@@ -56,8 +56,20 @@ object TitleAndIssueMatcher {
         trimmed.toFloatOrNull()?.let { return it }
         val hashMatch = Regex("#(\\d+(?:\\.\\d+)?)").find(trimmed)
         if (hashMatch != null) return hashMatch.groupValues[1].toFloatOrNull()
-        val matches = issueNumberExtractRegex.findAll(trimmed).toList()
-        return matches.lastOrNull()?.groupValues?.getOrNull(1)?.toFloatOrNull()
+        val labeledMatch = Regex(
+            "(?:issue|ch(?:apter)?\\.?|ep(?:isode)?\\.?)\\s*(\\d+(?:\\.\\d+)?)",
+            RegexOption.IGNORE_CASE,
+        ).find(trimmed)
+        if (labeledMatch != null) return labeledMatch.groupValues[1].toFloatOrNull()
+        val matches = issueNumberExtractRegex.findAll(trimmed)
+            .mapNotNull { it.groupValues.getOrNull(1)?.toFloatOrNull() }
+            .filter { num ->
+                // Avoid misreading standalone 4-digit years in titles like "2024 Annual" or "Blade Runner 2049"
+                val isYear = num % 1f == 0f && num in 1900f..2099f
+                !isYear
+            }
+            .toList()
+        return matches.lastOrNull()
     }
 
     fun issueMatches(

@@ -164,14 +164,49 @@ class CoverAndSplashClassifierTest {
     }
 
     @Test
-    fun doublePageSpread_isNeverSuppressedAsCover() {
-        val panels = listOf(PanelBox(0.0f, 0.0f, 1.0f, 1.0f, 0, 0.95f))
-        assertFalse(
+    fun wraparoundFrontCover_doublePageSpread_isNoZoom_whileInteriorSpreadKeepsPanels() {
+        val coverPanels = listOf(PanelBox(0.0f, 0.0f, 1.0f, 1.0f, 0, 0.95f))
+        assertTrue(
             CoverAndSplashClassifier.isCoverOrNoZoomSplash(
-                panels = panels,
+                panels = coverPanels,
                 pageIndex = 0,
                 isDoubleSpread = true,
                 bubbleCount = 0,
+            ),
+        )
+        assertFalse(
+            CoverAndSplashClassifier.isCoverOrNoZoomSplash(
+                panels = coverPanels,
+                pageIndex = 4,
+                isDoubleSpread = true,
+                bubbleCount = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun silentStoryPage_withReactionPanelsOverNinePercent_keepsPanels() {
+        val panels = listOf(
+            PanelBox(0.03f, 0.03f, 0.97f, 0.62f, 0, 0.94f), // 0.55 area establishing shot
+            PanelBox(0.03f, 0.64f, 0.33f, 0.97f, 1, 0.92f), // ~0.10 area reaction panel
+            PanelBox(0.35f, 0.64f, 0.65f, 0.97f, 2, 0.92f), // ~0.10 area reaction panel
+            PanelBox(0.67f, 0.64f, 0.97f, 0.97f, 3, 0.91f), // ~0.10 area reaction panel
+        )
+        assertFalse(
+            CoverAndSplashClassifier.isCoverOrNoZoomSplash(
+                panels = panels,
+                pageIndex = 2,
+                isDoubleSpread = false,
+                bubbleCount = 0,
+            ),
+        )
+        assertFalse(
+            CoverAndSplashClassifier.isCoverOrNoZoomSplash(
+                panels = panels,
+                pageIndex = 2,
+                isDoubleSpread = false,
+                bubbleCount = 0,
+                fromCvFallback = true,
             ),
         )
     }

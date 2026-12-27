@@ -12,32 +12,59 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
+data class ParsedWifiSyncQr(
+    val endpointUrl: String,
+    val sessionKey: ByteArray?,
+)
+
 data class ActiveWifiSyncSession(
     val qrPayload: String,
     val endpointUrl: String,
     val stop: () -> Unit,
+    val sessionKey: ByteArray = ByteArray(0),
 )
 
 /**
  * Lightweight zero-account local Wi-Fi bidirectional sync server.
  * Accepts a peer's [KomnibusSyncSnapshot] via `POST /sync?t=<token>`, merges it with the host snapshot,
- * invokes [onMerged] on the host, and returns the merged snapshot JSON to the peer.
+ * invokes [onMerged] on the host, and returns the merged snapshot to the peer.
+ * Payloads sent with a QR-embedded AES-256-GCM session key (`&k=...`) are encrypted end-to-end
+ * and may carry Notes Party tokens & cross-device sync settings directly device-to-device;
+ * legacy unencrypted requests are always stripped via [KomnibusSyncSnapshot.sanitizedForRemoteSync].
  */
 object LocalWifiSyncServer {
     const val QR_PREFIX = "komnibus://sync?url="
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
-    fun encodeQrPayload(endpointUrl: String): String =
-        QR_PREFIX + URLEncoder.encode(endpointUrl, Charsets.UTF_8.name())
+    fun encodeQrPayload(endpointUrl: String, sessionKey: ByteArray? = null): String {
+        val base = QR_PREFIX + URLEncoder.encode(endpointUrl, Charsets.UTF_8.name())
+        return if (sessionKey != null && sessionKey.isNotEmpty()) {
+            "$base&k=${SyncSecretCrypto.encodeKeyUrlSafe(sessionKey)}"
+        } else {
+            base
+        }
+    }
 
-    fun parseQrEndpoint(rawQr: String): String? {
+    fun parseQr(rawQr: String): ParsedWifiSyncQr? {
         val trimmed = rawQr.trim()
         if (trimmed.startsWith(QR_PREFIX)) {
-            return URLDecoder.decode(trimmed.removePrefix(QR_PREFIX), Charsets.UTF_8.name())
-                .takeIf { it.startsWith("http://") || it.startsWith("https://") }
+            val rest = trimmed.removePrefix(QR_PREFIX)
+            val keyMarker = "&k="
+            val keyIdx = rest.indexOf(keyMarker)
+            val encodedUrl = if (keyIdx >= 0) rest.substring(0, keyIdx) else rest
+            val rawKey = if (keyIdx >= 0) rest.substring(keyIdx + keyMarker.length).substringBefore('&') else null
+            val endpoint = runCatching {
+                URLDecoder.decode(encodedUrl, Charsets.UTF_8.name())
+            }.getOrNull()?.takeIf { it.startsWith("http://") || it.startsWith("https://") } ?: return null
+            val sessionKey = rawKey?.let { SyncSecretCrypto.decodeKeyUrlSafe(it) }
+            return ParsedWifiSyncQr(endpointUrl = endpoint, sessionKey = sessionKey)
         }
-        return trimmed.takeIf { (it.startsWith("http://") || it.startsWith("https://")) && it.contains("/sync?") }
+        return trimmed
+            .takeIf { (it.startsWith("http://") || it.startsWith("https://")) && it.contains("/sync?") }
+            ?.let { ParsedWifiSyncQr(endpointUrl = it, sessionKey = null) }
     }
+
+    fun parseQrEndpoint(rawQr: String): String? = parseQr(rawQr)?.endpointUrl
 
     fun startOneShot(
         hostSnapshotProvider: () -> KomnibusSyncSnapshot,
@@ -45,6 +72,7 @@ object LocalWifiSyncServer {
         bindAddressOverride: String? = null,
     ): Result<ActiveWifiSyncSession> = runCatching {
         val token = UUID.randomUUID().toString().replace("-", "").take(16)
+        val sessionKey = SyncSecretCrypto.generateSessionKey()
         val server = ServerSocket(0)
         val port = server.localPort
         val host = bindAddressOverride ?: findLocalIpv4() ?: error("Connect to a Wi-Fi network first.")
@@ -72,16 +100,38 @@ object LocalWifiSyncServer {
                             ?.trim()
                             ?.toIntOrNull() ?: 0
                         val bodyBytes = input.readNBytes(contentLength.coerceIn(0, 20 * 1024 * 1024))
-                        val peerSnapshot = json.decodeFromString<KomnibusSyncSnapshot>(
-                            String(bodyBytes, Charsets.UTF_8),
-                        ).sanitizedForRemoteSync()
-                        val hostSnapshot = hostSnapshotProvider().sanitizedForRemoteSync()
-                        val merged = SyncMergeEngine.merge(hostSnapshot, peerSnapshot)
-                        onMerged(merged)
-                        val respBytes = json.encodeToString(merged).toByteArray(Charsets.UTF_8)
+                        val isEncrypted = SyncSecretCrypto.isEncryptedPayload(bodyBytes)
+                        val respBytes: ByteArray
+                        val contentType: String
+                        if (isEncrypted) {
+                            val plainBytes = SyncSecretCrypto.decryptBytes(bodyBytes, sessionKey)
+                            if (plainBytes == null) {
+                                out.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                                out.flush()
+                                return@use
+                            }
+                            val peerSnapshot = json.decodeFromString<KomnibusSyncSnapshot>(
+                                String(plainBytes, Charsets.UTF_8),
+                            )
+                            val hostSnapshot = hostSnapshotProvider()
+                            val merged = SyncMergeEngine.merge(hostSnapshot, peerSnapshot)
+                            onMerged(merged)
+                            val mergedBytes = json.encodeToString(merged).toByteArray(Charsets.UTF_8)
+                            respBytes = SyncSecretCrypto.encryptBytes(mergedBytes, sessionKey)
+                            contentType = "application/octet-stream"
+                        } else {
+                            val peerSnapshot = json.decodeFromString<KomnibusSyncSnapshot>(
+                                String(bodyBytes, Charsets.UTF_8),
+                            ).sanitizedForRemoteSync()
+                            val hostSnapshot = hostSnapshotProvider().sanitizedForRemoteSync()
+                            val merged = SyncMergeEngine.merge(hostSnapshot, peerSnapshot)
+                            onMerged(merged)
+                            respBytes = json.encodeToString(merged).toByteArray(Charsets.UTF_8)
+                            contentType = "application/json"
+                        }
                         val headers = buildString {
                             append("HTTP/1.1 200 OK\r\n")
-                            append("Content-Type: application/json\r\n")
+                            append("Content-Type: $contentType\r\n")
                             append("Content-Length: ${respBytes.size}\r\n")
                             append("Connection: close\r\n\r\n")
                         }
@@ -99,13 +149,14 @@ object LocalWifiSyncServer {
         }
 
         ActiveWifiSyncSession(
-            qrPayload = encodeQrPayload(endpointUrl),
+            qrPayload = encodeQrPayload(endpointUrl, sessionKey),
             endpointUrl = endpointUrl,
             stop = {
                 running.set(false)
                 runCatching { server.close() }
                 worker.interrupt()
             },
+            sessionKey = sessionKey,
         )
     }
 

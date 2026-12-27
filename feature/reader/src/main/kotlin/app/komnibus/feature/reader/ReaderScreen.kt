@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -173,7 +174,11 @@ import app.komnibus.core.model.stableEntryId
 import app.komnibus.core.model.stableWorkId
 import app.komnibus.engine.downloader.KomnibusDownloadManager
 import app.komnibus.engine.reader.DecodedPage
+import app.komnibus.engine.reader.NormalizedCropRect
 import app.komnibus.engine.reader.PageBitmapPipeline
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import app.komnibus.engine.reader.PageDimensions
 import app.komnibus.engine.reader.HardwareKeyAction
 import app.komnibus.engine.reader.PageSpreadPlanner
@@ -242,6 +247,7 @@ data class ReaderUiState(
     val currentPageIndex: Int = 0,
     val scrollSyncToken: Int = 0,
     val currentPanelIndex: Int = 0,
+    val initialPanelIndex: Int = 0,
     val activePagePanelCount: Int = 0,
     val readingMode: ReadingMode = ReadingMode.SINGLE_PAGE_LTR,
     val pageCurlEnabled: Boolean = true,
@@ -269,6 +275,7 @@ data class ReaderUiState(
     val guideContext: GuideEventContext? = null,
     val showEndOfIssueBanner: Boolean = false,
     val dimensionsByPage: Map<Int, PageDimensions> = emptyMap(),
+    val cropRectsByPage: Map<Int, NormalizedCropRect> = emptyMap(),
     val noteThreads: List<NoteThread> = emptyList(),
     val stickyNoteVisibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
     val activePartyId: String? = null,
@@ -326,6 +333,9 @@ class ReaderViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(ReaderUiState())
     val uiState: StateFlow<ReaderUiState> = _uiState.asStateFlow()
 
+    private val _smartPanelStepEvents = MutableSharedFlow<Int>(extraBufferCapacity = 4)
+    val smartPanelStepEvents: SharedFlow<Int> = _smartPanelStepEvents.asSharedFlow()
+
     val mlModelStatus: StateFlow<MlModelStatus> = smartPanelEngine.mlModelStatus
 
     var pipeline: PageBitmapPipeline? = null
@@ -344,6 +354,8 @@ class ReaderViewModel @Inject constructor(
     private var notesObserveJob: Job? = null
     private var notesTickerJob: Job? = null
     private var completedGuideItemIds = mutableSetOf<String>()
+    private val visitedPagesInSession = mutableSetOf<Int>()
+    private var finishedIssueRecordedInSession = false
 
     fun open(
         sourceId: String,
@@ -360,6 +372,13 @@ class ReaderViewModel @Inject constructor(
         highlightNoteId: String? = null,
     ) {
         if (activeEntryId == entryId && pipeline != null && _uiState.value.guideContext?.currentItem?.id == guideItemId) return
+        if (finishedIssueRecordedInSession && _uiState.value.workId.isNotBlank()) {
+            val prevWorkId = _uiState.value.workId
+            val prevSrcId = activeSourceId
+            viewModelScope.launch { triggerAutoCleanupIfRead(prevWorkId, prevSrcId) }
+        }
+        visitedPagesInSession.clear()
+        finishedIssueRecordedInSession = false
         openJob?.cancel()
         activeEntryId = entryId
         activeSourceId = sourceId
@@ -379,9 +398,11 @@ class ReaderViewModel @Inject constructor(
                     pages = emptyList(),
                     currentPageIndex = 0,
                     currentPanelIndex = 0,
+                    initialPanelIndex = 0,
                     activePagePanelCount = 0,
                     showEndOfIssueBanner = false,
                     dimensionsByPage = emptyMap(),
+                    cropRectsByPage = emptyMap(),
                 )
             }
             val offlineArchive = downloadManager.getOfflineArchive(workId, entryId)
@@ -443,8 +464,10 @@ class ReaderViewModel @Inject constructor(
                         runCatching { workDao.updateCoverUrl(work.id, preferredCover) }
                         work = work.copy(coverUrl = preferredCover)
                     }
-                    if (work.format == ComicFormat.MANGA && work.readingModeOverride == null) {
-                        // Auto-correct legacy default-MANGA records so Western comics & Webtoons swipe the right way
+                    val isLocalSrc = sourceId.startsWith("local:") ||
+                        source.capabilities.contains(app.komnibus.source.api.SourceCapability.OFFLINE_LOCAL)
+                    if (!isLocalSrc && work.format == ComicFormat.MANGA && work.readingModeOverride == null) {
+                        // Auto-correct legacy online default-MANGA records so Western comics & Webtoons swipe the right way
                         val reclassified = ComicFormatClassifier.classify(
                             sourceName = source.name,
                             title = "${work.title} $title",
@@ -507,6 +530,11 @@ class ReaderViewModel @Inject constructor(
                 val pageList = source.getPageList(entryKey)
                 val resumePage = (initialPageIndex ?: savedEntry?.lastPageRead ?: 0)
                     .coerceIn(0, (pageList.size - 1).coerceAtLeast(0))
+                val resumePanel = if (initialPageIndex == null && mode.isSmartPanel) {
+                    (savedEntry?.lastPanelIndex ?: 0).coerceAtLeast(0)
+                } else {
+                    0
+                }
                 val newPipeline = PageBitmapPipeline(
                     source = source,
                     pages = pageList,
@@ -521,7 +549,7 @@ class ReaderViewModel @Inject constructor(
                     mode = mode,
                     dimensionsByPage = emptyMap(),
                     autoDetectSpreads = prefs.autoDetectSpreads,
-                    soloCoverPage = true,
+                    soloCoverPage = prefs.spreadSoloCoverPage,
                 )
                 val onFinalPage = isSpreadAtEnd(pageList.size, resumePage, mode, plannedSpreads)
                 val showBannerNow = onFinalPage && !mode.isSmartPanel && (guideCtx != null || nextEntry != null)
@@ -530,6 +558,8 @@ class ReaderViewModel @Inject constructor(
                         isLoading = false,
                         pages = pageList,
                         currentPageIndex = resumePage,
+                        currentPanelIndex = resumePanel,
+                        initialPanelIndex = resumePanel,
                         scrollSyncToken = it.scrollSyncToken + 1,
                         readingMode = mode,
                         pageCurlEnabled = prefs.pageCurlEnabled,
@@ -566,22 +596,26 @@ class ReaderViewModel @Inject constructor(
                     entryTitle = activeIssueLabel,
                     issueNumber = savedEntry?.number,
                 )
-                val localFileCandidate = offlineArchive ?: File(entryKey).takeIf { it.exists() && it.isFile }
+                val cleanLocalPath = entryKey.removePrefix("fs:").substringBefore("::")
+                val localFileCandidate = offlineArchive
+                    ?: File(entryKey).takeIf { it.exists() && it.isFile }
+                    ?: File(cleanLocalPath).takeIf { cleanLocalPath.isNotBlank() && it.exists() && it.isFile }
                 activeFileFingerprint = localFileCandidate?.let { comicIdentityResolver.computeFastFileFingerprint(it) }
                 activeComicSlug = comicIdentityResolver.computeComicSlug(activeCanonicalIssueKey, activeFileFingerprint)
                 startNotesSession(entryId, activeCanonicalIssueKey, activeFileFingerprint)
                 if (pageList.isNotEmpty() && !prefs.incognitoMode) {
+                    val markReadOnOpen = onFinalPage && !mode.isSmartPanel && pageList.size > 1
                     entryDao.updateProgress(
                         entryId = entryId,
                         page = resumePage,
                         totalPages = pageList.size,
-                        panelIndex = 0,
-                        isRead = onFinalPage && !mode.isSmartPanel,
+                        panelIndex = resumePanel,
+                        isRead = markReadOnOpen,
                         timestampMs = System.currentTimeMillis(),
                     )
-                    if (onFinalPage && !mode.isSmartPanel) {
+                    if (markReadOnOpen) {
+                        finishedIssueRecordedInSession = true
                         markActiveGuideStepCompleted()
-                        triggerAutoCleanupIfRead(workId = work.id, sourceId = sourceId)
                     }
                     if (guideCtx?.nextItem != null && resumePage >= (pageList.lastIndex - 1).coerceAtLeast(0)) {
                         resolveNextGuideStep()
@@ -700,10 +734,15 @@ class ReaderViewModel @Inject constructor(
         val decoded = pipe.loadPage(pageIndex, sliceForWebtoon = isVertical)
         if (decoded != null) {
             _uiState.update { state ->
-                if (state.dimensionsByPage[pageIndex] == decoded.dimensions) {
+                val dimsSame = state.dimensionsByPage[pageIndex] == decoded.dimensions
+                val cropSame = state.cropRectsByPage[pageIndex] == decoded.cropRect
+                if (dimsSame && cropSame) {
                     state
                 } else {
-                    state.copy(dimensionsByPage = state.dimensionsByPage + (pageIndex to decoded.dimensions))
+                    state.copy(
+                        dimensionsByPage = state.dimensionsByPage + (pageIndex to decoded.dimensions),
+                        cropRectsByPage = state.cropRectsByPage + (pageIndex to decoded.cropRect),
+                    )
                 }
             }
         }
@@ -713,14 +752,15 @@ class ReaderViewModel @Inject constructor(
     suspend fun loadPanelsForPage(pageIndex: Int, decoded: DecodedPage, isRtl: Boolean): List<PanelBox> {
         val entryId = activeEntryId ?: return emptyList()
         val bmp = decoded.slices.firstOrNull() ?: return emptyList()
-        return smartPanelEngine.detectPanels(entryId, pageIndex, bmp, isRtl)
+        return smartPanelEngine.detectPanels(entryId, pageIndex, bmp, isRtl, cropBorders = _uiState.value.cropBorders)
     }
 
-    fun onPanelStateUpdated(panelIndex: Int, totalPanels: Int) {
+    fun onPanelStateUpdated(panelIndex: Int, totalPanels: Int, allowCompletion: Boolean = true) {
         val state = _uiState.value
         val page = state.currentPageIndex
         val totalPages = state.pages.size
-        val finishedFinalPanel = totalPages > 0 &&
+        val finishedFinalPanel = allowCompletion &&
+            totalPages > 0 &&
             page >= totalPages - 1 &&
             panelIndex >= (totalPanels - 1).coerceAtLeast(0)
         _uiState.update {
@@ -735,13 +775,12 @@ class ReaderViewModel @Inject constructor(
             )
         }
         if (finishedFinalPanel && !_uiState.value.incognitoMode) {
+            finishedIssueRecordedInSession = true
             markActiveGuideStepCompleted()
         }
         val entryId = activeEntryId ?: return
         if (totalPages <= 0) return
         if (!_uiState.value.incognitoMode) {
-            val activeWorkId = _uiState.value.workId
-            val activeSrcId = activeSourceId
             viewModelScope.launch {
                 entryDao.updateProgress(
                     entryId = entryId,
@@ -751,9 +790,6 @@ class ReaderViewModel @Inject constructor(
                     isRead = finishedFinalPanel,
                     timestampMs = System.currentTimeMillis(),
                 )
-                if (finishedFinalPanel && activeWorkId.isNotBlank()) {
-                    triggerAutoCleanupIfRead(workId = activeWorkId, sourceId = activeSrcId)
-                }
             }
             scheduleRemoteProgressSync(page, totalPages, finishedFinalPanel)
         }
@@ -810,7 +846,6 @@ class ReaderViewModel @Inject constructor(
         val isCompleted = reachedLast && !current.readingMode.isSmartPanel
         if (!current.incognitoMode) {
             val nowMs = System.currentTimeMillis()
-            val activeSrcId = activeSourceId
             viewModelScope.launch {
                 entryDao.updateProgress(
                     entryId = entryId,
@@ -820,24 +855,26 @@ class ReaderViewModel @Inject constructor(
                     isRead = isCompleted,
                     timestampMs = nowMs,
                 )
-                if (isCompleted) {
-                    triggerAutoCleanupIfRead(workId = current.workId, sourceId = activeSrcId)
-                }
             }
-            readingStatsStore.recordPageTurn(
-                entryId = entryId,
-                workId = current.workId,
-                sourceId = current.sourceId,
-                workKey = activeEntryKey ?: current.workId,
-                workTitle = activeSeriesTitle.ifBlank { current.title },
-                entryTitle = activeIssueLabel.ifBlank { current.title },
-                entryKey = activeEntryKey ?: entryId,
-                coverUrl = null,
-                pageIndex = clamped,
-                totalPages = total,
-                finishedIssue = isCompleted,
-                timestampMs = nowMs,
-            )
+            val isNewPageVisit = visitedPagesInSession.add(clamped)
+            val isFirstCompletion = isCompleted && !finishedIssueRecordedInSession
+            if (isFirstCompletion) finishedIssueRecordedInSession = true
+            if (isNewPageVisit || isFirstCompletion) {
+                readingStatsStore.recordPageTurn(
+                    entryId = entryId,
+                    workId = current.workId,
+                    sourceId = current.sourceId,
+                    workKey = activeEntryKey ?: current.workId,
+                    workTitle = activeSeriesTitle.ifBlank { current.title },
+                    entryTitle = activeIssueLabel.ifBlank { current.title },
+                    entryKey = activeEntryKey ?: entryId,
+                    coverUrl = null,
+                    pageIndex = clamped,
+                    totalPages = total,
+                    finishedIssue = isFirstCompletion,
+                    timestampMs = nowMs,
+                )
+            }
             scheduleRemoteProgressSync(clamped, total, isCompleted)
         }
     }
@@ -845,7 +882,11 @@ class ReaderViewModel @Inject constructor(
     fun stepPageByVolume(forward: Boolean) {
         val state = _uiState.value
         if (state.pages.isEmpty()) return
-        if (!state.readingMode.isVertical && !state.readingMode.isSmartPanel && state.spreads.isNotEmpty()) {
+        if (state.readingMode.isSmartPanel) {
+            _smartPanelStepEvents.tryEmit(if (forward) 1 else -1)
+            return
+        }
+        if (!state.readingMode.isVertical && state.spreads.isNotEmpty()) {
             val idx = PageSpreadPlanner.spreadIndexForPage(state.spreads, state.currentPageIndex)
             val targetSpread = state.spreads.getOrNull(if (forward) idx + 1 else idx - 1) ?: return
             onPageSelected(targetSpread.primaryPageIndex, fromExternalControl = true)
@@ -867,7 +908,7 @@ class ReaderViewModel @Inject constructor(
                 mode = mode,
                 dimensionsByPage = state.dimensionsByPage,
                 autoDetectSpreads = state.autoDetectSpreads,
-                soloCoverPage = true,
+                soloCoverPage = state.spreadSoloCoverPage,
             )
             val atEnd = isSpreadAtEnd(state.pages.size, state.currentPageIndex, mode, nextSpreads)
             state.copy(
@@ -941,8 +982,12 @@ class ReaderViewModel @Inject constructor(
                 cropBorders = enabled,
                 cropGeneration = it.cropGeneration + 1,
                 dimensionsByPage = emptyMap(),
+                cropRectsByPage = emptyMap(),
+                pageVisualHashes = emptyMap(),
+                autoOffsetSuggestion = null,
             )
         }
+        viewModelScope.launch { smartPanelEngine.clearCache() }
         pipeline?.prefetchAround(_uiState.value.currentPageIndex, radius = 2, sliceForWebtoon = _uiState.value.readingMode.isVertical)
         viewModelScope.launch { preferencesRepository.setCropBorders(enabled) }
     }
@@ -1176,7 +1221,14 @@ class ReaderViewModel @Inject constructor(
     }
 
     fun onReaderSessionPaused() {
+        val state = _uiState.value
+        val finishedNow = finishedIssueRecordedInSession
+        val activeWorkId = state.workId
+        val activeSrcId = activeSourceId
         viewModelScope.launch {
+            if (finishedNow && activeWorkId.isNotBlank() && !state.incognitoMode) {
+                triggerAutoCleanupIfRead(workId = activeWorkId, sourceId = activeSrcId)
+            }
             if (notesDao.getActiveParty() != null) {
                 notesSyncCoordinator.syncOnSessionEnd()
             }
@@ -1187,7 +1239,7 @@ class ReaderViewModel @Inject constructor(
         if (_uiState.value.pageVisualHashes.containsKey(pageIndex)) return
         val bmp = page.slices.firstOrNull() ?: return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
-            val hash = runCatching { pageVisualHasher.computeFullPageDHash(bmp) }.getOrNull() ?: return@launch
+            val hash = runCatching { pageVisualHasher.computeFullPageDHashOrNull(bmp) }.getOrNull() ?: return@launch
             _uiState.update { st ->
                 val updatedHashes = st.pageVisualHashes + (pageIndex to hash)
                 var suggestion: Int? = st.autoOffsetSuggestion
@@ -1215,7 +1267,9 @@ class ReaderViewModel @Inject constructor(
     ) {
         val st = _uiState.value
         val now = System.currentTimeMillis()
-        val clamped = PageImageRectMapper.clampStickyPosition(xNorm, yNorm)
+        val cropRect = st.cropRectsByPage[pageIndex] ?: NormalizedCropRect()
+        val (rawX, rawY) = cropRect.toUncropped(xNorm, yNorm)
+        val clamped = PageImageRectMapper.clampStickyPosition(rawX, rawY)
         val partyId = st.activePartyId ?: "local-party"
         val noteId = UUID.randomUUID().toString()
         val slug = activeComicSlug.ifBlank {
@@ -1227,7 +1281,7 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val decoded = pipeline?.let { runCatching { it.loadPage(pageIndex, sliceForWebtoon = false) }.getOrNull() }
             val bmp = decoded?.slices?.firstOrNull()
-            val pageHash = bmp?.let { runCatching { pageVisualHasher.computeFullPageDHash(it) }.getOrNull() }
+            val pageHash = bmp?.let { runCatching { pageVisualHasher.computeFullPageDHashOrNull(it) }.getOrNull() }
             val patchHash = bmp?.let { runCatching { pageVisualHasher.computePatchDHash(it, clamped.x, clamped.y) }.getOrNull() }
 
             val entity = PageNoteEntity(
@@ -1439,10 +1493,10 @@ fun ReaderScreen(
     val mlModelStatus by viewModel.mlModelStatus.collectAsStateWithLifecycle()
     var showHud by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
-    var webtoonAutoScrollActive by remember(entryId) { mutableStateOf(false) }
-    var placingStickyMode by remember(entryId) { mutableStateOf(false) }
-    var pendingStickyDraft by remember { mutableStateOf<Triple<Int, Float, Float>?>(null) }
-    var activeNoteThreadId by remember(highlightNoteId) { mutableStateOf(highlightNoteId) }
+    var webtoonAutoScrollActive by remember(state.activeEntryId) { mutableStateOf(false) }
+    var placingStickyMode by remember(state.activeEntryId) { mutableStateOf(false) }
+    var pendingStickyDraft by remember(state.activeEntryId) { mutableStateOf<Triple<Int, Float, Float>?>(null) }
+    var activeNoteThreadId by remember(state.activeEntryId, state.highlightNoteId) { mutableStateOf(state.highlightNoteId) }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -1613,11 +1667,13 @@ fun ReaderScreen(
                 SmartPanelGuidedReader(
                     pageCount = state.pages.size,
                     currentPageIndex = state.currentPageIndex,
+                    initialPanelIndex = state.initialPanelIndex,
                     isRtl = state.readingMode.isRtl,
                     tapZoneMode = state.tapZoneMode,
                     cropGeneration = state.cropGeneration,
                     colorFilter = effectiveColorFilter.toComposeColorFilter(),
                     showFloatingPill = !showHud && !state.showEndOfIssueBanner,
+                    hardwareStepEvents = viewModel.smartPanelStepEvents,
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
@@ -2002,7 +2058,7 @@ fun ReaderScreen(
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                            } else if (state.pageCurlEnabled && !state.readingMode.isVertical) {
+                            } else if (effectivePageCurl && !state.readingMode.isVertical) {
                                 Text(
                                     text = "AGSL Curl Active",
                                     style = MaterialTheme.typography.labelSmall,
@@ -2555,8 +2611,12 @@ private fun PagedSpreadReader(
     val scope = rememberCoroutineScope()
     val curlProgress = remember { Animatable(0f) }
     var isAnimatingCurl by remember { mutableStateOf(false) }
-    var targetZoom by remember(currentSpreadIdx) { mutableFloatStateOf(1f) }
-    var panOffset by remember(currentSpreadIdx) { mutableStateOf(Offset.Zero) }
+    var targetZoom by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(currentSpreadIdx) {
+        targetZoom = 1f
+        panOffset = Offset.Zero
+    }
     val animatedZoom by animateFloatAsState(
         targetValue = targetZoom,
         animationSpec = if (eInkModeEnabled) tween(0) else spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessHigh),
@@ -2872,12 +2932,17 @@ private fun SpreadContentView(
                         )
                         val pageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == pageIdx }
                         if (pageNotes.isNotEmpty()) {
+                            val cropRect = s.page.cropRect
                             val (matched, unmatched) = pageNotes.partition { t ->
                                 val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
-                                alignment !is VisualAlignmentResult.Unmatched
+                                alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
+                            }
+                            val displayMatched = if (cropRect.isUncropped) matched else matched.map { t ->
+                                val (cx, cy) = cropRect.toCropped(t.note.xNorm, t.note.yNorm)
+                                t.copy(note = t.note.copy(xNorm = cx.coerceIn(0f, 1f), yNorm = cy.coerceIn(0f, 1f)))
                             }
                             ReaderNotesOverlay(
-                                threads = matched,
+                                threads = displayMatched,
                                 unmatchedThreads = unmatched,
                                 visibilityMode = visibilityMode,
                                 myAuthorId = myAuthorId,
@@ -2885,7 +2950,10 @@ private fun SpreadContentView(
                                 imageHeight = bmp.height,
                                 highlightedNoteId = highlightNoteId,
                                 onOpenThread = onOpenThread,
-                                onMoveNote = onMoveNote,
+                                onMoveNote = { id, nx, ny ->
+                                    val (ux, uy) = cropRect.toUncropped(nx, ny)
+                                    onMoveNote(id, ux, uy)
+                                },
                             )
                         }
                     }
@@ -3034,8 +3102,8 @@ private fun WebtoonVerticalReader(
                                 containerWidth = size.width.toFloat(),
                                 itemOffsetY = hitItem.offset.toFloat(),
                                 itemHeightPx = hitItem.size.toFloat(),
-                                scale = 1f,
-                                translationX = 0f,
+                                scale = latestZoomScale,
+                                translationX = latestPanX,
                             )
                             latestOnLongPressCreate(hitItem.index, pt.x, pt.y)
                         }
@@ -3052,8 +3120,8 @@ private fun WebtoonVerticalReader(
                                     containerWidth = size.width.toFloat(),
                                     itemOffsetY = hitItem.offset.toFloat(),
                                     itemHeightPx = hitItem.size.toFloat(),
-                                    scale = 1f,
-                                    translationX = 0f,
+                                    scale = latestZoomScale,
+                                    translationX = latestPanX,
                                 )
                                 latestOnPlaceStickyNote(hitItem.index, pt.x, pt.y)
                             }
@@ -3115,7 +3183,7 @@ private fun WebtoonVerticalReader(
                         if (pageNotes.isNotEmpty()) {
                             val (matched, unmatched) = pageNotes.partition { t ->
                                 val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
-                                alignment !is VisualAlignmentResult.Unmatched
+                                alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
                             }
                             ReaderNotesOverlay(
                                 threads = matched,
@@ -3170,11 +3238,13 @@ private fun WebtoonVerticalReader(
 private fun SmartPanelGuidedReader(
     pageCount: Int,
     currentPageIndex: Int,
+    initialPanelIndex: Int = 0,
     isRtl: Boolean,
     tapZoneMode: ReaderTapZoneMode,
     cropGeneration: Int,
     colorFilter: ColorFilter?,
     showFloatingPill: Boolean,
+    hardwareStepEvents: SharedFlow<Int>? = null,
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
@@ -3190,7 +3260,7 @@ private fun SmartPanelGuidedReader(
     loadPage: suspend (Int) -> DecodedPage?,
     loadPanels: suspend (Int, DecodedPage, Boolean) -> List<PanelBox>,
     onPageSelected: (Int) -> Unit,
-    onPanelChanged: (panelIndex: Int, totalPanels: Int) -> Unit,
+    onPanelChanged: (panelIndex: Int, totalPanels: Int, allowCompletion: Boolean) -> Unit,
     onToggleHud: () -> Unit,
 ) {
     var retryToken by remember(currentPageIndex, cropGeneration) { mutableIntStateOf(0) }
@@ -3199,13 +3269,19 @@ private fun SmartPanelGuidedReader(
     }
     var panels by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableStateOf<List<PanelBox>>(emptyList()) }
     var panelsLoadedForPage by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(-1) }
-    var stopIndex by remember(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(0) }
+    var stopIndex by rememberSaveable(currentPageIndex, isRtl, cropGeneration, retryToken) { mutableIntStateOf(0) }
+    var lastStablePanelIndex by rememberSaveable(currentPageIndex) { mutableIntStateOf(-1) }
+    var consumedInitialPanel by remember { mutableStateOf(false) }
     var startAtLastPanel by remember { mutableStateOf(false) }
     var manualOverview by remember(currentPageIndex) { mutableStateOf(false) }
     var mapJumpPanelIndex by remember(currentPageIndex) { mutableStateOf<Int?>(null) }
     var showPanelMapOverlay by remember { mutableStateOf(false) }
-    var manualZoom by remember(currentPageIndex, stopIndex, mapJumpPanelIndex) { mutableFloatStateOf(1f) }
-    var manualPan by remember(currentPageIndex, stopIndex, mapJumpPanelIndex) { mutableStateOf(Offset.Zero) }
+    var manualZoom by remember { mutableFloatStateOf(1f) }
+    var manualPan by remember { mutableStateOf(Offset.Zero) }
+    LaunchedEffect(currentPageIndex, stopIndex, mapJumpPanelIndex) {
+        manualZoom = 1f
+        manualPan = Offset.Zero
+    }
     var lastSnappedPage by remember { mutableIntStateOf(-1) }
     val scaleAnim = remember { Animatable(1f) }
     val txAnim = remember { Animatable(0f) }
@@ -3282,17 +3358,39 @@ private fun SmartPanelGuidedReader(
             )
         }
 
+        var lastViewportKey by remember(currentPageIndex) { mutableStateOf(viewW.toInt() to viewH.toInt()) }
         LaunchedEffect(panelsLoadedForPage, currentPageIndex, stops) {
             if (panelsLoadedForPage != currentPageIndex) return@LaunchedEffect
-            if (startAtLastPanel) {
-                stopIndex = stops.lastIndex
-                manualOverview = false
-                mapJumpPanelIndex = null
-                startAtLastPanel = false
-            } else {
-                stopIndex = stopIndex.coerceIn(0, stops.lastIndex)
+            val curVp = viewW.toInt() to viewH.toInt()
+            val isResize = curVp != lastViewportKey
+            lastViewportKey = curVp
+            when {
+                startAtLastPanel -> {
+                    stopIndex = stops.lastIndex
+                    manualOverview = false
+                    mapJumpPanelIndex = null
+                    startAtLastPanel = false
+                }
+                !consumedInitialPanel && initialPanelIndex > 0 -> {
+                    consumedInitialPanel = true
+                    stopIndex = initialPanelIndex.coerceIn(0, stops.lastIndex)
+                }
+                isResize && lastStablePanelIndex >= 0 -> {
+                    val exact = stops.indexOfFirst { it.panelIndex == lastStablePanelIndex }
+                    val nearest = stops.indexOfLast { it.panelIndex <= lastStablePanelIndex }
+                    stopIndex = when {
+                        exact >= 0 -> exact
+                        nearest >= 0 -> nearest
+                        else -> stopIndex.coerceIn(0, stops.lastIndex)
+                    }
+                }
+                else -> {
+                    consumedInitialPanel = true
+                    stopIndex = stopIndex.coerceIn(0, stops.lastIndex)
+                }
             }
-            onPanelChanged(stopIndex, stops.size)
+            lastStablePanelIndex = stops.getOrNull(stopIndex)?.panelIndex ?: -1
+            onPanelChanged(stopIndex, stops.size, !isResize)
         }
 
         val latestCurrentPageIndex by rememberUpdatedState(currentPageIndex)
@@ -3325,7 +3423,8 @@ private fun SmartPanelGuidedReader(
             when (res) {
                 is SmartPanelStepResult.MoveStop -> {
                     stopIndex = res.stopIndex
-                    latestOnPanelChanged(res.stopIndex, latestStops.size)
+                    lastStablePanelIndex = latestStops.getOrNull(res.stopIndex)?.panelIndex ?: -1
+                    latestOnPanelChanged(res.stopIndex, latestStops.size, true)
                 }
                 is SmartPanelStepResult.ChangePage -> {
                     startAtLastPanel = res.startAtLastStop
@@ -3364,7 +3463,7 @@ private fun SmartPanelGuidedReader(
                 mapJumpPanelIndex = null
                 if (nextStopIdx >= 0) {
                     stopIndex = nextStopIdx
-                    latestOnPanelChanged(nextStopIdx, latestStops.size)
+                    latestOnPanelChanged(nextStopIdx, latestStops.size, true)
                 } else if (latestCurrentPageIndex + 1 < latestPageCount) {
                     startAtLastPanel = false
                     latestOnPageSelected(latestCurrentPageIndex + 1)
@@ -3394,7 +3493,7 @@ private fun SmartPanelGuidedReader(
                 val prevStopIdx = latestStops.indexOfLast { it.panelIndex in 0 until jumped }
                 mapJumpPanelIndex = null
                 stopIndex = if (prevStopIdx >= 0) prevStopIdx else 0
-                latestOnPanelChanged(stopIndex, latestStops.size)
+                latestOnPanelChanged(stopIndex, latestStops.size, true)
                 return
             }
             manualOverview = false
@@ -3407,6 +3506,12 @@ private fun SmartPanelGuidedReader(
                     delta = -steps.coerceAtLeast(1),
                 ),
             )
+        }
+
+        LaunchedEffect(hardwareStepEvents) {
+            hardwareStepEvents?.collect { delta ->
+                if (delta > 0) stepForward(delta) else if (delta < 0) stepBackward(-delta)
+            }
         }
 
         val activeStop = stops.getOrNull(stopIndex) ?: SmartPanelStop.FullPageOverview
@@ -3545,9 +3650,11 @@ private fun SmartPanelGuidedReader(
                                     val matchingStopIdx = latestStops.indexOfFirst { it.panelIndex == hitIdx }
                                     if (matchingStopIdx >= 0) {
                                         stopIndex = matchingStopIdx
+                                        lastStablePanelIndex = hitIdx
                                         mapJumpPanelIndex = null
-                                        latestOnPanelChanged(matchingStopIdx, latestStops.size)
+                                        latestOnPanelChanged(matchingStopIdx, latestStops.size, true)
                                     } else {
+                                        lastStablePanelIndex = hitIdx
                                         mapJumpPanelIndex = hitIdx
                                     }
                                     showPanelMapOverlay = false
@@ -3645,12 +3752,17 @@ private fun SmartPanelGuidedReader(
                 )
                 val panelPageNotes = noteThreads.filter { (it.note.pageIndex + notePageOffset) == currentPageIndex }
                 if (panelPageNotes.isNotEmpty()) {
+                    val cropRect = (loadedState as PageDecodeState.Loaded).page.cropRect
                     val (matched, unmatched) = panelPageNotes.partition { t ->
                         val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, currentPageIndex, pageVisualHashes)
-                        alignment !is VisualAlignmentResult.Unmatched
+                        alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
+                    }
+                    val displayMatched = if (cropRect.isUncropped) matched else matched.map { t ->
+                        val (cx, cy) = cropRect.toCropped(t.note.xNorm, t.note.yNorm)
+                        t.copy(note = t.note.copy(xNorm = cx.coerceIn(0f, 1f), yNorm = cy.coerceIn(0f, 1f)))
                     }
                     ReaderNotesOverlay(
-                        threads = matched,
+                        threads = displayMatched,
                         unmatchedThreads = unmatched,
                         visibilityMode = visibilityMode,
                         myAuthorId = myAuthorId,
@@ -3658,7 +3770,10 @@ private fun SmartPanelGuidedReader(
                         imageHeight = bmp.height,
                         highlightedNoteId = highlightNoteId,
                         onOpenThread = onOpenThread,
-                        onMoveNote = onMoveNote,
+                        onMoveNote = { id, nx, ny ->
+                            val (ux, uy) = cropRect.toUncropped(nx, ny)
+                            onMoveNote(id, ux, uy)
+                        },
                     )
                 }
                 // Interactive Panel Map Overlay: draws numbered detected bounding boxes over full page!

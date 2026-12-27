@@ -250,6 +250,23 @@ class KomnibusSyncManager @Inject constructor(
         )
     }
 
+    private suspend fun exportLocalWifiSnapshot(): KomnibusSyncSnapshot {
+        val prefs = preferencesRepository.preferences.first()
+        val ghCfg = if (prefs.githubSyncRepo.isNotBlank() && prefs.githubSyncToken.isNotBlank()) {
+            SyncedGitHubSyncConfig(
+                repo = prefs.githubSyncRepo,
+                token = prefs.githubSyncToken,
+                subfolder = prefs.githubSyncSubfolder,
+                autoEnabled = prefs.githubSyncAutoEnabled,
+            )
+        } else {
+            null
+        }
+        return exportLocalSnapshot(includePartyTokens = true)
+            .withoutHiddenLockedShelves(prefs.lockedShelves)
+            .copy(localWifiGitHubSyncConfig = ghCfg)
+    }
+
     suspend fun exportCrossDeviceSnapshot(): KomnibusSyncSnapshot {
         val prefs = preferencesRepository.preferences.first()
         return exportLocalSnapshot(includePartyTokens = false)
@@ -276,9 +293,34 @@ class KomnibusSyncManager @Inject constructor(
         val targetRepo = (ownerRepo ?: prefs.githubSyncRepo).trim()
         val targetToken = (token ?: prefs.githubSyncToken).trim()
         val targetFolder = (subfolder ?: prefs.githubSyncSubfolder).trim().ifBlank { "komnibus-sync" }
-        val local = exportCrossDeviceSnapshot()
+        val localBase = exportCrossDeviceSnapshot()
+        val encryptedTokens = if (targetToken.isNotBlank()) {
+            notesDao.getAllParties()
+                .filter { it.githubToken.isNotBlank() }
+                .associate { party ->
+                    val key = SyncSecretCrypto.derivePartyTokenKey(targetToken, party.partyId)
+                    party.partyId to SyncSecretCrypto.encryptString(party.githubToken, key, aad = party.partyId)
+                }
+        } else {
+            emptyMap()
+        }
+        val local = localBase.copy(encryptedPartyTokens = encryptedTokens)
         gitHubCrossDeviceSyncClient.syncSnapshot(targetRepo, targetToken, targetFolder, local).map { merged ->
-            persistSnapshot(merged)
+            val restoredParties = merged.notesParties.map { party ->
+                if (party.githubToken.isNotBlank()) {
+                    party
+                } else {
+                    val envelope = merged.encryptedPartyTokens[party.partyId].orEmpty()
+                    val decrypted = if (envelope.isNotBlank() && targetToken.isNotBlank()) {
+                        val key = SyncSecretCrypto.derivePartyTokenKey(targetToken, party.partyId)
+                        SyncSecretCrypto.decryptString(envelope, key, aad = party.partyId).orEmpty()
+                    } else {
+                        ""
+                    }
+                    party.copy(githubToken = decrypted)
+                }
+            }
+            persistSnapshot(merged.copy(notesParties = restoredParties))
             preferencesRepository.markGitHubSynced(System.currentTimeMillis())
             SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
         }
@@ -286,17 +328,37 @@ class KomnibusSyncManager @Inject constructor(
 
     suspend fun syncWithLocalWifiQr(qrPayload: String): Result<SyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val endpoint = LocalWifiSyncServer.parseQrEndpoint(qrPayload)
+            val parsed = LocalWifiSyncServer.parseQr(qrPayload)
                 ?: error("Invalid Komnibus Wi-Fi sync QR code.")
-            val local = exportCrossDeviceSnapshot()
-            val bodyJson = json.encodeToString(local)
-            val req = Request.Builder()
-                .url(endpoint)
-                .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                .build()
-            val merged = okHttpClient.newCall(req).execute().use { resp ->
-                check(resp.isSuccessful) { "Wi-Fi sync failed: HTTP ${resp.code}" }
-                json.decodeFromString<KomnibusSyncSnapshot>(resp.body?.string().orEmpty())
+            val sessionKey = parsed.sessionKey
+            val merged = if (sessionKey != null) {
+                val local = exportLocalWifiSnapshot()
+                val encryptedBody = SyncSecretCrypto.encryptBytes(
+                    json.encodeToString(local).toByteArray(Charsets.UTF_8),
+                    sessionKey,
+                )
+                val req = Request.Builder()
+                    .url(parsed.endpointUrl)
+                    .post(encryptedBody.toRequestBody("application/octet-stream".toMediaType()))
+                    .build()
+                okHttpClient.newCall(req).execute().use { resp ->
+                    check(resp.isSuccessful) { "Wi-Fi sync failed: HTTP ${resp.code}" }
+                    val respBytes = resp.body?.bytes() ?: ByteArray(0)
+                    val plainBytes = SyncSecretCrypto.decryptBytes(respBytes, sessionKey)
+                        ?: error("Wi-Fi sync decryption failed.")
+                    json.decodeFromString<KomnibusSyncSnapshot>(String(plainBytes, Charsets.UTF_8))
+                }
+            } else {
+                val local = exportCrossDeviceSnapshot()
+                val bodyJson = json.encodeToString(local)
+                val req = Request.Builder()
+                    .url(parsed.endpointUrl)
+                    .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+                okHttpClient.newCall(req).execute().use { resp ->
+                    check(resp.isSuccessful) { "Wi-Fi sync failed: HTTP ${resp.code}" }
+                    json.decodeFromString<KomnibusSyncSnapshot>(resp.body?.string().orEmpty())
+                }
             }
             persistSnapshot(merged)
             SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
@@ -304,7 +366,7 @@ class KomnibusSyncManager @Inject constructor(
     }
 
     suspend fun startLocalWifiSyncHost(): Result<ActiveWifiSyncSession> {
-        val hostSnap = exportCrossDeviceSnapshot()
+        val hostSnap = exportLocalWifiSnapshot()
         return LocalWifiSyncServer.startOneShot(
             hostSnapshotProvider = { hostSnap },
             onMerged = { merged ->
@@ -695,5 +757,17 @@ class KomnibusSyncManager @Inject constructor(
         if (snapshot.metadataOverrides.isNotEmpty()) {
             metadataOverrideStore.mergeAll(snapshot.metadataOverrides)
         }
+        snapshot.localWifiGitHubSyncConfig
+            ?.takeIf { it.repo.isNotBlank() && it.token.isNotBlank() }
+            ?.let { cfg ->
+                if (currentPrefs.githubSyncRepo.isBlank() || currentPrefs.githubSyncToken.isBlank()) {
+                    preferencesRepository.saveGitHubSyncConfig(
+                        repo = cfg.repo,
+                        token = cfg.token,
+                        subfolder = cfg.subfolder,
+                        autoEnabled = cfg.autoEnabled,
+                    )
+                }
+            }
     }
 }

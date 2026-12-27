@@ -17,11 +17,18 @@ object CoverAndSplashClassifier {
         pageIndex: Int,
         isDoubleSpread: Boolean,
         bubbleCount: Int,
+        fromCvFallback: Boolean = false,
     ): Boolean {
-        if (isDoubleSpread) return false
         if (panels.isEmpty()) return true
+        if (isDoubleSpread) {
+            // Wraparound double-page front cover (page 0, silent, dominant box covering >=72% of spread)
+            return pageIndex == 0 &&
+                bubbleCount == 0 &&
+                panels.size <= 3 &&
+                panels.maxOf { area(it) } >= 0.72f
+        }
         if (panels.size == 1) {
-            return pageIndex == 0 || bubbleCount == 0 || area(panels[0]) >= 0.55f
+            return pageIndex == 0 || area(panels[0]) >= 0.55f
         }
 
         val dominant = panels.maxBy { area(it) }
@@ -37,6 +44,8 @@ object CoverAndSplashClassifier {
 
         // Remaining rules apply only when no speech bubbles were detected (silent covers, credits, variants).
         if (bubbleCount > 0) return false
+        // CV fallback has no speech-bubble detector, so never collapse multi-panel interior pages.
+        if (fromCvFallback && pageIndex > 0 && panels.size >= 3) return false
 
         val othersAreCreditsOrDecorations = panels.all { box ->
             box === dominant || isDecorativeOrCreditBox(box, dominant)
@@ -58,7 +67,7 @@ object CoverAndSplashClassifier {
         }
 
         // Rule 4: Minimalist title / creator credits / indicia page with sparse small boxes.
-        if (panels.size <= 3 && totalArea < 0.35f && maxArea < 0.28f) {
+        if (panels.size <= 2 && totalArea < 0.28f && maxArea < 0.24f) {
             return true
         }
 
@@ -70,8 +79,8 @@ object CoverAndSplashClassifier {
         val overlapWithDom = intersectionArea(box, dominant) / boxArea.coerceAtLeast(1e-6f)
         // 1. Mostly overlapping/inside the dominant cover art (artist credit box, badge, barcode, logo).
         if (overlapWithDom >= 0.45f) return true
-        // 2. Small corner/credit/barcode/logo box.
-        if (boxArea < 0.14f) return true
+        // 2. Small corner/credit/barcode/logo box (tightened so ~10-13% reaction panels aren't suppressed).
+        if (boxArea < 0.085f) return true
         // 3. Thin top/bottom masthead or creator-credits banner strip.
         if (box.height <= 0.22f && (box.bottom <= 0.28f || box.top >= 0.72f)) return true
         return false

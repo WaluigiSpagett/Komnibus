@@ -503,6 +503,31 @@ class NotesPartyViewModel @Inject constructor(
         }
     }
 
+    fun updatePartyToken(rawTokenOrInvite: String) {
+        viewModelScope.launch {
+            val party = notesDao.getActiveParty() ?: return@launch
+            val trimmed = rawTokenOrInvite.trim()
+            val inviteToken = PartyQrCodec.decodeInviteUri(trimmed).getOrNull()?.token?.trim().orEmpty()
+            val resolvedToken = inviteToken.ifBlank { trimmed }
+            if (resolvedToken.isBlank()) {
+                statusFlow.value = "Paste a valid GitHub fine-grained token or scan a Party QR."
+                return@launch
+            }
+            busyFlow.value = true
+            statusFlow.value = "Updating GitHub token & syncing…"
+            notesDao.updatePartyToken(party.partyId, resolvedToken)
+            syncCoordinator.clearRosterCache()
+            syncCoordinator.syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = false)
+                .onSuccess { r ->
+                    statusFlow.value = "Token updated! Pulled ${r.pulledFiles}, pushed ${r.pushedFiles} file(s)."
+                }
+                .onFailure { err ->
+                    statusFlow.value = err.message ?: "Token saved, but sync failed."
+                }
+            busyFlow.value = false
+        }
+    }
+
     fun leaveParty() {
         viewModelScope.launch {
             notesDao.deactivateAllParties()

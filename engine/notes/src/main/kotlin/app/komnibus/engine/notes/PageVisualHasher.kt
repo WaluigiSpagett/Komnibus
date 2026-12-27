@@ -25,6 +25,30 @@ class PageVisualHasher @Inject constructor() {
     fun computeFullPageDHash(bitmap: Bitmap): Long =
         computeRegionDHash(bitmap, 0f, 0f, 1f, 1f)
 
+    /**
+     * Returns `null` for nearly uniform/blank solid-color pages (`maxLuma - minLuma < 8`)
+     * so blank pages never anchor false ±1/±2 edition shifts.
+     */
+    fun computeFullPageDHashOrNull(bitmap: Bitmap): Long? {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 1 || h <= 1) return null
+        val grid = IntArray(GRID_W * GRID_H)
+        for (gy in 0 until GRID_H) {
+            val py = ((gy.toFloat() / (GRID_H - 1)) * (h - 1)).roundToInt().coerceIn(0, h - 1)
+            for (gx in 0 until GRID_W) {
+                val px = ((gx.toFloat() / (GRID_W - 1)) * (w - 1)).roundToInt().coerceIn(0, w - 1)
+                val color = bitmap.getPixel(px, py)
+                val r = (color shr 16) and 0xFF
+                val g = (color shr 8) and 0xFF
+                val b = color and 0xFF
+                grid[gy * GRID_W + gx] = (r * 299 + g * 587 + b * 114) / 1000
+            }
+        }
+        if (isFlatLuma(grid)) return null
+        return computeDHashFromLuma(GRID_W, GRID_H, grid)
+    }
+
     fun computePatchDHash(
         bitmap: Bitmap,
         xNorm: Float,
@@ -98,6 +122,17 @@ class PageVisualHasher @Inject constructor() {
                 }
             }
             return hash
+        }
+
+        fun isFlatLuma(luma: IntArray, minSpread: Int = 8): Boolean {
+            if (luma.isEmpty()) return true
+            var minV = Int.MAX_VALUE
+            var maxV = Int.MIN_VALUE
+            for (v in luma) {
+                if (v < minV) minV = v
+                if (v > maxV) maxV = v
+            }
+            return (maxV - minV) < minSpread
         }
 
         fun hammingDistance(a: Long, b: Long): Int = java.lang.Long.bitCount(a xor b)

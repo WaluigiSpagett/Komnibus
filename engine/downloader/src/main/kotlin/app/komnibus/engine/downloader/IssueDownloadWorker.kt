@@ -265,12 +265,20 @@ class KomnibusDownloadManager @Inject constructor(
         val worksById = runCatching { workDao.getAll().associateBy { it.id } }.getOrDefault(emptyMap())
         val notedTokens = activeNotes.flatMap { listOfNotNull(it.comicSlug, it.canonicalIssueKey, it.fileFingerprint) }.toSet()
         val trailingNumRegex = Regex("(\\d+(?:\\.\\d+)?)\\s*$")
+        val yearSuffixRegex = Regex("\\s*\\((?:19|20)\\d{2}\\)\\s*$")
+        val volSuffixRegex = Regex("\\s*(?:vol(?:ume)?\\.?\\s*\\d+)\\s*$", RegexOption.IGNORE_CASE)
+        val nonAlnumRegex = Regex("[^a-z0-9]+")
+        fun normSeries(raw: String): String = raw.trim().lowercase()
+            .let { yearSuffixRegex.replace(it, "") }
+            .let { volSuffixRegex.replace(it, "") }
+            .removePrefix("the ").removePrefix("a ").removePrefix("an ")
+            .let { nonAlnumRegex.replace(it, " ").trim() }
 
         return entries.filter { entry ->
             if (entry.id in notedTokens) return@filter true
-            val workTitle = worksById[entry.workId]?.title?.trim()?.lowercase() ?: return@filter false
+            val workTitle = worksById[entry.workId]?.title?.let(::normSeries) ?: return@filter false
             activeNotes.any { note ->
-                val noteSeries = note.seriesTitle.trim().lowercase()
+                val noteSeries = normSeries(note.seriesTitle)
                 if (noteSeries.isBlank() || noteSeries != workTitle) return@any false
                 if (note.issueLabel.equals(entry.title, ignoreCase = true)) return@any true
                 val entryNum = entry.number ?: return@any false

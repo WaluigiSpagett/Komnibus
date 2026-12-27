@@ -1470,6 +1470,7 @@ fun HomeScreen(
             onJoinParty = notesPartyViewModel::joinParty,
             onRejoinParty = notesPartyViewModel::rejoinParty,
             onSyncNow = notesPartyViewModel::syncNow,
+            onUpdatePartyToken = notesPartyViewModel::updatePartyToken,
             onTogglePartyAlerts = notesPartyViewModel::setPartyAlertsEnabled,
             onPermissionResult = { notesPartyViewModel.refreshNotificationPermission() },
             onSendTestAlert = notesPartyViewModel::sendTestPartyAlert,

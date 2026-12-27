@@ -24,6 +24,7 @@ data class DecodedPage(
     val pageIndex: Int,
     val slices: List<Bitmap>,
     val dimensions: PageDimensions,
+    val cropRect: NormalizedCropRect = NormalizedCropRect(),
 )
 
 /**
@@ -190,12 +191,12 @@ class PageBitmapPipeline(
         }
 
         val rawDecoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
-        val full = if (cropBorders && !sliceForWebtoon) {
-            PageMarginCropper.cropBitmap(rawDecoded).also { cropped ->
+        val (full, cropRect) = if (cropBorders && !sliceForWebtoon) {
+            PageMarginCropper.cropBitmapWithRect(rawDecoded).also { (cropped, _) ->
                 if (cropped !== rawDecoded) rawDecoded.recycle()
             }
         } else {
-            rawDecoded
+            rawDecoded to NormalizedCropRect()
         }
         val dims = PageDimensions(width = full.width, height = full.height)
 
@@ -206,7 +207,7 @@ class PageBitmapPipeline(
         } else {
             listOf(full)
         }
-        return DecodedPage(pageIndex = pageIndex, slices = slices, dimensions = dims)
+        return DecodedPage(pageIndex = pageIndex, slices = slices, dimensions = dims, cropRect = cropRect)
     }
 
     private fun decodeTallRegions(

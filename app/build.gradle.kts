@@ -15,8 +15,8 @@ android {
         applicationId = "app.komnibus"
         minSdk = 33
         targetSdk = 36
-        versionCode = 22
-        versionName = "1.3.3"
+        versionCode = 23
+        versionName = "1.3.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

@@ -46,4 +46,12 @@ class TitleAndIssueMatcherTest {
         assertTrue(TitleAndIssueMatcher.issueMatches("Batman Annual", null, "Annual"))
         assertFalse(TitleAndIssueMatcher.issueMatches("Batman Annually", null, "Annual"))
     }
+
+    @Test
+    fun `does not mistake four digit years in titles for issue numbers`() {
+        assertEquals(null, TitleAndIssueMatcher.parseNumericIssue("2024 Annual"))
+        assertEquals(null, TitleAndIssueMatcher.parseNumericIssue("Blade Runner 2049"))
+        assertEquals(1f, TitleAndIssueMatcher.parseNumericIssue("Blade Runner 2049 #1"))
+        assertEquals(2024f, TitleAndIssueMatcher.parseNumericIssue("2024"))
+    }
 }

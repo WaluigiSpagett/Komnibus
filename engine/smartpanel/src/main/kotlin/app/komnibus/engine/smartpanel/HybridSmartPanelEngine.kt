@@ -79,24 +79,32 @@ class HybridSmartPanelEngine @Inject constructor(
         pageIndex: Int,
         bitmap: Bitmap,
         isRtl: Boolean,
+        cropBorders: Boolean = false,
     ): List<PanelBox> = withContext(Dispatchers.Default) {
-        val cacheKey = if (isRtl) "${entryId}:rtl" else "${entryId}:ltr"
+        val cacheKey = "${entryId}:${if (isRtl) "rtl" else "ltr"}:${if (cropBorders) "crop" else "raw"}"
 
         val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
         val mlActive = mlEnabled && mlDetector.isModelInstalled
 
-        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v4.3 neural / pre-v3.2 CV cache entries)
+        // 1. SQLite cache hit (respects ML toggle, crop state & auto-upgrades legacy pre-v4.4 / pre-v3.3 cache entries)
         panelCacheDao.getPanels(cacheKey, pageIndex)
             ?.takeIf { cached ->
                 cached.panels.isNotEmpty() && when {
                     cached.detectorVersion == "sidecar-v1" -> true
-                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v4.3")
-                    else -> cached.detectorVersion.startsWith("cv-v3.2") || cached.detectorVersion == "fallback-quadrant"
+                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v4.4")
+                    else -> cached.detectorVersion.startsWith("cv-v3.3") || cached.detectorVersion == "fallback-quadrant"
                 }
             }
             ?.let { return@withContext it.panels }
 
-        val isDoubleSpread = bitmap.width > bitmap.height * 1.15f
+        val aspect = bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()
+        val isUltraWideBanner = aspect > 2.20f
+        if (isUltraWideBanner) {
+            val bannerPanels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = 0.95f))
+            cachePanels(cacheKey, pageIndex, bannerPanels, if (mlActive) "onnx-yolo13n-v4.4-banner" else "cv-v3.3-banner")
+            return@withContext bannerPanels
+        }
+        val isDoubleSpread = aspect in 1.15f..2.20f
 
         // 2. Sidecar JSON override
         loadSidecarPanels(entryId, pageIndex, isRtl, isDoubleSpread)?.let { sidecarPanels ->
@@ -107,6 +115,15 @@ class HybridSmartPanelEngine @Inject constructor(
         // 3. Primary Neural Comic Panel + Speech-Bubble Detector + Hybrid Pixel-Gutter CV Refinement
         if (mlActive) {
             val rawMl = mlDetector.detectRawWithMetadata(bitmap)
+            val isWraparoundCover = isDoubleSpread &&
+                pageIndex == 0 &&
+                (rawMl?.bubbleCount ?: 0) == 0 &&
+                rawMl?.panels?.any { it.width * it.height >= 0.72f } == true
+            if (isWraparoundCover) {
+                val coverPanels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = rawMl?.avgConfidence ?: 0.95f))
+                cachePanels(cacheKey, pageIndex, coverPanels, "onnx-yolo13n-v4.4-cover")
+                return@withContext coverPanels
+            }
             val spreadHalfResult = if (isDoubleSpread && bitmap.width >= 128) {
                 detectCleanSpineDoubleSpread(bitmap, isRtl, rawMl)
             } else {
@@ -114,7 +131,7 @@ class HybridSmartPanelEngine @Inject constructor(
             }
             if (spreadHalfResult != null) {
                 val (ordered, _) = spreadHalfResult
-                cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.3-split")
+                cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.4-split")
                 return@withContext ordered
             }
 
@@ -134,11 +151,11 @@ class HybridSmartPanelEngine @Inject constructor(
                 )
                 if (isCoverOrNoZoom) {
                     val coverPanels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = rawMl.avgConfidence))
-                    cachePanels(cacheKey, pageIndex, coverPanels, "onnx-yolo13n-v4.3-cover")
+                    cachePanels(cacheKey, pageIndex, coverPanels, "onnx-yolo13n-v4.4-cover")
                     return@withContext coverPanels
                 }
                 if (ordered.size >= 2) {
-                    cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.3")
+                    cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.4")
                     return@withContext ordered
                 }
             }
@@ -172,15 +189,16 @@ class HybridSmartPanelEngine @Inject constructor(
             pageIndex = pageIndex,
             isDoubleSpread = isDoubleSpread,
             bubbleCount = 0,
+            fromCvFallback = true,
         )
         val finalResult = when {
             cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 && !cvIsCoverOrNoZoom -> cvResult.copy(
-                detectorId = if (mlActive) "onnx-yolo13n-v4.3-cv-fallback" else "cv-v3.2",
+                detectorId = if (mlActive) "onnx-yolo13n-v4.4-cv-fallback" else "cv-v3.3",
             )
             pageIndex == 0 || cvIsCoverOrNoZoom || (mlActive && !isDoubleSpread) -> PanelDetectionResult(
                 panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = 0.9f)),
                 confidence = 0.9f,
-                detectorId = if (mlActive) "onnx-yolo13n-v4.3-cover" else "cv-v3.2-cover",
+                detectorId = if (mlActive) "onnx-yolo13n-v4.4-cover" else "cv-v3.3-cover",
             )
             else -> PanelDetectionResult(
                 panels = PanelOrderSorter.fallbackQuadrants(isDoubleSpread, isRtl),
@@ -322,8 +340,10 @@ class HybridSmartPanelEngine @Inject constructor(
         val largest = maxOf(bitmap.width, bitmap.height)
         if (largest <= maxEdge) return bitmap
         val scale = maxEdge.toFloat() / largest.toFloat()
-        val w = (bitmap.width * scale).toInt().coerceAtLeast(32)
-        val h = (bitmap.height * scale).toInt().coerceAtLeast(32)
+        val rawW = (bitmap.width * scale).toInt()
+        val rawH = (bitmap.height * scale).toInt()
+        val w = if (bitmap.width >= 32 && bitmap.height > bitmap.width * 6) rawW.coerceAtLeast(1) else rawW.coerceAtLeast(32)
+        val h = if (bitmap.height >= 32 && bitmap.width > bitmap.height * 6) rawH.coerceAtLeast(1) else rawH.coerceAtLeast(32)
         return Bitmap.createScaledBitmap(bitmap, w, h, true)
     }
 }

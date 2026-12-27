@@ -16,7 +16,7 @@ object CbzArchiveReader {
         ZipFile(archiveFile).use { zip ->
             val imageNames = zip.entries()
                 .asSequence()
-                .filter { !it.isDirectory && LocalFileRules.isSupportedImage(it.name) }
+                .filter { !it.isDirectory && LocalFileRules.isSupportedImage(it.name.replace('\\', '/')) }
                 .map { it.name }
                 .sortedWith(NaturalOrderComparator)
                 .toList()
@@ -34,7 +34,10 @@ object CbzArchiveReader {
         ZipFile(archiveFile).use { zip ->
             val entry = zip.entries()
                 .asSequence()
-                .firstOrNull { !it.isDirectory && it.name.substringAfterLast('/').equals("ComicInfo.xml", ignoreCase = true) }
+                .firstOrNull {
+                    !it.isDirectory &&
+                        it.name.replace('\\', '/').substringAfterLast('/').equals("ComicInfo.xml", ignoreCase = true)
+                }
                 ?: return null
             val bytes = zip.getInputStream(entry).use { readBounded(it, MAX_XML_BYTES) }
             ComicInfoParser.parse(ByteArrayInputStream(bytes))

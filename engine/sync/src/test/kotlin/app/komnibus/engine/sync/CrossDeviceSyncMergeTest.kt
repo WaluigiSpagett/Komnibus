@@ -113,4 +113,100 @@ class CrossDeviceSyncMergeTest {
             session.stop()
         }
     }
+
+    @Test
+    fun `LocalWifiSyncServer encrypted session preserves party tokens and GitHub sync config`() {
+        val hostParty = NotesPartyMembership(
+            partyId = "p1",
+            partyName = "Club",
+            repoOwner = "user",
+            repoName = "notes",
+            githubToken = "github_pat_party_live_123",
+            authorId = "a1",
+            displayName = "Alex",
+            pinColorHex = 0xFF38BDF8L,
+            createdAtEpochMs = 1000L,
+            rejoinCode = "READER-1234",
+        )
+        val hostSnap = KomnibusSyncSnapshot(
+            exportedAtEpochMs = 1000L,
+            works = listOf(Work("w1", "s", "k1", "Host Series", ComicFormat.WESTERN_COMIC)),
+            notesParties = listOf(hostParty),
+            localWifiGitHubSyncConfig = SyncedGitHubSyncConfig(
+                repo = "user/komnibus-sync",
+                token = "github_pat_sync_live_456",
+                subfolder = "komnibus-sync",
+                autoEnabled = true,
+            ),
+        )
+        val peerSnap = KomnibusSyncSnapshot(
+            exportedAtEpochMs = 2000L,
+            works = listOf(Work("w2", "s", "k2", "New Tablet Series", ComicFormat.MANGA)),
+        )
+
+        val session = LocalWifiSyncServer.startOneShot(
+            hostSnapshotProvider = { hostSnap },
+            onMerged = { },
+            bindAddressOverride = "127.0.0.1",
+        ).getOrThrow()
+
+        try {
+            val parsed = LocalWifiSyncServer.parseQr(session.qrPayload)
+            assertEquals(session.endpointUrl, parsed?.endpointUrl)
+            val key = parsed?.sessionKey
+            assertTrue(key != null && key.size == 32)
+
+            val encryptedReq = SyncSecretCrypto.encryptBytes(
+                json.encodeToString(peerSnap).toByteArray(Charsets.UTF_8),
+                key!!,
+            )
+            val client = OkHttpClient()
+            val req = Request.Builder()
+                .url(parsed.endpointUrl)
+                .post(encryptedReq.toRequestBody("application/octet-stream".toMediaType()))
+                .build()
+            val responseSnap = client.newCall(req).execute().use { resp ->
+                assertTrue(resp.isSuccessful)
+                val bodyBytes = resp.body!!.bytes()
+                assertTrue(SyncSecretCrypto.isEncryptedPayload(bodyBytes))
+                assertFalse(String(bodyBytes, Charsets.ISO_8859_1).contains("github_pat_"))
+                val plain = SyncSecretCrypto.decryptBytes(bodyBytes, key)!!
+                json.decodeFromString<KomnibusSyncSnapshot>(String(plain, Charsets.UTF_8))
+            }
+
+            assertEquals(2, responseSnap.works.size)
+            assertEquals("github_pat_party_live_123", responseSnap.notesParties.first().githubToken)
+            assertEquals("user/komnibus-sync", responseSnap.localWifiGitHubSyncConfig?.repo)
+            assertEquals("github_pat_sync_live_456", responseSnap.localWifiGitHubSyncConfig?.token)
+        } finally {
+            session.stop()
+        }
+    }
+
+    @Test
+    fun `sanitizedForRemoteSync strips raw tokens and wifi config while keeping encryptedPartyTokens`() {
+        val snap = KomnibusSyncSnapshot(
+            exportedAtEpochMs = 100L,
+            notesParties = listOf(
+                NotesPartyMembership(
+                    partyId = "p1",
+                    partyName = "Club",
+                    repoOwner = "user",
+                    repoName = "notes",
+                    githubToken = "github_pat_raw_token",
+                    authorId = "a1",
+                    displayName = "Alex",
+                    pinColorHex = 0xFF38BDF8L,
+                    createdAtEpochMs = 1000L,
+                    rejoinCode = "READER-1234",
+                ),
+            ),
+            encryptedPartyTokens = mapOf("p1" to "v1:iv:ct"),
+            localWifiGitHubSyncConfig = SyncedGitHubSyncConfig("user/sync", "github_pat_sync_raw"),
+        )
+        val sanitized = snap.sanitizedForRemoteSync()
+        assertEquals("", sanitized.notesParties.first().githubToken)
+        assertEquals(null, sanitized.localWifiGitHubSyncConfig)
+        assertEquals(mapOf("p1" to "v1:iv:ct"), sanitized.encryptedPartyTokens)
+    }
 }

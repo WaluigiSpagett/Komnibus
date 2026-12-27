@@ -15,6 +15,18 @@ import app.komnibus.core.model.Work
 import kotlinx.serialization.Serializable
 
 /**
+ * Cross-device GitHub sync credentials transferred ONLY over encrypted local Wi-Fi QR sessions.
+ * Always stripped by [KomnibusSyncSnapshot.sanitizedForRemoteSync] before cloud uploads.
+ */
+@Serializable
+data class SyncedGitHubSyncConfig(
+    val repo: String = "",
+    val token: String = "",
+    val subfolder: String = "komnibus-sync",
+    val autoEnabled: Boolean = false,
+)
+
+/**
  * Compact, device-independent Komnibus sync & backup snapshot (excludes heavy downloaded page binaries).
  */
 @Serializable
@@ -36,6 +48,8 @@ data class KomnibusSyncSnapshot(
     val workShelves: Map<String, Set<String>> = emptyMap(),
     val pageBookmarks: Map<String, Set<Int>> = emptyMap(),
     val metadataOverrides: Map<String, WorkMetadataOverride> = emptyMap(),
+    val encryptedPartyTokens: Map<String, String> = emptyMap(),
+    val localWifiGitHubSyncConfig: SyncedGitHubSyncConfig? = null,
 ) {
     /**
      * Strips locked hidden shelves and any work/entry/bookmark belonging to a locked shelf
@@ -78,9 +92,10 @@ data class KomnibusSyncSnapshot(
         )
     }
 
-    /** Strips raw GitHub tokens from party records before cross-device upload. */
+    /** Strips raw GitHub tokens and Wi-Fi-only sync creds before cross-device upload. */
     fun sanitizedForRemoteSync(): KomnibusSyncSnapshot = copy(
         notesParties = notesParties.map { it.copy(githubToken = "") },
+        localWifiGitHubSyncConfig = null,
     )
 }
 
@@ -206,6 +221,18 @@ object SyncMergeEngine {
             }
         }
 
+        val mergedEncryptedPartyTokens = LinkedHashMap<String, String>()
+        remote.encryptedPartyTokens.forEach { (pid, env) ->
+            if (env.isNotBlank()) mergedEncryptedPartyTokens[pid] = env
+        }
+        local.encryptedPartyTokens.forEach { (pid, env) ->
+            if (env.isNotBlank()) mergedEncryptedPartyTokens[pid] = env
+        }
+
+        val mergedWifiGitHubConfig = local.localWifiGitHubSyncConfig
+            ?.takeIf { it.repo.isNotBlank() && it.token.isNotBlank() }
+            ?: remote.localWifiGitHubSyncConfig?.takeIf { it.repo.isNotBlank() && it.token.isNotBlank() }
+
         return KomnibusSyncSnapshot(
             schemaVersion = maxOf(local.schemaVersion, remote.schemaVersion),
             exportedAtEpochMs = maxOf(local.exportedAtEpochMs, remote.exportedAtEpochMs),
@@ -224,6 +251,8 @@ object SyncMergeEngine {
             workShelves = mergedWorkShelves,
             pageBookmarks = mergedBookmarks,
             metadataOverrides = mergedOverrides,
+            encryptedPartyTokens = mergedEncryptedPartyTokens,
+            localWifiGitHubSyncConfig = mergedWifiGitHubConfig,
         )
     }
 

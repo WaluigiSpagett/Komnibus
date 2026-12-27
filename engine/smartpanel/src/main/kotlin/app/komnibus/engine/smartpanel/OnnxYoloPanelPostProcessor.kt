@@ -230,7 +230,7 @@ object OnnxYoloPanelPostProcessor {
         isDoubleSpread: Boolean = false,
     ): List<ScoredBox> {
         if (panels.size < 3) return panels
-        val minWrapperArea = if (isDoubleSpread) 0.14f else 0.32f
+        val minWrapperArea = if (isDoubleSpread) 0.14f else 0.22f
         val gridRes = 16
         return panels.filterIndexed { i, a ->
             val aw = (a.right - a.left).coerceAtLeast(1e-4f)
@@ -262,7 +262,10 @@ object OnnxYoloPanelPostProcessor {
                 }
             }
             val coveredFrac = coveredCells.toFloat() / totalCells
-            !(coveredFrac >= 0.35f || (swallowed.size >= 3 && aArea >= minWrapperArea))
+            val isTierWrapper = !isDoubleSpread && aArea < 0.32f && swallowed.size >= 2 && coveredFrac >= 0.42f
+            val isGiantWrapper = (isDoubleSpread || aArea >= 0.32f) &&
+                (coveredFrac >= 0.35f || (swallowed.size >= 3 && aArea >= minWrapperArea))
+            !(isTierWrapper || isGiantWrapper)
         }
     }
 
@@ -303,8 +306,11 @@ object OnnxYoloPanelPostProcessor {
     ): List<ScoredBox> {
         if (bubbles.isEmpty()) return panels
         val out = panels.toMutableList()
+        val margin = 0.006f
         for (b in bubbles) {
-            val bArea = ((b.right - b.left) * (b.bottom - b.top)).coerceAtLeast(1e-6f)
+            val bw = (b.right - b.left).coerceAtLeast(1e-4f)
+            val bh = (b.bottom - b.top).coerceAtLeast(1e-4f)
+            val bArea = (bw * bh).coerceAtLeast(1e-6f)
             var bestIdx = -1
             var bestOverlap = 0f
             for (i in out.indices) {
@@ -316,19 +322,54 @@ object OnnxYoloPanelPostProcessor {
                     bestIdx = i
                 }
             }
-            if (bestIdx >= 0 && bestOverlap in 0.22f..0.985f) {
+            if (bestIdx >= 0 && bestOverlap in 0.12f..0.995f) {
                 val p = out[bestIdx]
-                if ((p.left - b.left) <= 0.085f &&
-                    (b.right - p.right) <= 0.085f &&
-                    (p.top - b.top) <= 0.085f &&
-                    (b.bottom - p.bottom) <= 0.085f
+                if ((p.left - b.left) <= 0.12f &&
+                    (b.right - p.right) <= 0.12f &&
+                    (p.top - b.top) <= 0.12f &&
+                    (b.bottom - p.bottom) <= 0.12f
                 ) {
                     out[bestIdx] = p.copy(
-                        left = minOf(p.left, b.left).coerceIn(0f, 1f),
-                        top = minOf(p.top, b.top).coerceIn(0f, 1f),
-                        right = maxOf(p.right, b.right).coerceIn(0f, 1f),
-                        bottom = maxOf(p.bottom, b.bottom).coerceIn(0f, 1f),
+                        left = minOf(p.left, b.left - margin).coerceIn(0f, 1f),
+                        top = minOf(p.top, b.top - margin).coerceIn(0f, 1f),
+                        right = maxOf(p.right, b.right + margin).coerceIn(0f, 1f),
+                        bottom = maxOf(p.bottom, b.bottom + margin).coerceIn(0f, 1f),
                     )
+                }
+            } else if (bestOverlap < 0.12f) {
+                // Pass 2: attach border-adjacent orphan bubbles (e.g. sitting just above a borderless panel edge)
+                var adjIdx = -1
+                var adjDist = 0.065f
+                for (i in out.indices) {
+                    val p = out[i]
+                    val hOv = (minOf(p.right, b.right) - maxOf(p.left, b.left)).coerceAtLeast(0f) / bw
+                    val vOv = (minOf(p.bottom, b.bottom) - maxOf(p.top, b.top)).coerceAtLeast(0f) / bh
+                    val vertGap = maxOf(p.top - b.bottom, b.top - p.bottom, 0f)
+                    val horizGap = maxOf(p.left - b.right, b.left - p.right, 0f)
+                    val dist = when {
+                        hOv >= 0.40f && vertGap < 0.065f -> vertGap
+                        vOv >= 0.40f && horizGap < 0.065f -> horizGap
+                        else -> Float.MAX_VALUE
+                    }
+                    if (dist < adjDist) {
+                        adjDist = dist
+                        adjIdx = i
+                    }
+                }
+                if (adjIdx >= 0) {
+                    val p = out[adjIdx]
+                    if ((p.left - b.left) <= 0.15f &&
+                        (b.right - p.right) <= 0.15f &&
+                        (p.top - b.top) <= 0.15f &&
+                        (b.bottom - p.bottom) <= 0.15f
+                    ) {
+                        out[adjIdx] = p.copy(
+                            left = minOf(p.left, b.left - margin).coerceIn(0f, 1f),
+                            top = minOf(p.top, b.top - margin).coerceIn(0f, 1f),
+                            right = maxOf(p.right, b.right + margin).coerceIn(0f, 1f),
+                            bottom = maxOf(p.bottom, b.bottom + margin).coerceIn(0f, 1f),
+                        )
+                    }
                 }
             }
         }

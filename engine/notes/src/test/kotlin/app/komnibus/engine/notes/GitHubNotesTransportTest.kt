@@ -422,6 +422,9 @@ class GitHubNotesTransportTest {
         override suspend fun updatePartySyncMeta(partyId: String, syncedAtMs: Long, etag: String?) {
             parties[partyId]?.let { parties[partyId] = it.copy(lastSyncedAtEpochMs = syncedAtMs, lastTreeEtag = etag) }
         }
+        override suspend fun updatePartyToken(partyId: String, token: String) {
+            parties[partyId]?.let { parties[partyId] = it.copy(githubToken = token, lastTreeEtag = null) }
+        }
         override suspend fun deleteParty(partyId: String) { parties.remove(partyId) }
         override fun observeNotesForIssue(canonicalIssueKey: String, fileFingerprint: String?): Flow<List<PageNoteEntity>> = flowOf(emptyList())
         override fun observeNotesForSeries(seriesPrefix: String, seriesTitle: String): Flow<List<PageNoteEntity>> = flowOf(emptyList())

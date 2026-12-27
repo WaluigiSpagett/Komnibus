@@ -390,11 +390,12 @@ class WorkDetailViewModel @Inject constructor(
                     publisher = details.publisher ?: existingWork?.publisher,
                     genres = details.genres.ifEmpty { existingWork?.genres ?: emptyList() },
                     summary = details.summary ?: existingWork?.summary,
-                    explicitHint = details.formatHint.takeIf { it != ComicFormat.MANGA },
+                    explicitHint = details.formatHint,
                 )
-                // Upgrade previously misclassified default-MANGA entries automatically while keeping explicit non-MANGA choices
+                // Upgrade previously misclassified default-MANGA entries automatically while preserving explicit ComicInfo Manga hints
                 val resolvedFormat = when {
                     existingWork == null -> classifiedFormat
+                    details.formatHint == ComicFormat.MANGA -> ComicFormat.MANGA
                     existingWork.format == ComicFormat.MANGA && classifiedFormat != ComicFormat.MANGA -> classifiedFormat
                     else -> existingWork.format
                 }

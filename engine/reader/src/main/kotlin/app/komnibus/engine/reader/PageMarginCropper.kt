@@ -14,6 +14,28 @@ data class CropRect(
 }
 
 /**
+ * Normalized content rectangle inside the original uncropped page (`0f..1f`).
+ * Used to keep sticky notes and dHash coordinates locked to the same artwork
+ * regardless of each reader's Auto-Crop setting.
+ */
+data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(1e-4f)
+    val height: Float get() = (bottom - top).coerceAtLeast(1e-4f)
+    val isUncropped: Boolean get() = left <= 0.001f && top <= 0.001f && right >= 0.999f && bottom >= 0.999f
+
+    fun toCropped(x: Float, y: Float): Pair<Float, Float> =
+        ((x - left) / width) to ((y - top) / height)
+
+    fun toUncropped(cx: Float, cy: Float): Pair<Float, Float> =
+        (left + cx * width).coerceIn(0f, 1f) to (top + cy * height).coerceIn(0f, 1f)
+}
+
+/**
  * Pure-Kotlin uniform page-margin detector and cropper.
  * Safely trims white, newsprint, or black scanner borders while preserving splash art and
  * preventing aggressive over-cropping.
@@ -128,10 +150,12 @@ object PageMarginCropper {
         return padded
     }
 
-    fun cropBitmap(bitmap: Bitmap): Bitmap {
+    fun cropBitmap(bitmap: Bitmap): Bitmap = cropBitmapWithRect(bitmap).first
+
+    fun cropBitmapWithRect(bitmap: Bitmap): Pair<Bitmap, NormalizedCropRect> {
         val w = bitmap.width
         val h = bitmap.height
-        if (w < 32 || h < 32) return bitmap
+        if (w < 32 || h < 32) return bitmap to NormalizedCropRect()
         // Analyze a fast downscaled copy (~360px max edge) then map rect back to full res
         val scale = (360f / maxOf(w, h)).coerceAtMost(1f)
         val sw = (w * scale).toInt().coerceAtLeast(16)
@@ -143,7 +167,7 @@ object PageMarginCropper {
 
         val smallRect = detectContentRect(pixels, sw, sh)
         if (smallRect.left == 0 && smallRect.top == 0 && smallRect.right == sw && smallRect.bottom == sh) {
-            return bitmap
+            return bitmap to NormalizedCropRect()
         }
         val inv = 1f / scale
         val fullLeft = (smallRect.left * inv).toInt().coerceIn(0, w - 16)
@@ -151,9 +175,15 @@ object PageMarginCropper {
         val fullRight = (smallRect.right * inv).toInt().coerceIn(fullLeft + 16, w)
         val fullBottom = (smallRect.bottom * inv).toInt().coerceIn(fullTop + 16, h)
         if (fullLeft <= 2 && fullTop <= 2 && fullRight >= w - 2 && fullBottom >= h - 2) {
-            return bitmap
+            return bitmap to NormalizedCropRect()
         }
-        return Bitmap.createBitmap(bitmap, fullLeft, fullTop, fullRight - fullLeft, fullBottom - fullTop)
+        val norm = NormalizedCropRect(
+            left = fullLeft.toFloat() / w.toFloat(),
+            top = fullTop.toFloat() / h.toFloat(),
+            right = fullRight.toFloat() / w.toFloat(),
+            bottom = fullBottom.toFloat() / h.toFloat(),
+        )
+        return Bitmap.createBitmap(bitmap, fullLeft, fullTop, fullRight - fullLeft, fullBottom - fullTop) to norm
     }
 
     private fun isNear(pixel: Int, r: Int, g: Int, b: Int, tolerance: Int): Boolean {

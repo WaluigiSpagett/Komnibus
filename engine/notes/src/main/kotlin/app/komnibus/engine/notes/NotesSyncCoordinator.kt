@@ -98,6 +98,12 @@ class NotesSyncCoordinator @Inject constructor(
                 )
             } ?: return Result.success(NotesSyncReport(syncedAtEpochMs = now))
 
+            if (party.githubToken.isBlank()) {
+                val msg = "GitHub token missing on this device — paste your token or scan your Party QR in Comic Notes Party."
+                _status.value = NotesSyncStatus.Error(msg)
+                return Result.failure(NotesSyncException.AuthError(msg))
+            }
+
             val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull()
             if (prefs?.partyAlertsEnabled != false) {
                 alertManager.ensureChannel()

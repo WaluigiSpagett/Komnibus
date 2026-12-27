@@ -223,4 +223,46 @@ class OnnxYoloPanelPostProcessorTest {
         assertTrue("Indices 1..3 must ALL be on right page in RTL", (1..3).all { rtl[it].centerX > 0.5f })
         assertTrue("Indices 4..6 must ALL be on left page in RTL", (4..6).all { rtl[it].centerX < 0.5f })
     }
+
+    @Test
+    fun `single-page horizontal tier wrapper under 0_32 area is suppressed when swallowing child panels`() {
+        // Mirrors pm10_p07 #3 horizontal tier wrapper (~0.257 area) overlapping top-row children
+        val tierWrapper = ScoredBox(0.03f, 0.15f, 0.98f, 0.42f, 0.85f)
+        val childLeft = ScoredBox(0.04f, 0.16f, 0.48f, 0.40f, 0.94f)
+        val childRight = ScoredBox(0.51f, 0.16f, 0.96f, 0.40f, 0.93f)
+        val bottomPanel = ScoredBox(0.04f, 0.46f, 0.96f, 0.96f, 0.92f)
+
+        val unwrapped = OnnxYoloPanelPostProcessor.suppressGiantWrappers(
+            listOf(tierWrapper, childLeft, childRight, bottomPanel),
+            isDoubleSpread = false,
+        )
+        assertEquals(3, unwrapped.size)
+        assertTrue(tierWrapper !in unwrapped)
+    }
+
+    @Test
+    fun `border-adjacent orphan speech bubble expands panel top edge instead of clipping`() {
+        val transform = LetterboxTransform.compute(sourceWidth = 1000, sourceHeight = 1000, inputSize = 640)
+        // Panel at [0.05..0.95, 0.81..0.97], bubble sitting immediately above at [0.20..0.70, 0.72..0.79]
+        val panelCx = 320f
+        val panelCy = 569.6f // 0.89 * 640
+        val panelW = 576f    // 0.90 * 640
+        val panelH = 102.4f  // 0.16 * 640
+        val bubCx = 288f     // 0.45 * 640
+        val bubCy = 483.2f   // 0.755 * 640
+        val bubW = 320f      // 0.50 * 640
+        val bubH = 44.8f     // 0.07 * 640
+        val matrix = arrayOf(
+            floatArrayOf(panelCx, bubCx, 50f, 50f, 50f, 50f, 50f),
+            floatArrayOf(panelCy, bubCy, 50f, 50f, 50f, 50f, 50f),
+            floatArrayOf(panelW, bubW, 20f, 20f, 20f, 20f, 20f),
+            floatArrayOf(panelH, bubH, 20f, 20f, 20f, 20f, 20f),
+            floatArrayOf(0.92f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f), // class 0: panel
+            floatArrayOf(0.01f, 0.91f, 0.01f, 0.01f, 0.01f, 0.01f, 0.01f), // class 1: speech_bubble
+        )
+        val raw = OnnxYoloPanelPostProcessor.decodeRawDetections(matrix, transform)
+        assertNotNull(raw)
+        assertEquals(1, raw!!.panels.size)
+        assertTrue("Expected panel top to expand <= 0.725 to enclose orphan bubble, got ${raw.panels[0].top}", raw.panels[0].top <= 0.725f)
+    }
 }

@@ -82,4 +82,12 @@ class PageVisualHasherTest {
         )
         assertTrue(result is VisualAlignmentResult.Unmatched)
     }
+
+    @Test
+    fun isFlatLuma_identifiesBlankPagesAndRejectsHighContrastPages() {
+        assertTrue(PageVisualHasher.isFlatLuma(IntArray(72) { 255 }))
+        assertTrue(PageVisualHasher.isFlatLuma(IntArray(72) { 12 }))
+        val varied = makeGradientLuma(0)
+        assertTrue(!PageVisualHasher.isFlatLuma(varied))
+    }
 }
