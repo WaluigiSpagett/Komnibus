@@ -1,5 +1,7 @@
 package app.komnibus.engine.metadata
 
+import app.komnibus.core.model.CanonicalIssueRef
+import app.komnibus.core.model.PullReleaseItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -294,5 +296,91 @@ class BuiltInGuidesAndCalendarTest {
         assertEquals(LocalDate.of(2026, 12, 23), BuiltInCalendarFetcher.computeCurrentNcbdWednesday(LocalDate.of(2026, 12, 21)))
         // Sat Dec 19, 2026 -> this week's Wed Dec 16
         assertEquals(LocalDate.of(2026, 12, 16), BuiltInCalendarFetcher.computeCurrentNcbdWednesday(LocalDate.of(2026, 12, 19)))
+    }
+
+    @Test
+    fun `parses FreshComics NCBD html deduplicating variants and skipping reprints`() {
+        val html = """
+            <div class="col-12 bg-white rounded-2 shadow text-dark px-4 py-4 mb-4">
+              <h2>DC Comics</h2>
+              <div class="card bg-light">
+                <a href="/issue/LUNAR-1/absolute-catwoman-6-bengal"><img src="https://freshcomics.s3.amazonaws.com/cache/cw6a.jpg" alt="Absolute Catwoman #6 (Bengal Cover)" /></a>
+                <div class="card-body"><p><a href="/issue/LUNAR-1/absolute-catwoman-6-bengal"><small>Absolute Catwoman #6 (Bengal Cover)</small></a></p></div>
+              </div>
+              <div class="card bg-light">
+                <a href="/issue/LUNAR-2/absolute-catwoman-6-1-25"><img src="https://freshcomics.s3.amazonaws.com/cache/cw6b.jpg" alt="Absolute Catwoman #6 (1:25 Variant Cover)" /></a>
+                <div class="card-body"><p><a href="/issue/LUNAR-2/absolute-catwoman-6-1-25"><small>Absolute Catwoman #6 (1:25 Variant Cover)</small></a></p></div>
+              </div>
+              <div class="card bg-light">
+                <a href="/issue/LUNAR-3/batman-1-2nd-print"><img src="https://freshcomics.s3.amazonaws.com/cache/bat1.jpg" alt="Batman #1 (2nd Printing)" /></a>
+                <div class="card-body"><p><a href="/issue/LUNAR-3/batman-1-2nd-print"><small>Batman #1 (2nd Printing)</small></a></p><p>Reprint</p></div>
+              </div>
+            </div>
+            <div class="col-12 bg-white rounded-2 shadow text-dark px-4 py-4 mb-4">
+              <h2>Marvel Comics</h2>
+              <div class="card bg-light">
+                <a href="/issue/PRH-1/daredevil-10"><img src="https://freshcomics.s3.amazonaws.com/cache/dd10.jpg" alt="Daredevil #10" /></a>
+                <div class="card-body"><p><a href="/issue/PRH-1/daredevil-10"><small>Daredevil #10</small></a></p></div>
+              </div>
+              <div class="card bg-light">
+                <a href="/issue/PRH-2/daredevil-10-variant"><img src="https://freshcomics.s3.amazonaws.com/cache/dd10v.jpg" alt="Daredevil #10 (Todd Nauck Iconic Cover)" /></a>
+                <div class="card-body"><p><a href="/issue/PRH-2/daredevil-10-variant"><small>Daredevil #10 (Todd Nauck Iconic Cover)</small></a></p></div>
+              </div>
+            </div>
+        """.trimIndent()
+
+        val releases = BuiltInCalendarFetcher.parseFreshComicsHtml(html, releaseDateIso = "2026-12-23")
+        assertEquals(2, releases.size)
+        val titles = releases.map { it.title }.toSet()
+        assertEquals(setOf("Absolute Catwoman #6", "Daredevil #10"), titles)
+        assertTrue(releases.all { it.id.startsWith("fc-2026-12-23-") })
+        val dd = releases.first { it.title == "Daredevil #10" }
+        assertEquals("Marvel Comics", dd.publisher)
+        assertEquals("Daredevil", dd.seriesTitle)
+        assertEquals("10", dd.issueNumber)
+        assertEquals("https://freshcomics.s3.amazonaws.com/cache/dd10.jpg", dd.coverUrl)
+    }
+
+    @Test
+    fun `HomePullHighlightsSelector prioritizes mainstream Western comics over manga reprints and obscure press`() {
+        val today = LocalDate.of(2026, 12, 23)
+        fun item(id: String, title: String, series: String, issue: String, pub: String, date: String, ruleId: String? = null) =
+            PullReleaseItem(
+                id = id,
+                canonical = CanonicalIssueRef(seriesTitle = series, issueNumber = issue, publisher = pub),
+                title = title,
+                coverUrl = "https://example.com/$id.jpg",
+                releaseDateIso = date,
+                matchedRuleId = ruleId,
+            )
+
+        val list = listOf(
+            item("anilist-1", "Random Manga", "Random Manga", "12", "Manga (JP)", "2026-12-23"),
+            item("anilist-2", "Pulled Manga", "Pulled Manga", "5", "Manga (JP)", "2026-12-23", ruleId = "rule-manga"),
+            item("fc-rep", "Batman #1 Facsimile Edition", "Batman", "1", "DC Comics", "2026-12-23"),
+            item("fc-tpb", "Daredevil Vol. 1: Tomorrow's Devil", "Daredevil", "1", "Marvel Comics", "2026-12-23"),
+            item("fc-art", "Avengers: Doomsday - The Art of the Movie", "Avengers", "1", "Marvel Comics", "2026-12-23"),
+            item("fc-obs", "Tiny Indie Zine #1", "Tiny Indie Zine", "1", "Small Press", "2026-12-23"),
+            item("fc-dc1", "Absolute Wonder Woman #27", "Absolute Wonder Woman", "27", "DC Comics", "2026-12-23"),
+            item("fc-dc2", "Absolute Catwoman #6", "Absolute Catwoman", "6", "DC Comics", "2026-12-23"),
+            item("fc-mv1", "Daredevil #10", "Daredevil", "10", "Marvel Comics", "2026-12-23"),
+            item("fc-mv2", "Fantastic Four: Incursions #1", "Fantastic Four: Incursions", "1", "Marvel Comics", "2026-12-23"),
+            item("fc-idw", "Teenage Mutant Ninja Turtles: Shredder #15", "Teenage Mutant Ninja Turtles: Shredder", "15", "IDW Publishing", "2026-12-23"),
+            item("fc-img", "Spawn #370", "Spawn", "370", "Image Comics", "2026-12-23"),
+        )
+
+        val picked = HomePullHighlightsSelector.select(list, today = today, limit = 12)
+        // Explicitly pulled manga MUST appear first
+        assertEquals("anilist-2", picked.first().id)
+        // Unpulled AniList manga, reprints/facsimiles, TPBs, and art books must be excluded
+        assertFalse(picked.any { it.id == "anilist-1" })
+        assertFalse(picked.any { it.id == "fc-rep" })
+        assertFalse(picked.any { it.id == "fc-tpb" })
+        assertFalse(picked.any { it.id == "fc-art" })
+        // Since >= 6 mainstream publisher comics exist this week, obscure small press is excluded
+        assertFalse(picked.any { it.id == "fc-obs" })
+        assertEquals(7, picked.size)
+        // Big Two issues should rank above Image/IDW
+        assertTrue(picked.subList(1, 5).all { it.canonical.publisher in setOf("DC Comics", "Marvel Comics") })
     }
 }

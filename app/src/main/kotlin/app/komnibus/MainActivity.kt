@@ -19,6 +19,7 @@ import app.komnibus.core.datastore.UserPreferencesRepository
 import app.komnibus.core.model.ThemeColorMode
 import app.komnibus.core.network.NetworkConnectivityObserver
 import app.komnibus.core.ui.theme.KomnibusTheme
+import app.komnibus.engine.notes.NotesSyncCoordinator
 import app.komnibus.engine.sync.KomnibusSyncManager
 import app.komnibus.security.AppLockSessionState
 import app.komnibus.security.launchPlatformBiometricPrompt
@@ -37,6 +38,9 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var syncManager: KomnibusSyncManager
+
+    @Inject
+    lateinit var notesSyncCoordinator: NotesSyncCoordinator
 
     @Inject
     lateinit var connectivityObserver: NetworkConnectivityObserver
@@ -122,6 +126,11 @@ class MainActivity : ComponentActivity() {
                         lifecycleScope.launch {
                             syncManager.syncWithGitHubRepo(isAutomatic = true)
                         }
+                        if (::notesSyncCoordinator.isInitialized) {
+                            lifecycleScope.launch {
+                                notesSyncCoordinator.syncOnSessionEnd()
+                            }
+                        }
                     },
                 )
             }
@@ -153,6 +162,11 @@ class MainActivity : ComponentActivity() {
         if (::syncManager.isInitialized) {
             lifecycleScope.launch {
                 syncManager.syncWithGitHubRepo(isAutomatic = true)
+            }
+        }
+        if (::notesSyncCoordinator.isInitialized) {
+            lifecycleScope.launch {
+                notesSyncCoordinator.syncOnAppOpen()
             }
         }
     }

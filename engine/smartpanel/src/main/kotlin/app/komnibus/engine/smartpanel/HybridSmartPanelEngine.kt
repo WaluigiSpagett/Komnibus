@@ -85,13 +85,13 @@ class HybridSmartPanelEngine @Inject constructor(
         val mlEnabled = runCatching { preferencesRepository.preferences.first().smartPanelMlEnabled }.getOrDefault(true)
         val mlActive = mlEnabled && mlDetector.isModelInstalled
 
-        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v4.2 neural / pre-v3.1 CV cache entries)
+        // 1. SQLite cache hit (respects ML toggle and auto-upgrades legacy pre-v4.3 neural / pre-v3.2 CV cache entries)
         panelCacheDao.getPanels(cacheKey, pageIndex)
             ?.takeIf { cached ->
                 cached.panels.isNotEmpty() && when {
                     cached.detectorVersion == "sidecar-v1" -> true
-                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v4.2")
-                    else -> cached.detectorVersion.startsWith("cv-v3.1") || cached.detectorVersion == "fallback-quadrant"
+                    mlActive -> cached.detectorVersion.startsWith("onnx-yolo13n-v4.3")
+                    else -> cached.detectorVersion.startsWith("cv-v3.2") || cached.detectorVersion == "fallback-quadrant"
                 }
             }
             ?.let { return@withContext it.panels }
@@ -112,39 +112,34 @@ class HybridSmartPanelEngine @Inject constructor(
                 null
             }
             if (spreadHalfResult != null) {
-                val (ordered, avgConf) = spreadHalfResult
-                cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.2-split")
+                val (ordered, _) = spreadHalfResult
+                cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.3-split")
                 return@withContext ordered
             }
 
-            val rawMl = mlDetector.detectRaw(bitmap)
-            if (rawMl != null && rawMl.first.isNotEmpty()) {
-                val (rawPanels, avgConf) = rawMl
-                val refined = refineWithPixels(bitmap, rawPanels, isDoubleSpread = isDoubleSpread)
+            val rawMl = mlDetector.detectRawWithMetadata(bitmap)
+            if (rawMl != null && rawMl.panels.isNotEmpty()) {
+                val refined = refineWithPixels(bitmap, rawMl.panels, isDoubleSpread = isDoubleSpread)
                 val squared = ClassicCvPanelDetector.squareAndAlignBoxes(refined)
                 val cleaned = OnnxYoloPanelPostProcessor.deduplicateAndUnwrap(
                     panels = squared,
                     isDoubleSpread = isDoubleSpread,
                 )
                 val ordered = PanelOrderSorter.sort(cleaned, isRtl = isRtl, isDoubleSpread = isDoubleSpread)
-                val isSingleFullSplash = ordered.size == 1 &&
-                    (ordered[0].width * ordered[0].height) >= 0.65f
-                if (ordered.size >= 2 || pageIndex == 0 || isSingleFullSplash) {
-                    val resultToStore = if (pageIndex == 0 && ordered.size == 1) {
-                        PanelDetectionResult(
-                            panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = avgConf)),
-                            confidence = avgConf,
-                            detectorId = "onnx-yolo13n-v4.2-cover",
-                        )
-                    } else {
-                        PanelDetectionResult(
-                            panels = ordered,
-                            confidence = avgConf,
-                            detectorId = "onnx-yolo13n-v4.2",
-                        )
-                    }
-                    cachePanels(cacheKey, pageIndex, resultToStore.panels, resultToStore.detectorId)
-                    return@withContext resultToStore.panels
+                val isCoverOrNoZoom = CoverAndSplashClassifier.isCoverOrNoZoomSplash(
+                    panels = ordered,
+                    pageIndex = pageIndex,
+                    isDoubleSpread = isDoubleSpread,
+                    bubbleCount = rawMl.bubbleCount,
+                )
+                if (isCoverOrNoZoom) {
+                    val coverPanels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = rawMl.avgConfidence))
+                    cachePanels(cacheKey, pageIndex, coverPanels, "onnx-yolo13n-v4.3-cover")
+                    return@withContext coverPanels
+                }
+                if (ordered.size >= 2) {
+                    cachePanels(cacheKey, pageIndex, ordered, "onnx-yolo13n-v4.3")
+                    return@withContext ordered
                 }
             }
         }
@@ -172,15 +167,20 @@ class HybridSmartPanelEngine @Inject constructor(
             if (scaled !== bitmap) scaled.recycle()
         }
 
-        val isSplashOrCover = pageIndex == 0 && cvResult.panels.size < 2
+        val cvIsCoverOrNoZoom = CoverAndSplashClassifier.isCoverOrNoZoomSplash(
+            panels = cvResult.panels,
+            pageIndex = pageIndex,
+            isDoubleSpread = isDoubleSpread,
+            bubbleCount = 0,
+        )
         val finalResult = when {
-            cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 -> cvResult.copy(
-                detectorId = "cv-v3.1",
+            cvResult.confidence >= 0.7f && cvResult.panels.size >= 2 && !cvIsCoverOrNoZoom -> cvResult.copy(
+                detectorId = "cv-v3.2",
             )
-            isSplashOrCover -> PanelDetectionResult(
+            pageIndex == 0 || cvIsCoverOrNoZoom || (mlActive && !isDoubleSpread) -> PanelDetectionResult(
                 panels = listOf(PanelBox(0f, 0f, 1f, 1f, orderIndex = 0, confidence = 0.9f)),
                 confidence = 0.9f,
-                detectorId = "cv-v3.1-cover",
+                detectorId = if (mlActive) "onnx-yolo13n-v4.3-cover" else "cv-v3.2-cover",
             )
             else -> PanelDetectionResult(
                 panels = PanelOrderSorter.fallbackQuadrants(isDoubleSpread, isRtl),

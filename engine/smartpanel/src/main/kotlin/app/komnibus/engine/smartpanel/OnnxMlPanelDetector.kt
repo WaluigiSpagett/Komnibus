@@ -197,6 +197,12 @@ class DefaultMlPanelDetector @Inject constructor(
         bitmap: Bitmap,
         isDoubleSpread: Boolean = bitmap.width > bitmap.height * 1.15f,
     ): Pair<List<app.komnibus.core.model.PanelBox>, Float>? =
+        detectRawWithMetadata(bitmap, isDoubleSpread = isDoubleSpread)?.let { it.panels to it.avgConfidence }
+
+    suspend fun detectRawWithMetadata(
+        bitmap: Bitmap,
+        isDoubleSpread: Boolean = bitmap.width > bitmap.height * 1.15f,
+    ): RawMlDetection? =
         withContext(Dispatchers.Default) {
             if (!isModelInstalled) return@withContext null
             sessionMutex.withLock {
@@ -212,7 +218,7 @@ class DefaultMlPanelDetector @Inject constructor(
                         session.run(mapOf(cachedInputName to inputTensor)).use { results ->
                             val rawOutput = results.firstOrNull()?.value?.value ?: return@runCatching null
                             val matrix = extractFirstBatchMatrix(rawOutput) ?: return@runCatching null
-                            OnnxYoloPanelPostProcessor.decodeRawBoxes(
+                            OnnxYoloPanelPostProcessor.decodeRawDetections(
                                 matrix = matrix,
                                 transform = transform,
                                 isDoubleSpread = isDoubleSpread,

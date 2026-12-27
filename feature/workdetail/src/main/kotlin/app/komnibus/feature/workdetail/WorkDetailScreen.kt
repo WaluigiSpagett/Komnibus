@@ -1,5 +1,6 @@
 package app.komnibus.feature.workdetail
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,6 +73,9 @@ import app.komnibus.core.database.dao.NotesDao
 import app.komnibus.core.model.PageNote
 import app.komnibus.engine.notes.ComicIdentityResolver
 import app.komnibus.engine.notes.NotesSyncCoordinator
+import app.komnibus.engine.notes.PartnerIssueMarker
+import app.komnibus.engine.notes.PartnerSeriesProgressUi
+import app.komnibus.engine.notes.PartyRosterFilter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -135,6 +139,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -157,6 +162,8 @@ data class WorkDetailUiState(
     val showAllWhenOffline: Boolean = false,
     val seriesNotes: List<PageNote> = emptyList(),
     val myAuthorId: String = "local-reader",
+    val partnerSeriesProgress: List<PartnerSeriesProgressUi> = emptyList(),
+    val partnerMarkersByEntryId: Map<String, List<PartnerIssueMarker>> = emptyMap(),
     val chapterFilter: ChapterFilter = ChapterFilter.ALL,
     val sortDescending: Boolean = false,
     val readingStatus: ReadingStatus = ReadingStatus.NONE,
@@ -298,6 +305,46 @@ class WorkDetailViewModel @Inject constructor(
                         .substringBefore("#") + "#%"
                     notesDao.observeNotesForSeries(prefix, title).collect { noteRows ->
                         _uiState.update { it.copy(seriesNotes = noteRows.map { r -> r.toDomain() }) }
+                    }
+                }
+            }
+            launch {
+                combine(
+                    notesDao.observeActiveParty(),
+                    workDao.observeWork(workId),
+                    entryDao.observeEntriesForWork(workId),
+                    notesSyncCoordinator.roster,
+                ) { party, workEntity, entryEntities, roster ->
+                    if (party == null || workEntity == null) {
+                        emptyList<PartnerSeriesProgressUi>() to emptyMap<String, List<PartnerIssueMarker>>()
+                    } else {
+                        val seriesKey = comicIdentityResolver.computeCanonicalIssueKey(workEntity.title, "", null)
+                            .substringBefore("#")
+                        val seriesProgress = PartyRosterFilter.buildPartnerSeriesProgress(
+                            myAuthorId = party.authorId,
+                            myKnownSeriesKeys = setOf(seriesKey),
+                            manifestMembers = roster.members,
+                            partnerProgress = roster.partnerProgress,
+                            includeAllSeries = false,
+                        )
+                        val issueMap = PartyRosterFilter.buildIssueProgressMap(
+                            myAuthorId = party.authorId,
+                            manifestMembers = roster.members,
+                            partnerProgress = roster.partnerProgress,
+                        )
+                        val byEntryId = entryEntities.mapNotNull { e ->
+                            val issueKey = comicIdentityResolver.computeCanonicalIssueKey(workEntity.title, e.title, e.number)
+                            val markers = issueMap[issueKey]
+                            if (markers.isNullOrEmpty()) null else e.id to markers
+                        }.toMap()
+                        seriesProgress to byEntryId
+                    }
+                }.collect { (seriesProgress, markersByEntryId) ->
+                    _uiState.update {
+                        it.copy(
+                            partnerSeriesProgress = seriesProgress,
+                            partnerMarkersByEntryId = markersByEntryId,
+                        )
                     }
                 }
             }
@@ -873,6 +920,86 @@ fun WorkDetailScreen(
                                             }
                                         }
                                     }
+                                    if (state.partnerSeriesProgress.isNotEmpty()) {
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                Text(
+                                                    text = "Party Reading Progress",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                                state.partnerSeriesProgress.forEach { p ->
+                                                    val latest = p.latestIssue
+                                                    val accent = Color(p.pinColorHex)
+                                                    val statusLabel = if (latest.isRead) {
+                                                        "${latest.issueLabel} • Finished"
+                                                    } else if (latest.totalPages > 0) {
+                                                        "${latest.issueLabel} • Page ${latest.maxPageRead + 1}/${latest.totalPages}"
+                                                    } else {
+                                                        "${latest.issueLabel} • Page ${latest.maxPageRead + 1}"
+                                                    }
+                                                    val fraction = when {
+                                                        latest.isRead -> 1f
+                                                        latest.totalPages > 0 -> ((latest.maxPageRead + 1f) / latest.totalPages).coerceIn(0f, 1f)
+                                                        else -> 0f
+                                                    }
+                                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                        ) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            ) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .size(9.dp)
+                                                                        .clip(CircleShape)
+                                                                        .background(accent),
+                                                                )
+                                                                Text(
+                                                                    text = p.displayName,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = accent,
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = buildString {
+                                                                    append(statusLabel)
+                                                                    if (p.completedIssueCount > 0) {
+                                                                        append(" • ${p.completedIssueCount} finished")
+                                                                    }
+                                                                },
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            )
+                                                        }
+                                                        if (fraction > 0f) {
+                                                            LinearProgressIndicator(
+                                                                progress = { fraction },
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(4.dp)
+                                                                    .clip(RoundedCornerShape(999.dp)),
+                                                                color = accent,
+                                                                trackColor = accent.copy(alpha = 0.16f),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                         }
                         }
@@ -1093,29 +1220,74 @@ fun WorkDetailScreen(
                                 )
                             },
                             supportingContent = {
-                                if (entry.totalPages > 0) {
-                                    Column(modifier = Modifier.padding(top = 4.dp)) {
+                                val partnerMarkers = state.partnerMarkersByEntryId[entry.id].orEmpty()
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (entry.totalPages > 0) {
+                                        Column(modifier = Modifier.padding(top = 4.dp)) {
+                                            Text(
+                                                text = if (entry.isRead) {
+                                                    "Read"
+                                                } else {
+                                                    "Page ${entry.lastPageRead + 1} of ${entry.totalPages}"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { entry.progressFraction },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 4.dp),
+                                            )
+                                        }
+                                    } else if (entry.isRead) {
                                         Text(
-                                            text = if (entry.isRead) {
-                                                "Read"
-                                            } else {
-                                                "Page ${entry.lastPageRead + 1} of ${entry.totalPages}"
-                                            },
+                                            text = "Read",
                                             style = MaterialTheme.typography.bodySmall,
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { entry.progressFraction },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(top = 4.dp),
+                                            color = MaterialTheme.colorScheme.primary,
                                         )
                                     }
-                                } else if (entry.isRead) {
-                                    Text(
-                                        text = "Read",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
+                                    if (partnerMarkers.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            partnerMarkers.forEach { marker ->
+                                                val accent = Color(marker.pinColorHex)
+                                                val markerText = if (marker.isRead) {
+                                                    "${marker.displayName}: Finished"
+                                                } else if (marker.totalPages > 0) {
+                                                    "${marker.displayName}: p.${marker.maxPageRead + 1}/${marker.totalPages}"
+                                                } else {
+                                                    "${marker.displayName}: p.${marker.maxPageRead + 1}"
+                                                }
+                                                Surface(
+                                                    color = accent.copy(alpha = 0.14f),
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(6.dp)
+                                                                .clip(CircleShape)
+                                                                .background(accent),
+                                                        )
+                                                        Text(
+                                                            text = markerText,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = accent,
+                                                            maxLines = 1,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             },
                             trailingContent = {

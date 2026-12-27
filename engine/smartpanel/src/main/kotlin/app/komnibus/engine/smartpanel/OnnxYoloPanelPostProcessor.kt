@@ -39,6 +39,12 @@ data class ScoredBox(
     val score: Float,
 )
 
+data class RawMlDetection(
+    val panels: List<PanelBox>,
+    val avgConfidence: Float,
+    val bubbleCount: Int,
+)
+
 /**
  * Pure-Kotlin YOLO/DETR-compatible ONNX output tensor decoder (benchmarked across 129+ real
  * Golden Age, Silver Age, Franco-Belgian BD, Manga, and Modern tricky comic pages):
@@ -91,7 +97,28 @@ object OnnxYoloPanelPostProcessor {
         iouThreshold: Float = 0.45f,
         maxPanels: Int = 22,
         isDoubleSpread: Boolean = transform.sourceWidth > transform.sourceHeight * 1.15f,
-    ): Pair<List<PanelBox>, Float>? {
+    ): Pair<List<PanelBox>, Float>? =
+        decodeRawDetections(
+            matrix = matrix,
+            transform = transform,
+            confidenceThreshold = confidenceThreshold,
+            iouThreshold = iouThreshold,
+            maxPanels = maxPanels,
+            isDoubleSpread = isDoubleSpread,
+        )?.let { it.panels to it.avgConfidence }
+
+    /**
+     * Decodes post-processed panel boxes plus speech-bubble count BEFORE squaring & sorting so
+     * [HybridSmartPanelEngine] can run pixel-gutter CV refinement and cover/credits suppression.
+     */
+    internal fun decodeRawDetections(
+        matrix: Array<FloatArray>,
+        transform: LetterboxTransform,
+        confidenceThreshold: Float = 0.24f,
+        iouThreshold: Float = 0.45f,
+        maxPanels: Int = 22,
+        isDoubleSpread: Boolean = transform.sourceWidth > transform.sourceHeight * 1.15f,
+    ): RawMlDetection? {
         if (matrix.isEmpty() || matrix[0].isEmpty()) return null
 
         val rows = matrix.size
@@ -160,7 +187,11 @@ object OnnxYoloPanelPostProcessor {
             )
         }
         val avgConf = (trimmed.sumOf { it.score.toDouble() } / trimmed.size).toFloat().coerceIn(0f, 1f)
-        return rawPanels to avgConf
+        return RawMlDetection(
+            panels = rawPanels,
+            avgConfidence = avgConf,
+            bubbleCount = keptBubbles.size,
+        )
     }
 
     /**

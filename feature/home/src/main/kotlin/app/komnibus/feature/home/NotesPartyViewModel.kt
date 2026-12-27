@@ -17,6 +17,9 @@ import app.komnibus.engine.notes.ComicIdentityResolver
 import app.komnibus.engine.notes.GitHubNotesTransport
 import app.komnibus.engine.notes.NotesPartyAlertManager
 import app.komnibus.engine.notes.NotesSyncCoordinator
+import app.komnibus.engine.notes.NotesSyncStatus
+import app.komnibus.engine.notes.PartyActivityItem
+import app.komnibus.engine.notes.PartnerSeriesProgressUi
 import app.komnibus.engine.notes.PartyQrCodec
 import app.komnibus.engine.notes.PartyRosterFilter
 import app.komnibus.engine.notes.PartyRosterMemberUi
@@ -43,6 +46,21 @@ data class RecentPartyNoteCardData(
     val entryTitle: String?,
 )
 
+data class PartyActivityCardData(
+    val item: PartyActivityItem,
+    val sourceId: String?,
+    val workId: String?,
+    val entryId: String?,
+    val entryKey: String?,
+    val entryTitle: String?,
+)
+
+data class PartnerProgressCardData(
+    val progress: PartnerSeriesProgressUi,
+    val sourceId: String?,
+    val workKey: String?,
+)
+
 data class NotesPartyUiState(
     val activeParty: NotesPartyMembership? = null,
     val syncedComicCount: Int = 0,
@@ -50,7 +68,13 @@ data class NotesPartyUiState(
     val recentNotes: List<RecentPartyNoteCardData> = emptyList(),
     val availableSharedSources: List<SharedSourceInvite> = emptyList(),
     val partyAlertsEnabled: Boolean = true,
+    val hasNotificationPermission: Boolean = true,
+    val isSyncingBackground: Boolean = false,
+    val activityFeed: List<PartyActivityCardData> = emptyList(),
+    val unreadActivityCount: Int = 0,
     val rosterMembers: List<PartyRosterMemberUi> = emptyList(),
+    val sharedPartnerProgress: List<PartnerProgressCardData> = emptyList(),
+    val allPartnerProgress: List<PartnerProgressCardData> = emptyList(),
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
 )
@@ -71,6 +95,7 @@ class NotesPartyViewModel @Inject constructor(
 
     private val busyFlow = MutableStateFlow(false)
     private val statusFlow = MutableStateFlow<String?>(null)
+    private val permissionRefreshTick = MutableStateFlow(0)
 
     private val partyStatsFlow = notesDao.observeActiveParty().flatMapLatest { party ->
         if (party == null) {
@@ -85,27 +110,58 @@ class NotesPartyViewModel @Inject constructor(
         }
     }
 
+    private data class PartyMetaBundle(
+        val busy: Boolean,
+        val msg: String?,
+        val alertsOn: Boolean,
+        val cachedRoster: app.komnibus.engine.notes.CachedPartyRoster,
+        val syncStatus: NotesSyncStatus,
+        val activity: List<PartyActivityItem>,
+        val hasNotifPerm: Boolean,
+    )
+
+    private val metaBundleFlow = combine(
+        combine(busyFlow, statusFlow, preferencesRepository.preferences, syncCoordinator.roster) { busy, msg, prefs, cachedRoster ->
+            Triple(busy, msg, prefs.partyAlertsEnabled) to cachedRoster
+        },
+        combine(syncCoordinator.status, alertManager.activityFeed, permissionRefreshTick) { syncStatus, activity, _ ->
+            Triple(syncStatus, activity, alertManager.hasNotificationPermission())
+        },
+    ) { (triple, cachedRoster), (syncStatus, activity, hasPerm) ->
+        PartyMetaBundle(
+            busy = triple.first,
+            msg = triple.second,
+            alertsOn = triple.third,
+            cachedRoster = cachedRoster,
+            syncStatus = syncStatus,
+            activity = activity,
+            hasNotifPerm = hasPerm,
+        )
+    }
+
     val uiState: StateFlow<NotesPartyUiState> = combine(
         partyStatsFlow,
         notesDao.observeRecentNotes(10),
         workDao.observeAll(),
         repoDao.observeAll(),
-        combine(busyFlow, statusFlow, preferencesRepository.preferences, syncCoordinator.roster) { busy, msg, prefs, cachedRoster ->
-            listOf(busy, msg, prefs.partyAlertsEnabled, cachedRoster)
-        },
-    ) { (party, comicCount, noteCount), recentNotes, works, repos, metaList ->
-        val busy = metaList[0] as Boolean
-        val msg = metaList[1] as String?
-        val alertsOn = metaList[2] as Boolean
-        val cachedRoster = metaList[3] as app.komnibus.engine.notes.CachedPartyRoster
+        metaBundleFlow,
+    ) { (party, comicCount, noteCount), recentNotes, works, repos, meta ->
         val worksByNorm = works.associateBy { it.title.lowercase().trim() }
+        val worksBySeriesKey = works.associateBy {
+            comicIdentityResolver.computeCanonicalIssueKey(it.title, "", null).substringBefore("#")
+        }
         val entriesAll = entryDao.getAll()
         val entriesByWorkId = entriesAll.groupBy { it.workId }
 
         val cards = recentNotes.map { nEntity ->
             val note = nEntity.toDomain()
+            val seriesKey = note.canonicalIssueKey.substringBefore("#")
             val work = worksByNorm[note.seriesTitle.lowercase().trim()]
-                ?: works.firstOrNull { note.canonicalIssueKey.startsWith(comicIdentityResolver.computeCanonicalIssueKey(it.title, "", null).substringBefore("#")) }
+                ?: worksBySeriesKey[seriesKey]
+                ?: works.firstOrNull {
+                    val wk = comicIdentityResolver.computeCanonicalIssueKey(it.title, "", null).substringBefore("#")
+                    wk.isNotBlank() && note.canonicalIssueKey.startsWith(wk)
+                }
             val matchedEntry = work?.let { w ->
                 entriesByWorkId[w.id].orEmpty().firstOrNull { e ->
                     comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number) == note.canonicalIssueKey
@@ -121,6 +177,26 @@ class NotesPartyViewModel @Inject constructor(
             )
         }
 
+        val activityCards = meta.activity.map { act ->
+            val seriesKey = act.canonicalIssueKey.substringBefore("#")
+            val work = worksByNorm[act.seriesTitle.lowercase().trim()]
+                ?: (if (seriesKey.isNotBlank()) worksBySeriesKey[seriesKey] else null)
+            val matchedEntry = work?.let { w ->
+                entriesByWorkId[w.id].orEmpty().firstOrNull { e ->
+                    act.canonicalIssueKey.isNotBlank() &&
+                        comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number) == act.canonicalIssueKey
+                } ?: entriesByWorkId[w.id]?.firstOrNull()
+            }
+            PartyActivityCardData(
+                item = act,
+                sourceId = work?.sourceId,
+                workId = work?.id,
+                entryId = matchedEntry?.id,
+                entryKey = matchedEntry?.sourceKey,
+                entryTitle = matchedEntry?.title ?: act.issueLabel.ifBlank { act.seriesTitle },
+            )
+        }
+
         val shareableRepos = repos.map { r ->
             SharedSourceInvite(kind = "REPO", name = r.name, url = r.indexUrl, repoKind = r.kind)
         }
@@ -132,15 +208,52 @@ class NotesPartyViewModel @Inject constructor(
                 comicIdentityResolver.computeCanonicalIssueKey(w.title, e.title, e.number)
             }.toSet()
 
+        val myKnownSeriesKeys = buildSet {
+            works.forEach { w ->
+                val key = comicIdentityResolver.computeCanonicalIssueKey(w.title, "", null).substringBefore("#")
+                if (key.isNotBlank()) add(key)
+            }
+            myStartedKeys.forEach { k ->
+                val key = k.substringBefore("#")
+                if (key.isNotBlank()) add(key)
+            }
+        }
+
         val roster = if (party != null) {
             PartyRosterFilter.buildSpoilerSafeRoster(
                 myAuthorId = party.authorId,
                 myDisplayName = party.displayName,
                 myPinColorHex = party.pinColorHex,
                 myStartedCanonicalKeys = myStartedKeys,
-                manifestMembers = cachedRoster.members,
-                partnerProgress = cachedRoster.partnerProgress,
+                manifestMembers = meta.cachedRoster.members,
+                partnerProgress = meta.cachedRoster.partnerProgress,
             )
+        } else emptyList()
+
+        val sharedPartnerProgress = if (party != null) {
+            PartyRosterFilter.buildPartnerSeriesProgress(
+                myAuthorId = party.authorId,
+                myKnownSeriesKeys = myKnownSeriesKeys,
+                manifestMembers = meta.cachedRoster.members,
+                partnerProgress = meta.cachedRoster.partnerProgress,
+                includeAllSeries = false,
+            ).map { prog ->
+                val work = worksBySeriesKey[prog.seriesKey] ?: worksByNorm[prog.seriesTitle.lowercase().trim()]
+                PartnerProgressCardData(progress = prog, sourceId = work?.sourceId, workKey = work?.sourceKey)
+            }
+        } else emptyList()
+
+        val allPartnerProgress = if (party != null) {
+            PartyRosterFilter.buildPartnerSeriesProgress(
+                myAuthorId = party.authorId,
+                myKnownSeriesKeys = myKnownSeriesKeys,
+                manifestMembers = meta.cachedRoster.members,
+                partnerProgress = meta.cachedRoster.partnerProgress,
+                includeAllSeries = true,
+            ).map { prog ->
+                val work = worksBySeriesKey[prog.seriesKey] ?: worksByNorm[prog.seriesTitle.lowercase().trim()]
+                PartnerProgressCardData(progress = prog, sourceId = work?.sourceId, workKey = work?.sourceKey)
+            }
         } else emptyList()
 
         NotesPartyUiState(
@@ -149,10 +262,16 @@ class NotesPartyViewModel @Inject constructor(
             totalNoteCount = noteCount,
             recentNotes = cards,
             availableSharedSources = shareableRepos,
-            partyAlertsEnabled = alertsOn,
+            partyAlertsEnabled = meta.alertsOn,
+            hasNotificationPermission = meta.hasNotifPerm,
+            isSyncingBackground = meta.syncStatus is NotesSyncStatus.Syncing,
+            activityFeed = activityCards,
+            unreadActivityCount = activityCards.count { !it.item.isRead },
             rosterMembers = roster,
-            isBusy = busy,
-            statusMessage = msg,
+            sharedPartnerProgress = sharedPartnerProgress,
+            allPartnerProgress = allPartnerProgress,
+            isBusy = meta.busy,
+            statusMessage = meta.msg,
         )
     }.stateIn(viewModelScope, SharingStarted.Eagerly, NotesPartyUiState())
 
@@ -356,7 +475,20 @@ class NotesPartyViewModel @Inject constructor(
         }
     }
 
+    fun refreshNotificationPermission() {
+        permissionRefreshTick.value += 1
+    }
+
+    fun markActivityRead(id: String) {
+        alertManager.markActivityRead(id)
+    }
+
+    fun markAllActivityRead() {
+        alertManager.markAllActivityRead()
+    }
+
     fun sendTestPartyAlert() {
+        permissionRefreshTick.value += 1
         val posted = alertManager.sendTestNotification()
         statusFlow.value = if (posted) {
             "Test alert sent — check your notification shade!"
@@ -369,6 +501,8 @@ class NotesPartyViewModel @Inject constructor(
         viewModelScope.launch {
             notesDao.deactivateAllParties()
             alertManager.cancelPeriodicCheck()
+            alertManager.clearActivityFeed()
+            syncCoordinator.clearRosterCache()
             statusFlow.value = "Disconnected from party. Your local notes remain safe on device."
         }
     }

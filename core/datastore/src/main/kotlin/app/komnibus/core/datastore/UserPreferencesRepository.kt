@@ -66,6 +66,7 @@ data class UserPreferences(
     val partyAlertsEnabled: Boolean = true,
     val notifiedPartyNoteIds: Set<String> = emptySet(),
     val notifiedPartyProgressKeys: Set<String> = emptySet(),
+    val notifiedPartyEventIds: Set<String> = emptySet(),
     val libraryAutoUpdateEnabled: Boolean = false,
     val libraryUpdateAlertsEnabled: Boolean = true,
     val incognitoMode: Boolean = false,
@@ -123,6 +124,7 @@ class UserPreferencesRepository @Inject constructor(
         val PARTY_ALERTS_ENABLED = booleanPreferencesKey("party_alerts_enabled")
         val NOTIFIED_PARTY_NOTE_IDS = stringSetPreferencesKey("notified_party_note_ids")
         val NOTIFIED_PARTY_PROGRESS_KEYS = stringSetPreferencesKey("notified_party_progress_keys")
+        val NOTIFIED_PARTY_EVENT_IDS = stringSetPreferencesKey("notified_party_event_ids")
         val LIBRARY_AUTO_UPDATE_ENABLED = booleanPreferencesKey("library_auto_update_enabled")
         val LIBRARY_UPDATE_ALERTS_ENABLED = booleanPreferencesKey("library_update_alerts_enabled")
         val INCOGNITO_MODE = booleanPreferencesKey("incognito_mode")
@@ -193,6 +195,7 @@ class UserPreferencesRepository @Inject constructor(
             partyAlertsEnabled = prefs[Keys.PARTY_ALERTS_ENABLED] ?: true,
             notifiedPartyNoteIds = prefs[Keys.NOTIFIED_PARTY_NOTE_IDS] ?: emptySet(),
             notifiedPartyProgressKeys = prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] ?: emptySet(),
+            notifiedPartyEventIds = prefs[Keys.NOTIFIED_PARTY_EVENT_IDS] ?: emptySet(),
             libraryAutoUpdateEnabled = prefs[Keys.LIBRARY_AUTO_UPDATE_ENABLED] ?: false,
             libraryUpdateAlertsEnabled = prefs[Keys.LIBRARY_UPDATE_ALERTS_ENABLED] ?: true,
             incognitoMode = prefs[Keys.INCOGNITO_MODE] ?: false,
@@ -422,6 +425,14 @@ class UserPreferencesRepository @Inject constructor(
         dataStore.edit { prefs ->
             val merged = (prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] ?: emptySet()) + keys
             prefs[Keys.NOTIFIED_PARTY_PROGRESS_KEYS] = if (merged.size > 500) merged.toList().takeLast(500).toSet() else merged
+        }
+    }
+
+    suspend fun markPartyEventsNotified(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        dataStore.edit { prefs ->
+            val merged = (prefs[Keys.NOTIFIED_PARTY_EVENT_IDS] ?: emptySet()) + ids
+            prefs[Keys.NOTIFIED_PARTY_EVENT_IDS] = if (merged.size > 500) merged.toList().takeLast(500).toSet() else merged
         }
     }
 

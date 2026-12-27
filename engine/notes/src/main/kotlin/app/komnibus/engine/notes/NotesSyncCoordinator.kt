@@ -95,11 +95,21 @@ class NotesSyncCoordinator @Inject constructor(
                 )
             } ?: return Result.success(NotesSyncReport(syncedAtEpochMs = now))
 
-            val isIncognito = runCatching { preferencesRepository.preferences.first().incognitoMode }.getOrDefault(false)
+            val prefs = runCatching { preferencesRepository.preferences.first() }.getOrNull()
+            if (prefs?.partyAlertsEnabled != false) {
+                alertManager.ensureChannel()
+                alertManager.ensurePeriodicCheckScheduled()
+            }
+            val isIncognito = prefs?.incognitoMode ?: false
             val localProgress = if (isIncognito) emptyList() else buildLocalProgressSnapshot()
+            val needsRosterHydration = _roster.value.members.isEmpty() || _roster.value.partnerProgress.isEmpty()
             lastAttemptEpochMs = now
             _status.value = NotesSyncStatus.Syncing
-            val result = transport.syncParty(party, localProgress)
+            val result = transport.syncParty(
+                party = party,
+                localProgress = localProgress,
+                forceHydratePartnerProgress = needsRosterHydration,
+            )
             result.onSuccess { report ->
                 _status.value = NotesSyncStatus.Synced(report)
                 if (report.partnerProgress.isNotEmpty()) {
@@ -109,8 +119,8 @@ class NotesSyncCoordinator @Inject constructor(
                     _roster.value = next
                     saveRosterCache(next)
                 }
-                // Refresh manifest member roster opportunistically when tree changed
-                if (!report.notModifiedTree) {
+                // Refresh manifest member roster when tree changed or roster cache is empty
+                if (!report.notModifiedTree || _roster.value.members.isEmpty()) {
                     runCatching {
                         val manifest = transport.fetchPartyManifest(
                             party.repoOwner,
@@ -137,11 +147,19 @@ class NotesSyncCoordinator @Inject constructor(
             result
         }
 
+    suspend fun syncOnAppOpen(): Result<NotesSyncReport> =
+        syncNow(minIntervalMs = 15_000L, scheduleRetryOnFailure = true)
+
     suspend fun syncOnComicOpen(): Result<NotesSyncReport> =
         syncNow(minIntervalMs = 5_000L, scheduleRetryOnFailure = false)
 
     suspend fun syncOnSessionEnd(): Result<NotesSyncReport> =
         syncNow(minIntervalMs = 0L, scheduleRetryOnFailure = true)
+
+    fun clearRosterCache() {
+        _roster.value = CachedPartyRoster()
+        runCatching { rosterFile.delete() }
+    }
 
     private suspend fun buildLocalProgressSnapshot(): List<ComicReadProgress> = runCatching {
         val worksById = workDao.getAll().associateBy { it.id }

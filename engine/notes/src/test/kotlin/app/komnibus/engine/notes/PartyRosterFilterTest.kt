@@ -40,4 +40,50 @@ class PartyRosterFilterTest {
         assertEquals("shared#1", sam.sharedStartedComics.single().canonicalIssueKey)
         assertTrue(sam.sharedStartedComics.none { it.canonicalIssueKey == "secret#99" })
     }
+
+    @Test
+    fun buildPartnerSeriesProgress_filtersByLibraryAndAggregatesLatestAndCompleted() {
+        val members = listOf(
+            PartyMemberProfile("READER-2000", "partner", "Sam", 0xFF047857, 2L),
+        )
+        val partnerProg = listOf(
+            AuthorPartyProgressFile(
+                partyId = "p1", authorId = "partner", authorName = "Sam", updatedAtEpochMs = 900L,
+                comics = listOf(
+                    ComicReadProgress("shared#1", "Shared Comic", "#1", maxPageRead = 19, totalPages = 20, isRead = true, updatedAtEpochMs = 500L),
+                    ComicReadProgress("shared#2", "Shared Comic", "#2", maxPageRead = 11, totalPages = 20, isRead = false, updatedAtEpochMs = 800L),
+                    ComicReadProgress("other#1", "Other Series", "#1", maxPageRead = 5, totalPages = 24, isRead = false, updatedAtEpochMs = 900L),
+                ),
+            ),
+        )
+
+        val sharedOnly = PartyRosterFilter.buildPartnerSeriesProgress(
+            myAuthorId = "me",
+            myKnownSeriesKeys = setOf("shared"),
+            manifestMembers = members,
+            partnerProgress = partnerProg,
+            includeAllSeries = false,
+        )
+        assertEquals(1, sharedOnly.size)
+        assertEquals("shared", sharedOnly.single().seriesKey)
+        assertEquals("#2", sharedOnly.single().latestIssue.issueLabel)
+        assertEquals(1, sharedOnly.single().completedIssueCount)
+        assertEquals(2, sharedOnly.single().totalTrackedIssues)
+        assertEquals(0xFF047857, sharedOnly.single().pinColorHex)
+
+        val allReading = PartyRosterFilter.buildPartnerSeriesProgress(
+            myAuthorId = "me",
+            myKnownSeriesKeys = setOf("shared"),
+            manifestMembers = members,
+            partnerProgress = partnerProg,
+            includeAllSeries = true,
+        )
+        assertEquals(2, allReading.size)
+        assertEquals("other", allReading.first().seriesKey)
+
+        val issueMap = PartyRosterFilter.buildIssueProgressMap("me", members, partnerProg)
+        assertEquals(1, issueMap["shared#2"]?.size)
+        assertEquals("Sam", issueMap["shared#2"]?.single()?.displayName)
+        assertEquals(11, issueMap["shared#2"]?.single()?.maxPageRead)
+    }
 }

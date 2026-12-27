@@ -68,9 +68,10 @@ private data class AniListCoverDto(
 )
 
 /**
- * Built-in, zero-API-key full-year live release calendar fetcher combining:
- * 1. Solicited New Comic Book Day (NCBD) Western comic releases from League of Comic Geeks
- *    across the upcoming 44 weeks (~10+ months / rest of the year), excluding variant covers.
+ * Built-in, zero-API-key live release calendar fetcher combining:
+ * 1. Solicited New Comic Book Day (NCBD) Western comic releases from FreshComics
+ *    (with League of Comic Geeks fallback) across the upcoming 12 weeks, deduplicating
+ *    variant covers and skipping reprints.
  * 2. Trending currently-releasing AND upcoming (`NOT_YET_RELEASED`) Manga & Manhwa from AniList GraphQL.
  */
 @Singleton
@@ -79,7 +80,7 @@ class BuiltInCalendarFetcher @Inject constructor(
 ) {
     suspend fun fetchLiveReleases(
         today: LocalDate = LocalDate.now(),
-        weeksAhead: Int = 44,
+        weeksAhead: Int = 12,
     ): List<WeeklyReleaseDto> = withContext(Dispatchers.IO) {
         coroutineScope {
             val baseWednesday = computeCurrentNcbdWednesday(today)
@@ -114,6 +115,28 @@ class BuiltInCalendarFetcher @Inject constructor(
     }
 
     private fun fetchNcbdWeek(wednesday: LocalDate, maxItems: Int): List<WeeklyReleaseDto> {
+        val fresh = runCatching { fetchFreshComicsWeek(wednesday, maxItems) }.getOrDefault(emptyList())
+        if (fresh.isNotEmpty()) return fresh
+        return fetchLeagueOfComicGeeksWeek(wednesday, maxItems)
+    }
+
+    private fun fetchFreshComicsWeek(wednesday: LocalDate, maxItems: Int): List<WeeklyReleaseDto> {
+        val isoDate = wednesday.format(ISO_DATE_FMT)
+        val url = "https://freshcomics.us/issues/$isoDate"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept", "text/html,application/xhtml+xml")
+            .build()
+
+        val html = okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body?.string().orEmpty()
+        }
+        return parseFreshComicsHtml(html, releaseDateIso = isoDate, maxItems = maxItems)
+    }
+
+    private fun fetchLeagueOfComicGeeksWeek(wednesday: LocalDate, maxItems: Int): List<WeeklyReleaseDto> {
         val pathDate = wednesday.format(URL_DATE_FMT)
         val isoDate = wednesday.format(ISO_DATE_FMT)
         val url = "https://leagueofcomicgeeks.com/comics/new-comics/$pathDate"
@@ -175,7 +198,126 @@ class BuiltInCalendarFetcher @Inject constructor(
         private val URL_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy/MM/dd")
         private val ISO_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
         private val ISSUE_SUFFIX_REGEX = Regex("^(.+?)\\s+#(\\d+(?:\\.\\d+)?(?:[A-Za-z])?)\\b.*$")
+        private val TRAILING_PAREN_REGEX = Regex("\\s*\\(([^()]+)\\)\\s*$")
+        private val VARIANT_TAG_REGEX = Regex(
+            "(cover|variant|printing|incentive|foil|virgin|sketch|homage|ratio|card\\s*stock|connecting|blank|b&w|raw\\s*art|1:\\d+)",
+            RegexOption.IGNORE_CASE,
+        )
+        private val REPRINT_PRINTING_REGEX = Regex(
+            "\\b(2nd|3rd|4th|5th|second|third|fourth)\\s+printing\\b|\\breprint\\b",
+            RegexOption.IGNORE_CASE,
+        )
         private val json = Json { ignoreUnknownKeys = true }
+
+        internal fun stripVariantSuffix(rawTitle: String): String {
+            var current = rawTitle.trim()
+            while (true) {
+                val match = TRAILING_PAREN_REGEX.find(current) ?: break
+                val inner = match.groupValues[1]
+                if (!VARIANT_TAG_REGEX.containsMatchIn(inner)) break
+                current = current.removeRange(match.range).trim()
+            }
+            return current
+        }
+
+        internal fun isVariantOrReprintTitle(rawTitle: String): Boolean {
+            val lower = rawTitle.lowercase()
+            return Regex("\\b1:\\d+\\b").containsMatchIn(lower) ||
+                lower.contains("variant") ||
+                lower.contains("b&w") ||
+                lower.contains("blank") ||
+                lower.contains("raw art") ||
+                lower.contains("incentive") ||
+                lower.contains("foil") ||
+                lower.contains("homage") ||
+                lower.contains("card stock") ||
+                lower.contains("connecting cover") ||
+                REPRINT_PRINTING_REGEX.containsMatchIn(lower)
+        }
+
+        internal fun parseFreshComicsHtml(
+            html: String,
+            releaseDateIso: String,
+            maxItems: Int = 80,
+        ): List<WeeklyReleaseDto> {
+            if (html.isBlank()) return emptyList()
+            val doc = Jsoup.parse(html)
+            val publisherBlocks = doc.select("div.col-12.bg-white")
+            if (publisherBlocks.isEmpty()) return emptyList()
+
+            data class Candidate(
+                val isVariant: Boolean,
+                val hasCover: Boolean,
+                val rankScore: Int,
+                val dto: WeeklyReleaseDto,
+            )
+
+            val deduped = linkedMapOf<String, Candidate>()
+            for (block in publisherBlocks) {
+                val publisher = block.selectFirst("h2")?.text()?.trim().orEmpty()
+                if (publisher.isBlank()) continue
+                val pubTier = HomePullHighlightsSelector.publisherTier(publisher)
+
+                for (card in block.select("div.card")) {
+                    val isReprintBadge = card.select("p").any { p ->
+                        p.text().trim().equals("Reprint", ignoreCase = true)
+                    }
+                    if (isReprintBadge) continue
+
+                    val rawTitle = card.selectFirst("small")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                        ?: card.selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                        ?: continue
+
+                    if (REPRINT_PRINTING_REGEX.containsMatchIn(rawTitle)) continue
+
+                    val cleanTitle = stripVariantSuffix(rawTitle)
+                    if (cleanTitle.isBlank()) continue
+
+                    val isVariant = isVariantOrReprintTitle(rawTitle)
+                    val href = card.selectFirst("a[href]")?.attr("href").orEmpty()
+                    val coverUrl = card.selectFirst("img")?.attr("src")?.trim()?.takeIf { it.startsWith("http") }
+
+                    val dedupeKey = "${publisher.lowercase()}|${cleanTitle.lowercase()}"
+                    val existing = deduped[dedupeKey]
+                    val shouldReplace = existing == null ||
+                        (existing.isVariant && !isVariant) ||
+                        (existing.isVariant == isVariant && !existing.hasCover && coverUrl != null)
+                    if (!shouldReplace) continue
+
+                    val (seriesTitle, issueNumber) = splitSeriesAndIssue(cleanTitle)
+                    val slug = href.substringAfterLast('/').ifBlank {
+                        cleanTitle.lowercase().replace(Regex("[^a-z0-9]+"), "-")
+                    }.trim('-')
+                    val titleLower = cleanTitle.lowercase()
+                    val rankScore = pubTier +
+                        (if (coverUrl != null) 200 else 0) +
+                        (if (!isVariant) 50 else 0) +
+                        (if (HomePullHighlightsSelector.matchesMainstreamKeyword(titleLower)) 180 else 0) +
+                        (if (issueNumber == "1") 35 else 0) +
+                        (if (HomePullHighlightsSelector.isReprintOrCollectedTitle(titleLower)) -250 else 0)
+
+                    deduped[dedupeKey] = Candidate(
+                        isVariant = isVariant,
+                        hasCover = coverUrl != null,
+                        rankScore = rankScore,
+                        dto = WeeklyReleaseDto(
+                            id = "fc-$releaseDateIso-$slug",
+                            title = cleanTitle,
+                            seriesTitle = seriesTitle,
+                            publisher = publisher,
+                            issueNumber = issueNumber,
+                            releaseDateIso = releaseDateIso,
+                            coverUrl = coverUrl,
+                        ),
+                    )
+                }
+            }
+
+            return deduped.values
+                .sortedWith(compareByDescending<Candidate> { it.rankScore }.thenBy { it.dto.title.lowercase() })
+                .take(maxItems)
+                .map { it.dto }
+        }
 
         fun computeCurrentNcbdWednesday(today: LocalDate): LocalDate =
             when (today.dayOfWeek) {

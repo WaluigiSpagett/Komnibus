@@ -35,6 +35,7 @@ dependencies {
     implementation(project(":core:network"))
     implementation(project(":core:ui"))
     implementation(project(":engine:downloader"))
+    implementation(project(":engine:metadata"))
     implementation(project(":engine:resolver"))
     implementation(project(":engine:sync"))
     implementation(project(":engine:notes"))

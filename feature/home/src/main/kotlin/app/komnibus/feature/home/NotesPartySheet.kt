@@ -52,6 +52,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -89,6 +90,8 @@ import app.komnibus.engine.notes.PartyInvitePayload
 import app.komnibus.engine.notes.PartyQrCodec
 import app.komnibus.engine.notes.PartyRosterMemberUi
 import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.NotificationsOff
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.FileOutputStream
@@ -113,7 +116,11 @@ fun NotesPartySheet(
     pendingInviteUri: String? = null,
     availableSharedSources: List<SharedSourceInvite>,
     partyAlertsEnabled: Boolean = true,
+    hasNotificationPermission: Boolean = true,
     rosterMembers: List<PartyRosterMemberUi> = emptyList(),
+    activityFeed: List<PartyActivityCardData> = emptyList(),
+    sharedPartnerProgress: List<PartnerProgressCardData> = emptyList(),
+    allPartnerProgress: List<PartnerProgressCardData> = emptyList(),
     onDismiss: () -> Unit,
     onCreateParty: (
         partyName: String,
@@ -136,7 +143,11 @@ fun NotesPartySheet(
     ) -> Unit,
     onSyncNow: () -> Unit,
     onTogglePartyAlerts: (Boolean) -> Unit = {},
+    onPermissionResult: (Boolean) -> Unit = {},
     onSendTestAlert: () -> Unit = {},
+    onMarkAllActivityRead: () -> Unit = {},
+    onActivityClick: (PartyActivityCardData) -> Unit = {},
+    onPartnerProgressClick: (PartnerProgressCardData) -> Unit = {},
     onLeaveParty: () -> Unit,
     onConsumePendingInvite: () -> Unit = {},
 ) {
@@ -202,11 +213,19 @@ fun NotesPartySheet(
                     totalNoteCount = totalNoteCount,
                     isBusy = isBusy,
                     partyAlertsEnabled = partyAlertsEnabled,
+                    hasNotificationPermission = hasNotificationPermission,
                     rosterMembers = rosterMembers,
+                    activityFeed = activityFeed,
+                    sharedPartnerProgress = sharedPartnerProgress,
+                    allPartnerProgress = allPartnerProgress,
                     fmt = fmt,
                     onSyncNow = onSyncNow,
                     onTogglePartyAlerts = onTogglePartyAlerts,
+                    onPermissionResult = onPermissionResult,
                     onSendTestAlert = onSendTestAlert,
+                    onMarkAllActivityRead = onMarkAllActivityRead,
+                    onActivityClick = onActivityClick,
+                    onPartnerProgressClick = onPartnerProgressClick,
                     onLeaveParty = onLeaveParty,
                     onShareQr = { includeRejoinCode ->
                         scope.launch {
@@ -542,11 +561,19 @@ private fun ActivePartyDashboard(
     totalNoteCount: Int,
     isBusy: Boolean,
     partyAlertsEnabled: Boolean,
+    hasNotificationPermission: Boolean,
     rosterMembers: List<PartyRosterMemberUi>,
+    activityFeed: List<PartyActivityCardData>,
+    sharedPartnerProgress: List<PartnerProgressCardData>,
+    allPartnerProgress: List<PartnerProgressCardData>,
     fmt: SimpleDateFormat,
     onSyncNow: () -> Unit,
     onTogglePartyAlerts: (Boolean) -> Unit,
+    onPermissionResult: (Boolean) -> Unit,
     onSendTestAlert: () -> Unit,
+    onMarkAllActivityRead: () -> Unit,
+    onActivityClick: (PartyActivityCardData) -> Unit,
+    onPartnerProgressClick: (PartnerProgressCardData) -> Unit,
     onLeaveParty: () -> Unit,
     onShareQr: (includeRejoinCode: Boolean) -> Unit,
 ) {
@@ -606,7 +633,7 @@ private fun ActivePartyDashboard(
             )
             Text(
                 text = party.lastSyncedAtEpochMs?.let { "Last synced: ${fmt.format(Date(it))}" }
-                    ?: "Not synced yet — tap Sync Now or open a comic.",
+                    ?: "Syncs automatically when you open Komnibus or finish reading.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -713,11 +740,13 @@ private fun ActivePartyDashboard(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        onPermissionResult(granted)
         if (granted) onTogglePartyAlerts(true)
     }
 
-    // Spoiler-Safe Party Member Roster (ONLY shows comics you've both started)
-    if (rosterMembers.isNotEmpty()) {
+    // In-app Party Activity / Alerts Inbox
+    if (activityFeed.isNotEmpty()) {
+        val unreadCount = activityFeed.count { !it.item.isRead }
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerLow,
             shape = RoundedCornerShape(12.dp),
@@ -727,45 +756,259 @@ private fun ActivePartyDashboard(
                 modifier = Modifier.padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (unreadCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (unreadCount > 0) "Party Activity ($unreadCount new)" else "Recent Party Activity",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    if (unreadCount > 0) {
+                        TextButton(onClick = onMarkAllActivityRead) {
+                            Text("Mark all read", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                activityFeed.take(6).forEach { entry ->
+                    val act = entry.item
+                    Surface(
+                        color = if (!act.isRead) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onActivityClick(entry) },
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (!act.isRead) {
+                                Box(
+                                    modifier = Modifier
+                                        .padding(top = 5.dp)
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = act.title,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (!act.isRead) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = formatRelativeTime(act.createdAtEpochMs),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Text(
+                                    text = act.body,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Upgraded Party Reading Progress & Roster Card
+    if (rosterMembers.isNotEmpty() || allPartnerProgress.isNotEmpty()) {
+        var showAllReading by remember(sharedPartnerProgress.isEmpty()) {
+            mutableStateOf(sharedPartnerProgress.isEmpty())
+        }
+        val visibleProgress = if (showAllReading) allPartnerProgress else sharedPartnerProgress
+
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    text = "Party Roster (${rosterMembers.size})",
+                    text = "Party Progress & Roster (${rosterMembers.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                 )
-                rosterMembers.forEach { member ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(member.pinColorHex)),
-                            )
-                            Text(
-                                text = member.displayName + if (member.isMe) " (You)" else "",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                        if (!member.isMe) {
-                            if (member.sharedStartedComics.isEmpty()) {
-                                Text(
-                                    text = "   No shared comics started yet (unstarted series stay hidden)",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            } else {
-                                member.sharedStartedComics.take(4).forEach { c ->
-                                    val status = if (c.isRead) "Finished" else "p.${c.maxPageRead + 1}"
+                if (rosterMembers.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        rosterMembers.forEach { member ->
+                            Surface(
+                                color = Color(member.pinColorHex).copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, Color(member.pinColorHex).copy(alpha = 0.45f)),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(member.pinColorHex)),
+                                    )
                                     Text(
-                                        text = "   • ${c.seriesTitle} (${c.issueLabel}): $status",
+                                        text = member.displayName + if (member.isMe) " (You)" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (allPartnerProgress.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !showAllReading,
+                            onClick = { showAllReading = false },
+                            label = { Text("Library & Started (${sharedPartnerProgress.size})", maxLines = 1) },
+                        )
+                        FilterChip(
+                            selected = showAllReading,
+                            onClick = { showAllReading = true },
+                            label = { Text("All Reading (${allPartnerProgress.size})", maxLines = 1) },
+                        )
+                    }
+                }
+                if (visibleProgress.isEmpty()) {
+                    Text(
+                        text = if (!showAllReading && allPartnerProgress.isNotEmpty()) {
+                            "No overlapping series in your library yet — switch to \"All Reading\" to see what they've read."
+                        } else {
+                            "No partner reading progress synced yet. Progress uploads automatically when you read or close an issue."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    visibleProgress.forEach { card ->
+                        val p = card.progress
+                        val latest = p.latestIssue
+                        val progressFraction = when {
+                            latest.isRead -> 1f
+                            latest.totalPages > 0 -> ((latest.maxPageRead + 1f) / latest.totalPages).coerceIn(0f, 1f)
+                            else -> 0f
+                        }
+                        val statusText = if (latest.isRead) {
+                            "${latest.issueLabel} • Finished"
+                        } else if (latest.totalPages > 0) {
+                            "${latest.issueLabel} • p.${latest.maxPageRead + 1}/${latest.totalPages}"
+                        } else {
+                            "${latest.issueLabel} • p.${latest.maxPageRead + 1}"
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, Color(p.pinColorHex).copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPartnerProgressClick(card) },
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(9.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(p.pinColorHex)),
+                                        )
+                                        Text(
+                                            text = p.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(p.pinColorHex),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    Text(
+                                        text = formatRelativeTime(p.lastUpdatedEpochMs),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Text(
+                                    text = p.seriesTitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(statusText)
+                                        if (p.completedIssueCount > 0) {
+                                            append(" • ${p.completedIssueCount} finished")
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (progressFraction > 0f) {
+                                    LinearProgressIndicator(
+                                        progress = { progressFraction },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(999.dp)),
+                                        color = Color(p.pinColorHex),
+                                        trackColor = Color(p.pinColorHex).copy(alpha = 0.16f),
                                     )
                                 }
                             }
@@ -784,7 +1027,7 @@ private fun ActivePartyDashboard(
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -798,7 +1041,7 @@ private fun ActivePartyDashboard(
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        text = "Spoiler-free notifications when your partner reads ahead or pins notes.",
+                        text = "Spoiler-free alerts for new sticky notes, replies, reactions, and read-ahead.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -806,15 +1049,51 @@ private fun ActivePartyDashboard(
                 Switch(
                     checked = partyAlertsEnabled,
                     onCheckedChange = { enable ->
-                        if (enable) {
+                        if (enable && !hasNotificationPermission) {
                             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         } else {
-                            onTogglePartyAlerts(false)
+                            onTogglePartyAlerts(enable)
                         }
                     },
                 )
             }
-            if (partyAlertsEnabled) {
+            if (partyAlertsEnabled && !hasNotificationPermission) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsOff,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Android notification permission is currently off — system alerts won't appear until allowed.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Button(
+                            onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Allow System Notifications", maxLines = 1)
+                        }
+                    }
+                }
+            }
+            if (partyAlertsEnabled && hasNotificationPermission) {
                 TextButton(onClick = onSendTestAlert) {
                     Text("Send Test Alert", style = MaterialTheme.typography.labelMedium)
                 }
@@ -864,6 +1143,21 @@ private fun NoteColorPickerRow(
                     .clickable { onSelect(hex) },
             )
         }
+    }
+}
+
+internal fun formatRelativeTime(epochMs: Long): String {
+    if (epochMs <= 0L) return ""
+    val diffMs = (System.currentTimeMillis() - epochMs).coerceAtLeast(0L)
+    val mins = diffMs / 60_000L
+    val hours = diffMs / 3_600_000L
+    val days = diffMs / 86_400_000L
+    return when {
+        mins < 1L -> "Just now"
+        mins < 60L -> "${mins}m ago"
+        hours < 24L -> "${hours}h ago"
+        days < 14L -> "${days}d ago"
+        else -> SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(epochMs))
     }
 }
 

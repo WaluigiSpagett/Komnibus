@@ -10,6 +10,8 @@ import app.komnibus.core.database.entity.PageNoteEntity
 import app.komnibus.core.model.AuthorComicNotesFile
 import app.komnibus.core.model.AuthorPartyProgressFile
 import app.komnibus.core.model.ComicReadProgress
+import app.komnibus.core.model.NoteReaction
+import app.komnibus.core.model.NoteReply
 import app.komnibus.core.model.NotesPartyMembership
 import app.komnibus.core.model.PageNote
 import kotlinx.coroutines.flow.Flow
@@ -258,6 +260,88 @@ class GitHubNotesTransportTest {
         assertTrue(runWithCode(403) is NotesSyncException.AuthError)
         assertTrue(runWithCode(429) is NotesSyncException.RateLimited)
         assertTrue(runWithCode(0, ioErr = true) is NotesSyncException.NetworkOffline)
+    }
+
+    @Test
+    fun syncParty_tracksNewPartnerRepliesAndReactions_withRelatedNotes() = runBlocking {
+        val fakeRepo = FakeGitHubInterceptor()
+        val dao = InMemoryNotesDao()
+        dao.upsertNote(
+            PageNoteEntity(
+                id = "n-parent", partyId = "party-1", comicSlug = "slug-social",
+                canonicalIssueKey = "daredevil#1", fileFingerprint = null,
+                seriesTitle = "Daredevil", issueLabel = "#1", pageIndex = 3,
+                xNorm = 0.2f, yNorm = 0.2f, widthNorm = 0.44f,
+                pageVisualHash = null, patchVisualHash = null,
+                authorId = "will-id", authorName = "Will", authorColorHex = 0xFFD92626,
+                body = "Parent note", inkStrokes = emptyList(),
+                createdAtEpochMs = 1000L, updatedAtEpochMs = 1000L, deletedAtEpochMs = null,
+            ),
+        )
+        val partnerReply = NoteReply(
+            id = "r-new", noteId = "n-parent", partyId = "party-1", comicSlug = "slug-social",
+            authorId = "partner-id", authorName = "Maya", authorColorHex = 0xFF1D4ED8,
+            body = "Secret reply text", createdAtEpochMs = 2000L, updatedAtEpochMs = 2000L,
+        )
+        val partnerRx = NoteReaction(
+            noteId = "n-parent", partyId = "party-1", comicSlug = "slug-social",
+            authorId = "partner-id", authorName = "Maya", emoji = "🔥",
+            updatedAtEpochMs = 2100L,
+        )
+        fakeRepo.files["comics/slug-social/author_partner-id.json"] = json.encodeToString(
+            AuthorComicNotesFile(
+                partyId = "party-1", comicSlug = "slug-social",
+                authorId = "partner-id", authorName = "Maya", updatedAtEpochMs = 2100L,
+                replies = listOf(partnerReply),
+                reactions = listOf(partnerRx),
+            ),
+        )
+        val transport = GitHubNotesTransport(OkHttpClient.Builder().addInterceptor(fakeRepo).build(), dao).apply {
+            apiBaseUrl = "https://mock.github.local"
+        }
+        val report = transport.syncParty(testParty()).getOrThrow()
+        assertEquals(1, report.newlyPulledPartnerReplies.size)
+        assertEquals("r-new", report.newlyPulledPartnerReplies.single().id)
+        assertEquals(1, report.newlyPulledPartnerReactions.size)
+        assertEquals("🔥", report.newlyPulledPartnerReactions.single().emoji)
+        assertEquals("Daredevil", report.relatedNotesById["n-parent"]?.seriesTitle)
+    }
+
+    @Test
+    fun syncParty_forceHydratePartnerProgress_bypasses304AndCachedSha() = runBlocking {
+        val fakeRepo = FakeGitHubInterceptor().apply { returnTree304ForEtag = "\"etag-cached\"" }
+        val dao = InMemoryNotesDao()
+        val partnerProg = AuthorPartyProgressFile(
+            partyId = "party-1",
+            authorId = "partner-id",
+            authorName = "Maya",
+            updatedAtEpochMs = 3000L,
+            comics = listOf(ComicReadProgress("daredevil#1", "Daredevil", "#1", maxPageRead = 7, totalPages = 20, isRead = false, updatedAtEpochMs = 3000L)),
+        )
+        val progJson = json.encodeToString(partnerProg)
+        fakeRepo.files["party/progress/author_partner-id.json"] = progJson
+        dao.upsertFileSha(
+            NoteRemoteFileShaEntity(
+                key = "party-1:party/progress/author_partner-id.json",
+                partyId = "party-1",
+                path = "party/progress/author_partner-id.json",
+                sha = "sha_${progJson.hashCode()}",
+                updatedAtEpochMs = 3000L,
+            ),
+        )
+        val transport = GitHubNotesTransport(OkHttpClient.Builder().addInterceptor(fakeRepo).build(), dao).apply {
+            apiBaseUrl = "https://mock.github.local"
+        }
+        val party = testParty().copy(lastTreeEtag = "\"etag-cached\"")
+        val skipped = transport.syncParty(party, forceHydratePartnerProgress = false).getOrThrow()
+        assertTrue(skipped.notModifiedTree)
+        assertTrue(skipped.partnerProgress.isEmpty())
+
+        val hydrated = transport.syncParty(party, forceHydratePartnerProgress = true).getOrThrow()
+        assertFalse(hydrated.notModifiedTree)
+        assertEquals(1, hydrated.partnerProgress.size)
+        assertEquals("Maya", hydrated.partnerProgress.single().authorName)
+        assertEquals(7, hydrated.partnerProgress.single().comics.single().maxPageRead)
     }
 
     private class FakeGitHubInterceptor : Interceptor {

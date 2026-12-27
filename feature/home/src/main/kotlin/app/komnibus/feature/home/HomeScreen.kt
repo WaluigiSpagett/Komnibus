@@ -1,9 +1,12 @@
 package app.komnibus.feature.home
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -33,8 +36,10 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,11 +53,16 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +119,9 @@ import app.komnibus.core.ui.components.KomnibusEmptyStateCard
 import app.komnibus.core.ui.components.SectionHeader
 import app.komnibus.engine.downloader.KomnibusDownloadManager
 import app.komnibus.engine.downloader.StorageBreakdown
+import app.komnibus.engine.metadata.BuiltInCalendarFetcher
+import app.komnibus.engine.metadata.CommunityRepoSyncEngine
+import app.komnibus.engine.metadata.HomePullHighlightsSelector
 import app.komnibus.engine.resolver.GuideCoverResolver
 import app.komnibus.engine.sync.AppReleaseInfo
 import app.komnibus.engine.sync.GitHubUpdateChecker
@@ -129,9 +142,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
 import javax.inject.Inject
@@ -177,6 +190,7 @@ class HomeViewModel @Inject constructor(
     private val syncManager: app.komnibus.engine.sync.KomnibusSyncManager,
     private val updateChecker: GitHubUpdateChecker,
     private val readingStatsStore: ReadingStatsStore,
+    private val communityRepoSyncEngine: CommunityRepoSyncEngine,
     connectivityObserver: NetworkConnectivityObserver,
 ) : ViewModel() {
     val readingHistoryState = readingStatsStore.state
@@ -331,6 +345,21 @@ class HomeViewModel @Inject constructor(
                 checkForUpdates(silent = true)
             }
         }
+        // Quietly refresh live NCBD comic releases when online and current week has no Western issues yet
+        viewModelScope.launch {
+            if (connectivityObserver.isOnline.value) {
+                val existing = runCatching { pullListDao.observeReleases().first() }.getOrDefault(emptyList())
+                val thisWed = BuiltInCalendarFetcher.computeCurrentNcbdWednesday(LocalDate.now())
+                val hasCurrentWeekWestern = existing.any { rel ->
+                    if (rel.id.startsWith("anilist-")) return@any false
+                    val d = runCatching { LocalDate.parse(rel.releaseDateIso.take(10)) }.getOrNull() ?: return@any false
+                    ChronoUnit.DAYS.between(thisWed, d) in -3L..7L
+                }
+                if (!hasCurrentWeekWestern) {
+                    runCatching { communityRepoSyncEngine.syncMetadataRepos() }
+                }
+            }
+        }
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -385,7 +414,7 @@ class HomeViewModel @Inject constructor(
         val boundByEntryId = boundItems.mapNotNull { item ->
             item.boundEntryId?.let { entryId -> entryId to item }
         }.toMap()
-        val pullItems = selectHomePullHighlights(releases.map { it.toDomain() })
+        val pullItems = HomePullHighlightsSelector.select(releases.map { it.toDomain() })
 
         val allContinueItems = entries.mapNotNull { e ->
             val domainEntry = e.toDomain()
@@ -668,6 +697,25 @@ fun HomeScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
     val hasHubBadge = state.updateState is UpdateCheckState.UpdateAvailable || state.hasCrashLog
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notesPartyViewModel.refreshNotificationPermission()
+        if (granted) notesPartyViewModel.setPartyAlertsEnabled(true)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                notesPartyViewModel.refreshNotificationPermission()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(showNotesPartySheet) {
+        notesPartyViewModel.refreshNotificationPermission()
+    }
 
     fun dismissContinueItem(item: ContinueReadingItem) {
         val prevTs = item.entry.lastReadAtEpochMs ?: System.currentTimeMillis()
@@ -717,15 +765,38 @@ fun HomeScreen(
                         Icon(Icons.Rounded.Search, contentDescription = "Global Search")
                     }
                     IconButton(onClick = { showNotesPartySheet = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Group,
-                            contentDescription = "Comic Notes Party",
-                            tint = if (partyState.activeParty != null) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                        )
+                        Box {
+                            Icon(
+                                imageVector = Icons.Rounded.Group,
+                                contentDescription = if (partyState.unreadActivityCount > 0) {
+                                    "Comic Notes Party (${partyState.unreadActivityCount} unread)"
+                                } else {
+                                    "Comic Notes Party"
+                                },
+                                tint = if (partyState.activeParty != null) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                            )
+                            if (partyState.unreadActivityCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.error)
+                                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (partyState.unreadActivityCount > 9) "9+" else partyState.unreadActivityCount.toString(),
+                                        color = MaterialTheme.colorScheme.onError,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Black,
+                                    )
+                                }
+                            }
+                        }
                     }
                     IconButton(onClick = { showAppearanceSheet = true }) {
                         Icon(Icons.Rounded.Palette, contentDescription = "Appearance and Style")
@@ -884,36 +955,76 @@ fun HomeScreen(
                     }
                 }
 
-                if (partyState.recentNotes.isNotEmpty()) {
+                if (partyState.activeParty != null && partyState.partyAlertsEnabled && !partyState.hasNotificationPermission) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Text(
+                                    text = "Allow system notifications for Comic Notes Party",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                ) {
+                                    Text("Allow", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val unreadAlerts = partyState.activityFeed.filter { !it.item.isRead }
+                if (partyState.activeParty != null && unreadAlerts.isNotEmpty()) {
                     item {
                         SectionHeader(
-                            title = "Recent Party Notes",
-                            actionLabel = if (partyState.activeParty != null) "Party" else "Set Up",
-                            onActionClick = { showNotesPartySheet = true },
+                            title = "Party Alerts (${partyState.unreadActivityCount} new)",
+                            actionLabel = "Mark Read",
+                            onActionClick = notesPartyViewModel::markAllActivityRead,
                         )
                         LazyRow(
                             contentPadding = PaddingValues(horizontal = 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            items(partyState.recentNotes, key = { it.note.id }) { item ->
-                                val note = item.note
-                                val accent = Color(note.authorColorHex)
+                            items(unreadAlerts.take(8), key = { it.item.id }) { card ->
+                                val act = card.item
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                                     modifier = Modifier
-                                        .width(216.dp)
+                                        .width(248.dp)
                                         .clickable {
-                                            if (item.sourceId != null && item.workId != null && item.entryId != null && item.entryKey != null) {
+                                            notesPartyViewModel.markActivityRead(act.id)
+                                            if (card.sourceId != null && card.workId != null && card.entryId != null && card.entryKey != null) {
                                                 onOpenReaderAtNote(
-                                                    item.sourceId,
-                                                    item.workId,
-                                                    item.entryId,
-                                                    item.entryKey,
-                                                    item.entryTitle ?: note.issueLabel,
-                                                    note.pageIndex,
-                                                    note.id,
+                                                    card.sourceId,
+                                                    card.workId,
+                                                    card.entryId,
+                                                    card.entryKey,
+                                                    card.entryTitle ?: act.seriesTitle,
+                                                    act.pageIndex ?: 0,
+                                                    act.noteId.orEmpty(),
                                                 )
                                             } else {
                                                 showNotesPartySheet = true
@@ -925,43 +1036,182 @@ fun HomeScreen(
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         Row(
+                                            modifier = Modifier.fillMaxWidth(),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(10.dp)
-                                                    .clip(CircleShape)
-                                                    .background(accent),
+                                            Icon(
+                                                imageVector = Icons.Rounded.NotificationsActive,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(16.dp),
                                             )
                                             Text(
-                                                text = "${note.authorName} • p.${note.pageIndex + 1}",
+                                                text = formatRelativeTime(act.createdAtEpochMs),
                                                 style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = accent,
-                                                maxLines = 1,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             )
                                         }
                                         Text(
-                                            text = note.seriesTitle,
+                                            text = act.title,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        val isOwnNote = note.authorId == partyState.activeParty?.authorId ||
-                                            note.authorId == "local-reader"
                                         Text(
-                                            text = if (isOwnNote) {
-                                                "Your sticky note • Tap to open"
-                                            } else {
-                                                "Spoiler hidden • Tap for page ${note.pageIndex + 1}"
-                                            },
+                                            text = act.body,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                val activeParty = partyState.activeParty
+                if (activeParty != null) {
+                    item {
+                        SectionHeader(
+                            title = "Party Reading Progress",
+                            actionLabel = if (partyState.isSyncingBackground || partyState.isBusy) "Syncing…" else "Party",
+                            onActionClick = { showNotesPartySheet = true },
+                        )
+                        val progressCards = partyState.sharedPartnerProgress.ifEmpty { partyState.allPartnerProgress }
+                        if (progressCards.isEmpty()) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp)
+                                    .clickable { showNotesPartySheet = true },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "Synced with ${activeParty.partyName} — partner progress appears here once they read.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    IconButton(onClick = notesPartyViewModel::syncNow) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Sync,
+                                            contentDescription = "Sync Notes Party",
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                items(progressCards, key = { "${it.progress.authorId}:${it.progress.seriesKey}" }) { card ->
+                                    val p = card.progress
+                                    val latest = p.latestIssue
+                                    val accent = Color(p.pinColorHex)
+                                    val progressFraction = when {
+                                        latest.isRead -> 1f
+                                        latest.totalPages > 0 -> ((latest.maxPageRead + 1f) / latest.totalPages).coerceIn(0f, 1f)
+                                        else -> 0f
+                                    }
+                                    val issueStatus = if (latest.isRead) {
+                                        "${latest.issueLabel} • Finished"
+                                    } else if (latest.totalPages > 0) {
+                                        "${latest.issueLabel} • Page ${latest.maxPageRead + 1}/${latest.totalPages}"
+                                    } else {
+                                        "${latest.issueLabel} • Page ${latest.maxPageRead + 1}"
+                                    }
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+                                        modifier = Modifier
+                                            .width(248.dp)
+                                            .clickable {
+                                                if (card.sourceId != null && card.workKey != null) {
+                                                    onOpenWorkDetail(card.sourceId, card.workKey)
+                                                } else {
+                                                    showNotesPartySheet = true
+                                                }
+                                            },
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    modifier = Modifier.weight(1f),
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(10.dp)
+                                                            .clip(CircleShape)
+                                                            .background(accent),
+                                                    )
+                                                    Text(
+                                                        text = p.displayName,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        color = accent,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = formatRelativeTime(p.lastUpdatedEpochMs),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                            Text(
+                                                text = p.seriesTitle,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = issueStatus,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            if (progressFraction > 0f) {
+                                                LinearProgressIndicator(
+                                                    progress = { progressFraction },
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(4.dp)
+                                                        .clip(RoundedCornerShape(999.dp)),
+                                                    color = accent,
+                                                    trackColor = accent.copy(alpha = 0.16f),
+                                                )
+                                            }
+                                            if (p.completedIssueCount > 0) {
+                                                Text(
+                                                    text = "${p.completedIssueCount} issue${if (p.completedIssueCount == 1) "" else "s"} finished",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1203,7 +1453,11 @@ fun HomeScreen(
             pendingInviteUri = pendingPartyInviteUri,
             availableSharedSources = partyState.availableSharedSources,
             partyAlertsEnabled = partyState.partyAlertsEnabled,
+            hasNotificationPermission = partyState.hasNotificationPermission,
             rosterMembers = partyState.rosterMembers,
+            activityFeed = partyState.activityFeed,
+            sharedPartnerProgress = partyState.sharedPartnerProgress,
+            allPartnerProgress = partyState.allPartnerProgress,
             onDismiss = {
                 showNotesPartySheet = false
                 onConsumePartyInvite()
@@ -1213,7 +1467,32 @@ fun HomeScreen(
             onRejoinParty = notesPartyViewModel::rejoinParty,
             onSyncNow = notesPartyViewModel::syncNow,
             onTogglePartyAlerts = notesPartyViewModel::setPartyAlertsEnabled,
+            onPermissionResult = { notesPartyViewModel.refreshNotificationPermission() },
             onSendTestAlert = notesPartyViewModel::sendTestPartyAlert,
+            onMarkAllActivityRead = notesPartyViewModel::markAllActivityRead,
+            onActivityClick = { card ->
+                notesPartyViewModel.markActivityRead(card.item.id)
+                if (card.sourceId != null && card.workId != null && card.entryId != null && card.entryKey != null) {
+                    showNotesPartySheet = false
+                    onConsumePartyInvite()
+                    onOpenReaderAtNote(
+                        card.sourceId,
+                        card.workId,
+                        card.entryId,
+                        card.entryKey,
+                        card.entryTitle ?: card.item.seriesTitle,
+                        card.item.pageIndex ?: 0,
+                        card.item.noteId.orEmpty(),
+                    )
+                }
+            },
+            onPartnerProgressClick = { card ->
+                if (card.sourceId != null && card.workKey != null) {
+                    showNotesPartySheet = false
+                    onConsumePartyInvite()
+                    onOpenWorkDetail(card.sourceId, card.workKey)
+                }
+            },
             onLeaveParty = notesPartyViewModel::leaveParty,
             onConsumePendingInvite = onConsumePartyInvite,
         )
@@ -1364,70 +1643,4 @@ private fun ComicFormat.shortBadge(): String = when (this) {
     ComicFormat.WESTERN_COMIC -> "Comic"
     ComicFormat.MANGA -> "Manga"
     ComicFormat.WEBTOON -> "Webtoon"
-}
-
-private val POPULAR_BIG_TWO_KEYWORDS = listOf(
-    "batman", "superman", "wonder woman", "spider-man", "spiderman", "x-men", "avengers",
-    "absolute ", "ultimate ", "daredevil", "wolverine", "fantastic four", "justice league",
-    "flash", "green lantern", "nightwing", "venom", "deadpool", "captain america", "iron man",
-    "thor", "hulk", "supergirl", "titans", "world's finest", "detective comics", "action comics",
-    "catwoman", "batgirl", "batwoman", "robin", "joker", "harley quinn", "ghost rider", "punisher",
-    "moon knight", "doctor strange", "scarlet witch", "miles morales", "invincible", "spawn",
-)
-
-private fun selectHomePullHighlights(releases: List<PullReleaseItem>): List<PullReleaseItem> {
-    if (releases.isEmpty()) return emptyList()
-    val today = LocalDate.now()
-    val daysSinceWed = (today.dayOfWeek.value - DayOfWeek.WEDNESDAY.value + 7) % 7
-    val thisWed = today.minusDays(daysSinceWed.toLong())
-
-    fun parseDate(iso: String): LocalDate? = runCatching { LocalDate.parse(iso.take(10)) }.getOrNull()
-
-    val thisWeekWindow = releases.filter { rel ->
-        if (rel.matchedRuleId != null) return@filter true
-        val d = parseDate(rel.releaseDateIso) ?: return@filter false
-        val diff = ChronoUnit.DAYS.between(thisWed, d)
-        diff in -3L..7L
-    }
-    val nearTermWindow = if (thisWeekWindow.size >= 6) {
-        thisWeekWindow
-    } else {
-        releases.filter { rel ->
-            if (rel.matchedRuleId != null) return@filter true
-            val d = parseDate(rel.releaseDateIso) ?: return@filter false
-            val diff = ChronoUnit.DAYS.between(today, d)
-            diff in -7L..35L
-        }.ifEmpty { releases }
-    }
-
-    return nearTermWindow
-        .sortedByDescending { rel ->
-            var score = 0
-            if (rel.matchedRuleId != null) score += 1000
-            if (!rel.coverUrl.isNullOrBlank()) score += 250
-
-            val pub = rel.canonical.publisher.orEmpty().lowercase()
-            val isDcOrMarvel = pub.contains("dc") || pub.contains("marvel")
-            if (isDcOrMarvel) {
-                score += 220
-            } else if (pub.contains("image") || pub.contains("dark horse") || pub.contains("boom") || pub.contains("idw")) {
-                score += 40
-            }
-
-            val titleLower = rel.title.lowercase()
-            if (POPULAR_BIG_TWO_KEYWORDS.any { kw -> titleLower.contains(kw) }) {
-                score += 120
-            }
-            if (rel.canonical.issueNumber.trim() == "1") {
-                score += 25
-            }
-
-            val d = parseDate(rel.releaseDateIso)
-            if (d != null) {
-                val dist = kotlin.math.abs(ChronoUnit.DAYS.between(thisWed, d)).coerceAtMost(60L).toInt()
-                score += (60 - dist)
-            }
-            score
-        }
-        .take(12)
 }
