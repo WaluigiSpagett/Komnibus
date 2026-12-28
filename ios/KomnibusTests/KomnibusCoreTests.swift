@@ -1,0 +1,131 @@
+import XCTest
+@testable import Komnibus
+
+final class KomnibusCoreTests: XCTestCase {
+
+    func testSyncSecretCryptoRoundTripAndPartyEnvelope() throws {
+        let key = SyncSecretCrypto.generateSessionKey()
+        let encodedKey = SyncSecretCrypto.encodeKeyUrlSafe(key)
+        XCTAssertEqual(SyncSecretCrypto.decodeKeyUrlSafe(encodedKey), key)
+
+        let plain = Data("Komnibus cross-device sync payload".utf8)
+        let cipher = try SyncSecretCrypto.encryptBytes(plain, keyData: key)
+        XCTAssertTrue(SyncSecretCrypto.isEncryptedPayload(cipher))
+        XCTAssertEqual(SyncSecretCrypto.decryptBytes(cipher, keyData: key), plain)
+
+        let envelope = try XCTUnwrap(SyncSecretCrypto.sealPartyToken("github_pat_party123", githubSyncToken: "github_pat_sync456"))
+        XCTAssertTrue(envelope.hasPrefix("v1:"))
+        XCTAssertEqual(
+            SyncSecretCrypto.unsealPartyToken(envelope, githubSyncToken: "github_pat_sync456"),
+            "github_pat_party123"
+        )
+        XCTAssertNil(SyncSecretCrypto.unsealPartyToken(envelope, githubSyncToken: "wrong_token"))
+    }
+
+    func testWifiQrEncodeAndParse() {
+        let key = SyncSecretCrypto.generateSessionKey()
+        let endpoint = "http://192.168.1.42:54321/sync?t=abcdef123456"
+        let qr = LocalWifiSyncServer.encodeQrPayload(endpointUrl: endpoint, sessionKey: key)
+        let parsed = LocalWifiSyncServer.parseQr(qr)
+        XCTAssertEqual(parsed?.endpointUrl, endpoint)
+        XCTAssertEqual(parsed?.sessionKey, key)
+    }
+
+    func testPageVisualHasherSameFileTrustAndDifferentEditionRejection() {
+        var grad0 = [Int](repeating: 0, count: 72)
+        var grad1 = [Int](repeating: 0, count: 72)
+        for y in 0..<8 {
+            for x in 0..<9 {
+                grad0[y * 9 + x] = min(255, x * 28)
+                grad1[y * 9 + x] = min(255, (8 - x) * 28)
+            }
+        }
+        let h0 = PageVisualHasher.computeDHashFromLuma(width: 9, height: 8, luma: grad0)
+        let h1 = PageVisualHasher.computeDHashFromLuma(width: 9, height: 8, luma: grad1)
+        XCTAssertGreaterThanOrEqual(PageVisualHasher.hammingDistance(h0, h1), 50)
+
+        let sameFileNote = PageNote(
+            comicSlug: "c",
+            canonicalIssueKey: "k",
+            fileFingerprint: "fp-same",
+            seriesTitle: "S",
+            issueLabel: "#1",
+            pageIndex: 2,
+            xNorm: 0.5,
+            yNorm: 0.5,
+            pageVisualHash: h0,
+            authorId: "partner",
+            authorName: "Partner"
+        )
+        XCTAssertTrue(
+            PageVisualHasher.isNoteTrustedForPage(
+                note: sameFileNote,
+                currentPageIndex: 2,
+                pageHashes: [2: h1],
+                myAuthorId: "me",
+                activeFileFingerprint: "fp-same"
+            )
+        )
+
+        let diffEditionNote = PageNote(
+            comicSlug: "c",
+            canonicalIssueKey: "k",
+            fileFingerprint: "fp-other",
+            seriesTitle: "S",
+            issueLabel: "#1",
+            pageIndex: 2,
+            xNorm: 0.5,
+            yNorm: 0.5,
+            pageVisualHash: h0,
+            authorId: "partner",
+            authorName: "Partner"
+        )
+        XCTAssertFalse(
+            PageVisualHasher.isNoteTrustedForPage(
+                note: diffEditionNote,
+                currentPageIndex: 2,
+                pageHashes: [1: h1, 2: h1, 3: h1],
+                myAuthorId: "me",
+                activeFileFingerprint: "fp-mine"
+            )
+        )
+    }
+
+    func testInkStrokeGeometryDotAndShortStroke() {
+        let tap = InkStrokeGeometry.finalizeStrokePoints([InkPoint(x: 0.5, y: 0.5)])
+        XCTAssertEqual(tap.count, 2)
+        XCTAssertTrue(InkStrokeGeometry.isDotStroke(tap))
+
+        let stroke = InkStrokeGeometry.finalizeStrokePoints([
+            InkPoint(x: 0.1, y: 0.1),
+            InkPoint(x: 0.2, y: 0.1),
+        ])
+        XCTAssertFalse(InkStrokeGeometry.isDotStroke(stroke))
+    }
+
+    func testResolveAutoSyncOffer() {
+        XCTAssertNil(
+            SyncManager.resolveAutoSyncOffer(
+                githubSyncAutoEnabled: true,
+                githubSyncRepo: "u/r",
+                githubSyncToken: "tok",
+                githubSyncSubfolder: "komnibus-sync",
+                partyRepoOwner: "u",
+                partyRepoName: "p",
+                partyGithubToken: "ptok"
+            )
+        )
+        XCTAssertEqual(
+            SyncManager.resolveAutoSyncOffer(
+                githubSyncAutoEnabled: false,
+                githubSyncRepo: "",
+                githubSyncToken: "",
+                githubSyncSubfolder: "",
+                partyRepoOwner: "u",
+                partyRepoName: "notes",
+                partyGithubToken: "ptok"
+            ),
+            AutoSyncOffer(repo: "u/notes", token: "ptok", subfolder: "komnibus-sync")
+        )
+    }
+}

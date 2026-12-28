@@ -1,0 +1,79 @@
+name: Release iOS IPA
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to attach IPA to (e.g. v1.3.6)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS Release App
+        working-directory: ios
+        run: |
+          xcodebuild build \
+            -project Komnibus.xcodeproj \
+            -scheme Komnibus \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned IPA for SideStore / AltStore / Sideloadly
+        working-directory: ios
+        run: |
+          mkdir -p dist/Payload
+          cp -R build/Build/Products/Release-iphoneos/Komnibus.app dist/Payload/
+          cd dist
+          zip -r -y "komnibus-${{ steps.meta.outputs.tag }}-ios-unsigned.ipa" Payload
+          shasum -a 256 "komnibus-${{ steps.meta.outputs.tag }}-ios-unsigned.ipa" > SHA256SUMS-ios.txt
+          ls -lh
+
+      - name: Upload iOS IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              "ios/dist/komnibus-${TAG}-ios-unsigned.ipa" \
+              "ios/dist/SHA256SUMS-ios.txt" \
+              --clobber
+          else
+            gh release create "$TAG" \
+              "ios/dist/komnibus-${TAG}-ios-unsigned.ipa" \
+              "ios/dist/SHA256SUMS-ios.txt" \
+              --title "Komnibus $TAG" \
+              --generate-notes
+          fi
