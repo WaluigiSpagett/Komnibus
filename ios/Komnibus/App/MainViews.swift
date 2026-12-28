@@ -23,7 +23,7 @@ public enum AppTab: String, CaseIterable, Identifiable {
 public struct RootNavigationView: View {
     @EnvironmentObject private var prefs: PreferencesStore
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var selectedTab: AppTab = .home
+    @State private var selectedTab: AppTab? = .home
 
     public var body: some View {
         Group {
@@ -35,10 +35,13 @@ public struct RootNavigationView: View {
                     }
                     .navigationTitle("Komnibus")
                 } detail: {
-                    tabContent(for: selectedTab)
+                    tabContent(for: selectedTab ?? .home)
                 }
             } else {
-                TabView(selection: $selectedTab) {
+                TabView(selection: Binding(
+                    get: { selectedTab ?? .home },
+                    set: { selectedTab = $0 }
+                )) {
                     ForEach(AppTab.allCases) { tab in
                         NavigationStack {
                             tabContent(for: tab)
