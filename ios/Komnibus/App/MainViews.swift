@@ -24,7 +24,22 @@ public struct RootNavigationView: View {
     @EnvironmentObject private var prefs: PreferencesStore
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.colorScheme) private var systemScheme
-    @State private var selectedTab: AppTab = .home
+    @State private var selectedTab: AppTab
+
+    public init() {
+        let args = ProcessInfo.processInfo.arguments
+        var initial: AppTab = .home
+        if let idx = args.firstIndex(of: "--tab"), idx + 1 < args.count {
+            switch args[idx + 1].lowercased() {
+            case "library": initial = .library
+            case "pulllist", "pull": initial = .pullList
+            case "guides": initial = .guides
+            case "sources": initial = .sources
+            default: initial = .home
+            }
+        }
+        _selectedTab = State(initialValue: initial)
+    }
 
     private var activeIsDark: Bool {
         switch prefs.themeMode {
