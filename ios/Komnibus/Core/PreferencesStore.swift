@@ -16,6 +16,21 @@ public final class PreferencesStore: ObservableObject {
     @Published public var incognitoMode: Bool {
         didSet { defaults.set(incognitoMode, forKey: "incognitoMode") }
     }
+    @Published public var themeMode: ThemeColorMode {
+        didSet { defaults.set(themeMode.rawValue, forKey: "themeMode") }
+    }
+    @Published public var lightPaletteId: String {
+        didSet { defaults.set(lightPaletteId, forKey: "lightPaletteId") }
+    }
+    @Published public var darkPaletteId: String {
+        didSet { defaults.set(darkPaletteId, forKey: "darkPaletteId") }
+    }
+    @Published public var visualStyle: AppVisualStyle {
+        didSet { defaults.set(visualStyle.rawValue, forKey: "visualStyle") }
+    }
+    @Published public var eInkModeEnabled: Bool {
+        didSet { defaults.set(eInkModeEnabled, forKey: "eInkModeEnabled") }
+    }
     @Published public var defaultReadingMode: ReadingMode {
         didSet { defaults.set(defaultReadingMode.rawValue, forKey: "defaultReadingMode") }
     }
@@ -64,6 +79,11 @@ public final class PreferencesStore: ObservableObject {
         self.crispInkShaderEnabled = defaults.bool(forKey: "crispInkShaderEnabled")
         self.panelAiUpscaleEnabled = defaults.bool(forKey: "panelAiUpscaleEnabled")
         self.incognitoMode = defaults.bool(forKey: "incognitoMode")
+        self.themeMode = ThemeColorMode(rawValue: defaults.string(forKey: "themeMode") ?? "") ?? .dark
+        self.lightPaletteId = defaults.string(forKey: "lightPaletteId") ?? "FOUR_COLOR_CLASSIC"
+        self.darkPaletteId = defaults.string(forKey: "darkPaletteId") ?? "CAPED_NOIR"
+        self.visualStyle = AppVisualStyle(rawValue: defaults.string(forKey: "visualStyle") ?? "") ?? .comicHero
+        self.eInkModeEnabled = defaults.bool(forKey: "eInkModeEnabled")
         self.defaultReadingMode = ReadingMode(rawValue: defaults.string(forKey: "defaultReadingMode") ?? "") ?? .singlePageLtr
         self.githubSyncRepo = defaults.string(forKey: "githubSyncRepo") ?? ""
         self.githubSyncSubfolder = defaults.string(forKey: "githubSyncSubfolder") ?? "komnibus-sync"
