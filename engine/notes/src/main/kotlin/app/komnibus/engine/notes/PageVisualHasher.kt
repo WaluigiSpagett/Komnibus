@@ -33,18 +33,7 @@ class PageVisualHasher @Inject constructor() {
         val w = bitmap.width
         val h = bitmap.height
         if (w <= 1 || h <= 1) return null
-        val grid = IntArray(GRID_W * GRID_H)
-        for (gy in 0 until GRID_H) {
-            val py = ((gy.toFloat() / (GRID_H - 1)) * (h - 1)).roundToInt().coerceIn(0, h - 1)
-            for (gx in 0 until GRID_W) {
-                val px = ((gx.toFloat() / (GRID_W - 1)) * (w - 1)).roundToInt().coerceIn(0, w - 1)
-                val color = bitmap.getPixel(px, py)
-                val r = (color shr 16) and 0xFF
-                val g = (color shr 8) and 0xFF
-                val b = color and 0xFF
-                grid[gy * GRID_W + gx] = (r * 299 + g * 587 + b * 114) / 1000
-            }
-        }
+        val grid = downsampleToLumaGrid(bitmap, 0, 0, w, h)
         if (isFlatLuma(grid)) return null
         return computeDHashFromLuma(GRID_W, GRID_H, grid)
     }
@@ -79,20 +68,55 @@ class PageVisualHasher @Inject constructor() {
         val x1 = (rightNorm * (w - 1)).roundToInt().coerceIn(x0 + 1, w - 1)
         val y1 = (bottomNorm * (h - 1)).roundToInt().coerceIn(y0 + 1, h - 1)
 
-        // Downsample directly to a 9x8 grayscale grid without allocating a full-size copy
+        val grid = downsampleToLumaGrid(
+            bitmap = bitmap,
+            x0 = x0,
+            y0 = y0,
+            regionW = (x1 - x0 + 1).coerceAtLeast(1),
+            regionH = (y1 - y0 + 1).coerceAtLeast(1),
+        )
+        return computeDHashFromLuma(GRID_W, GRID_H, grid)
+    }
+
+    /**
+     * Filtered downscale to a 9x8 grayscale grid so dHash is invariant across decode
+     * resolutions (e.g. 2200px vs 3840px) and minor scaling/compression differences.
+     */
+    private fun downsampleToLumaGrid(
+        bitmap: Bitmap,
+        x0: Int,
+        y0: Int,
+        regionW: Int,
+        regionH: Int,
+    ): IntArray {
+        val isFullBitmap = x0 == 0 && y0 == 0 && regionW == bitmap.width && regionH == bitmap.height
+        val region = if (isFullBitmap) {
+            bitmap
+        } else {
+            Bitmap.createBitmap(bitmap, x0, y0, regionW, regionH)
+        }
+        val scaled = if (region.width == GRID_W && region.height == GRID_H) {
+            region
+        } else {
+            Bitmap.createScaledBitmap(region, GRID_W, GRID_H, true)
+        }
         val grid = IntArray(GRID_W * GRID_H)
         for (gy in 0 until GRID_H) {
-            val py = (y0 + (gy.toFloat() / (GRID_H - 1)) * (y1 - y0)).roundToInt().coerceIn(0, h - 1)
             for (gx in 0 until GRID_W) {
-                val px = (x0 + (gx.toFloat() / (GRID_W - 1)) * (x1 - x0)).roundToInt().coerceIn(0, w - 1)
-                val color = bitmap.getPixel(px, py)
+                val color = scaled.getPixel(gx, gy)
                 val r = (color shr 16) and 0xFF
                 val g = (color shr 8) and 0xFF
                 val b = color and 0xFF
                 grid[gy * GRID_W + gx] = (r * 299 + g * 587 + b * 114) / 1000
             }
         }
-        return computeDHashFromLuma(GRID_W, GRID_H, grid)
+        if (scaled !== region && scaled !== bitmap) {
+            scaled.recycle()
+        }
+        if (region !== bitmap) {
+            region.recycle()
+        }
+        return grid
     }
 
     companion object {
@@ -169,6 +193,32 @@ class PageVisualHasher @Inject constructor() {
                 exactDist == null -> VisualAlignmentResult.NoHash
                 else -> VisualAlignmentResult.Unmatched(bestDist)
             }
+        }
+
+        /**
+         * Determines whether a note should be rendered inline on [currentPageIndex] instead of
+         * being relegated to the unmatched-notes bar.
+         *
+         * Notes from the exact same file fingerprint share 1:1 page indices regardless of decode
+         * resolution or legacy point-sampled hashes, and the user's own notes on streamed /
+         * unfingerprinted sources are likewise trusted directly.
+         */
+        fun isNoteTrustedForPage(
+            note: PageNote,
+            currentPageIndex: Int,
+            pageHashes: Map<Int, Long>,
+            myAuthorId: String,
+            activeFileFingerprint: String?,
+            maxDistance: Int = DEFAULT_MAX_HAMMING_DISTANCE,
+        ): Boolean {
+            if (!activeFileFingerprint.isNullOrBlank() && note.fileFingerprint == activeFileFingerprint) {
+                return true
+            }
+            if (note.authorId == myAuthorId && (activeFileFingerprint.isNullOrBlank() || note.fileFingerprint.isNullOrBlank())) {
+                return true
+            }
+            val alignment = resolveNotePageAlignment(note, currentPageIndex, pageHashes, maxDistance)
+            return alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
         }
     }
 }

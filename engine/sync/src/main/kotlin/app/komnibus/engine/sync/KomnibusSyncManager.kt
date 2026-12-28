@@ -58,6 +58,17 @@ data class SyncSummary(
     val reposCount: Int = 0,
 )
 
+data class AutoSyncOffer(
+    val repo: String,
+    val token: String,
+    val subfolder: String = "komnibus-sync",
+)
+
+data class WifiSyncSummary(
+    val summary: SyncSummary,
+    val autoSyncOffer: AutoSyncOffer? = null,
+)
+
 data class DailyBackupResult(
     val uploadedDriveFiles: List<String> = emptyList(),
     val savedLocalFiles: List<String> = emptyList(),
@@ -326,7 +337,7 @@ class KomnibusSyncManager @Inject constructor(
         }
     }
 
-    suspend fun syncWithLocalWifiQr(qrPayload: String): Result<SyncSummary> = withContext(Dispatchers.IO) {
+    suspend fun syncWithLocalWifiQr(qrPayload: String): Result<WifiSyncSummary> = withContext(Dispatchers.IO) {
         runCatching {
             val parsed = LocalWifiSyncServer.parseQr(qrPayload)
                 ?: error("Invalid Komnibus Wi-Fi sync QR code.")
@@ -361,19 +372,39 @@ class KomnibusSyncManager @Inject constructor(
                 }
             }
             persistSnapshot(merged)
-            SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
+            val summary = SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
+            WifiSyncSummary(summary = summary, autoSyncOffer = buildAutoSyncOfferIfEligible())
         }
     }
 
-    suspend fun startLocalWifiSyncHost(): Result<ActiveWifiSyncSession> {
+    suspend fun startLocalWifiSyncHost(
+        onPeerSynced: (WifiSyncSummary) -> Unit = {},
+    ): Result<ActiveWifiSyncSession> {
         val hostSnap = exportLocalWifiSnapshot()
         return LocalWifiSyncServer.startOneShot(
             hostSnapshotProvider = { hostSnap },
             onMerged = { merged ->
-                kotlinx.coroutines.runBlocking {
+                val result = kotlinx.coroutines.runBlocking {
                     persistSnapshot(merged)
+                    val summary = SyncSummary(merged.works.size, merged.entries.size, merged.guides.size, merged.repos.size)
+                    WifiSyncSummary(summary = summary, autoSyncOffer = buildAutoSyncOfferIfEligible())
                 }
+                onPeerSynced(result)
             },
+        )
+    }
+
+    private suspend fun buildAutoSyncOfferIfEligible(): AutoSyncOffer? {
+        val prefs = preferencesRepository.preferences.first()
+        val party = notesDao.getActiveParty()
+        return resolveAutoSyncOffer(
+            githubSyncAutoEnabled = prefs.githubSyncAutoEnabled,
+            githubSyncRepo = prefs.githubSyncRepo,
+            githubSyncToken = prefs.githubSyncToken,
+            githubSyncSubfolder = prefs.githubSyncSubfolder,
+            partyRepoOwner = party?.repoOwner,
+            partyRepoName = party?.repoName,
+            partyGithubToken = party?.githubToken,
         )
     }
 
@@ -769,5 +800,35 @@ class KomnibusSyncManager @Inject constructor(
                     )
                 }
             }
+    }
+
+    companion object {
+        fun resolveAutoSyncOffer(
+            githubSyncAutoEnabled: Boolean,
+            githubSyncRepo: String,
+            githubSyncToken: String,
+            githubSyncSubfolder: String,
+            partyRepoOwner: String?,
+            partyRepoName: String?,
+            partyGithubToken: String?,
+        ): AutoSyncOffer? {
+            if (githubSyncAutoEnabled) return null
+            val subfolder = githubSyncSubfolder.ifBlank { "komnibus-sync" }
+            if (githubSyncRepo.isNotBlank() && githubSyncToken.isNotBlank()) {
+                return AutoSyncOffer(
+                    repo = githubSyncRepo.trim(),
+                    token = githubSyncToken.trim(),
+                    subfolder = subfolder,
+                )
+            }
+            if (!partyRepoOwner.isNullOrBlank() && !partyRepoName.isNullOrBlank() && !partyGithubToken.isNullOrBlank()) {
+                return AutoSyncOffer(
+                    repo = "${partyRepoOwner.trim()}/${partyRepoName.trim()}",
+                    token = partyGithubToken.trim(),
+                    subfolder = subfolder,
+                )
+            }
+            return null
+        }
     }
 }

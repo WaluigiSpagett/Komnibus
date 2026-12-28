@@ -90,4 +90,61 @@ class PageVisualHasherTest {
         val varied = makeGradientLuma(0)
         assertTrue(!PageVisualHasher.isFlatLuma(varied))
     }
+
+    @Test
+    fun isNoteTrustedForPage_trustsSameFileFingerprintEvenOnHashMismatch() {
+        val expected = PageVisualHasher.computeDHashFromLuma(9, 8, makeGradientLuma(0))
+        val actual = PageVisualHasher.computeDHashFromLuma(9, 8, makeGradientLuma(1))
+        val legacyNote = noteWithHash(page = 2, hash = expected).copy(
+            authorId = "other-user",
+            fileFingerprint = "fp-exact-123",
+        )
+        assertTrue(
+            PageVisualHasher.isNoteTrustedForPage(
+                note = legacyNote,
+                currentPageIndex = 2,
+                pageHashes = mapOf(2 to actual),
+                myAuthorId = "me",
+                activeFileFingerprint = "fp-exact-123",
+            ),
+        )
+    }
+
+    @Test
+    fun isNoteTrustedForPage_trustsOwnNoteWhenFingerprintBlank() {
+        val expected = PageVisualHasher.computeDHashFromLuma(9, 8, makeGradientLuma(0))
+        val actual = PageVisualHasher.computeDHashFromLuma(9, 8, makeGradientLuma(1))
+        val ownNote = noteWithHash(page = 2, hash = expected).copy(
+            authorId = "me",
+            fileFingerprint = null,
+        )
+        assertTrue(
+            PageVisualHasher.isNoteTrustedForPage(
+                note = ownNote,
+                currentPageIndex = 2,
+                pageHashes = mapOf(2 to actual),
+                myAuthorId = "me",
+                activeFileFingerprint = null,
+            ),
+        )
+    }
+
+    @Test
+    fun isNoteTrustedForPage_rejectsDifferentEditionPartnerNoteOnUnmatchedHash() {
+        val expected = PageVisualHasher.computeDHashFromLuma(9, 8, makeGradientLuma(0))
+        val actual = PageVisualHasher.computeDHashFromLuma(9, 8, makeGradientLuma(1))
+        val partnerNote = noteWithHash(page = 2, hash = expected).copy(
+            authorId = "partner",
+            fileFingerprint = "fp-other-edition",
+        )
+        assertTrue(
+            !PageVisualHasher.isNoteTrustedForPage(
+                note = partnerNote,
+                currentPageIndex = 2,
+                pageHashes = mapOf(1 to actual, 2 to actual, 3 to actual),
+                myAuthorId = "me",
+                activeFileFingerprint = "fp-my-edition",
+            ),
+        )
+    }
 }

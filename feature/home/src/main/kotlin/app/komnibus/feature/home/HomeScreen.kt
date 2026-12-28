@@ -127,6 +127,7 @@ import app.komnibus.engine.sync.AppReleaseInfo
 import app.komnibus.engine.sync.GitHubUpdateChecker
 import app.komnibus.engine.sync.LocalCrashLogStore
 import app.komnibus.engine.sync.UpdateCheckState
+import app.komnibus.engine.sync.WifiSyncSummary
 import app.komnibus.source.api.SourceCapability
 import app.komnibus.source.api.SourceRegistry
 import app.komnibus.source.api.WorkStub
@@ -293,12 +294,11 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    suspend fun startWifiSyncHost() = syncManager.startLocalWifiSyncHost()
+    suspend fun startWifiSyncHost(onPeerSynced: (WifiSyncSummary) -> Unit = {}) =
+        syncManager.startLocalWifiSyncHost(onPeerSynced)
 
-    suspend fun syncWithWifiQr(rawQr: String): Result<String> =
-        syncManager.syncWithLocalWifiQr(rawQr).map { summary ->
-            "Merged ${summary.worksCount} series & ${summary.entriesCount} entries over Wi-Fi."
-        }
+    suspend fun syncWithWifiQr(rawQr: String): Result<WifiSyncSummary> =
+        syncManager.syncWithLocalWifiQr(rawQr)
 
     fun setIncognitoMode(enabled: Boolean) {
         viewModelScope.launch { preferencesRepository.setIncognitoMode(enabled) }

@@ -297,6 +297,7 @@ data class ReaderUiState(
     val notesSyncStatusText: String? = null,
     val highlightNoteId: String? = null,
     val pageVisualHashes: Map<Int, Long> = emptyMap(),
+    val activeFileFingerprint: String? = null,
 ) {
     val isOnLastPage: Boolean
         get() = pages.isNotEmpty() && currentPageIndex >= pages.lastIndex
@@ -1223,6 +1224,7 @@ class ReaderViewModel @Inject constructor(
     private fun startNotesSession(entryId: String, canonicalIssueKey: String, fileFingerprint: String?) {
         notesObserveJob?.cancel()
         notesTickerJob?.cancel()
+        _uiState.update { it.copy(activeFileFingerprint = fileFingerprint) }
 
         notesObserveJob = viewModelScope.launch {
             launch {
@@ -1349,7 +1351,8 @@ class ReaderViewModel @Inject constructor(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val decoded = pipeline?.let { runCatching { it.loadPage(pageIndex, sliceForWebtoon = false) }.getOrNull() }
             val bmp = decoded?.slices?.firstOrNull()
-            val pageHash = bmp?.let { runCatching { pageVisualHasher.computeFullPageDHashOrNull(it) }.getOrNull() }
+            val pageHash = st.pageVisualHashes[pageIndex]
+                ?: bmp?.let { runCatching { pageVisualHasher.computeFullPageDHashOrNull(it) }.getOrNull() }
             val patchHash = bmp?.let { runCatching { pageVisualHasher.computePatchDHash(it, clamped.x, clamped.y) }.getOrNull() }
 
             val entity = PageNoteEntity(
@@ -1728,6 +1731,7 @@ fun ReaderScreen(
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
+                    activeFileFingerprint = state.activeFileFingerprint,
                     visibilityMode = state.stickyNoteVisibilityMode,
                     myAuthorId = state.myAuthorId,
                     highlightNoteId = state.highlightNoteId,
@@ -1767,6 +1771,7 @@ fun ReaderScreen(
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
+                    activeFileFingerprint = state.activeFileFingerprint,
                     visibilityMode = state.stickyNoteVisibilityMode,
                     myAuthorId = state.myAuthorId,
                     highlightNoteId = state.highlightNoteId,
@@ -1807,6 +1812,7 @@ fun ReaderScreen(
                     noteThreads = state.noteThreads,
                     notePageOffset = state.notePageOffset,
                     pageVisualHashes = state.pageVisualHashes,
+                    activeFileFingerprint = state.activeFileFingerprint,
                     visibilityMode = state.stickyNoteVisibilityMode,
                     myAuthorId = state.myAuthorId,
                     highlightNoteId = state.highlightNoteId,
@@ -2822,6 +2828,7 @@ private fun PagedSpreadReader(
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
+    activeFileFingerprint: String? = null,
     visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
     myAuthorId: String = "local-reader",
     highlightNoteId: String? = null,
@@ -3073,6 +3080,7 @@ private fun PagedSpreadReader(
             noteThreads = noteThreads,
             notePageOffset = notePageOffset,
             pageVisualHashes = pageVisualHashes,
+            activeFileFingerprint = activeFileFingerprint,
             visibilityMode = visibilityMode,
             myAuthorId = myAuthorId,
             highlightNoteId = highlightNoteId,
@@ -3124,6 +3132,7 @@ private fun SpreadContentView(
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
+    activeFileFingerprint: String? = null,
     visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
     myAuthorId: String = "local-reader",
     highlightNoteId: String? = null,
@@ -3196,8 +3205,13 @@ private fun SpreadContentView(
                         if (pageNotes.isNotEmpty() || pageInlineDraft != null) {
                             val cropRect = s.page.cropRect
                             val (matched, unmatched) = pageNotes.partition { t ->
-                                val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
-                                alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
+                                PageVisualHasher.isNoteTrustedForPage(
+                                    note = t.note,
+                                    currentPageIndex = pageIdx,
+                                    pageHashes = pageVisualHashes,
+                                    myAuthorId = myAuthorId,
+                                    activeFileFingerprint = activeFileFingerprint,
+                                )
                             }
                             val displayMatched = if (cropRect.isUncropped) matched else matched.map { t ->
                                 val (cx, cy) = cropRect.toCropped(t.note.xNorm, t.note.yNorm)
@@ -3260,6 +3274,7 @@ private fun WebtoonVerticalReader(
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
+    activeFileFingerprint: String? = null,
     visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
     myAuthorId: String = "local-reader",
     highlightNoteId: String? = null,
@@ -3469,8 +3484,13 @@ private fun WebtoonVerticalReader(
                         val pageInlineDraft = inlineStylusDraft?.takeIf { it.pageIndex == pageIdx }
                         if (pageNotes.isNotEmpty() || pageInlineDraft != null) {
                             val (matched, unmatched) = pageNotes.partition { t ->
-                                val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, pageIdx, pageVisualHashes)
-                                alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
+                                PageVisualHasher.isNoteTrustedForPage(
+                                    note = t.note,
+                                    currentPageIndex = pageIdx,
+                                    pageHashes = pageVisualHashes,
+                                    myAuthorId = myAuthorId,
+                                    activeFileFingerprint = activeFileFingerprint,
+                                )
                             }
                             ReaderNotesOverlay(
                                 threads = matched,
@@ -3545,6 +3565,7 @@ private fun SmartPanelGuidedReader(
     noteThreads: List<NoteThread> = emptyList(),
     notePageOffset: Int = 0,
     pageVisualHashes: Map<Int, Long> = emptyMap(),
+    activeFileFingerprint: String? = null,
     visibilityMode: StickyNoteVisibilityMode = StickyNoteVisibilityMode.FULL_STICKIES,
     myAuthorId: String = "local-reader",
     highlightNoteId: String? = null,
@@ -4109,8 +4130,13 @@ private fun SmartPanelGuidedReader(
                 if (panelPageNotes.isNotEmpty() || panelInlineDraft != null) {
                     val cropRect = (loadedState as PageDecodeState.Loaded).page.cropRect
                     val (matched, unmatched) = panelPageNotes.partition { t ->
-                        val alignment = PageVisualHasher.resolveNotePageAlignment(t.note, currentPageIndex, pageVisualHashes)
-                        alignment !is VisualAlignmentResult.Unmatched && alignment !is VisualAlignmentResult.MatchedShifted
+                        PageVisualHasher.isNoteTrustedForPage(
+                            note = t.note,
+                            currentPageIndex = currentPageIndex,
+                            pageHashes = pageVisualHashes,
+                            myAuthorId = myAuthorId,
+                            activeFileFingerprint = activeFileFingerprint,
+                        )
                     }
                     val displayMatched = if (cropRect.isUncropped) matched else matched.map { t ->
                         val (cx, cy) = cropRect.toCropped(t.note.xNorm, t.note.yNorm)

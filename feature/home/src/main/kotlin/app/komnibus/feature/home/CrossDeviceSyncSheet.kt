@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -56,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import app.komnibus.engine.notes.PartyQrCodec
 import app.komnibus.engine.sync.ActiveWifiSyncSession
+import app.komnibus.engine.sync.AutoSyncOffer
+import app.komnibus.engine.sync.WifiSyncSummary
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,8 +75,8 @@ fun CrossDeviceSyncSheet(
     partyRepoHint: String? = null,
     partyTokenHint: String? = null,
     onSaveAndSyncGitHub: suspend (repo: String, token: String, subfolder: String, autoEnabled: Boolean) -> Result<String>,
-    onStartWifiHost: suspend () -> Result<ActiveWifiSyncSession>,
-    onScanWifiQrPayload: suspend (String) -> Result<String>,
+    onStartWifiHost: suspend (onPeerSynced: (WifiSyncSummary) -> Unit) -> Result<ActiveWifiSyncSession>,
+    onScanWifiQrPayload: suspend (String) -> Result<WifiSyncSummary>,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -90,6 +93,7 @@ fun CrossDeviceSyncSheet(
 
     var activeHostSession by remember { mutableStateOf<ActiveWifiSyncSession?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var pendingAutoSyncOffer by remember { mutableStateOf<AutoSyncOffer?>(null) }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -247,7 +251,15 @@ fun CrossDeviceSyncSheet(
                                 scope.launch {
                                     isWorking = true
                                     activeHostSession?.stop?.invoke()
-                                    onStartWifiHost()
+                                    onStartWifiHost { res ->
+                                        scope.launch {
+                                            activeHostSession = null
+                                            statusText = "Merged ${res.summary.worksCount} series & ${res.summary.entriesCount} entries over Wi-Fi."
+                                            if (res.autoSyncOffer != null) {
+                                                pendingAutoSyncOffer = res.autoSyncOffer
+                                            }
+                                        }
+                                    }
                                         .onSuccess { session ->
                                             activeHostSession = session
                                             statusText = "Scan this QR on your other device to merge both libraries."
@@ -334,12 +346,53 @@ fun CrossDeviceSyncSheet(
                     isWorking = true
                     statusText = "Merging with host device over Wi-Fi…"
                     onScanWifiQrPayload(raw)
-                        .onSuccess { msg -> statusText = msg }
+                        .onSuccess { res ->
+                            statusText = "Merged ${res.summary.worksCount} series & ${res.summary.entriesCount} entries over Wi-Fi."
+                            if (res.autoSyncOffer != null) {
+                                pendingAutoSyncOffer = res.autoSyncOffer
+                            }
+                        }
                         .onFailure { err -> statusText = "Wi-Fi sync failed: ${err.message}" }
                     isWorking = false
                 }
             },
             onDismiss = { showQrScanner = false },
+        )
+    }
+
+    pendingAutoSyncOffer?.let { offer ->
+        AlertDialog(
+            onDismissRequest = { pendingAutoSyncOffer = null },
+            title = { Text("Enable Cross-Device Auto-Sync?") },
+            text = {
+                Text("GitHub repo ${offer.repo} is already connected via your Notes Party or sync setup. Enable automatic background cross-device sync using this repo?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingAutoSyncOffer = null
+                        repo = offer.repo
+                        token = offer.token
+                        subfolder = offer.subfolder
+                        autoEnabled = true
+                        scope.launch {
+                            isWorking = true
+                            statusText = "Enabling cross-device auto-sync with ${offer.repo}…"
+                            onSaveAndSyncGitHub(offer.repo, offer.token, offer.subfolder, true)
+                                .onSuccess { msg -> statusText = "Auto-sync enabled. $msg" }
+                                .onFailure { err -> statusText = "Could not enable auto-sync: ${err.message}" }
+                            isWorking = false
+                        }
+                    },
+                ) {
+                    Text("Enable Auto-Sync")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingAutoSyncOffer = null }) {
+                    Text("Not Now")
+                }
+            },
         )
     }
 }

@@ -209,4 +209,60 @@ class CrossDeviceSyncMergeTest {
         assertEquals(null, sanitized.localWifiGitHubSyncConfig)
         assertEquals(mapOf("p1" to "v1:iv:ct"), sanitized.encryptedPartyTokens)
     }
+
+    @Test
+    fun `resolveAutoSyncOffer returns null when auto sync is already enabled`() {
+        val offer = KomnibusSyncManager.resolveAutoSyncOffer(
+            githubSyncAutoEnabled = true,
+            githubSyncRepo = "user/sync",
+            githubSyncToken = "github_pat_sync",
+            githubSyncSubfolder = "komnibus-sync",
+            partyRepoOwner = "user",
+            partyRepoName = "notes",
+            partyGithubToken = "github_pat_party",
+        )
+        assertEquals(null, offer)
+    }
+
+    @Test
+    fun `resolveAutoSyncOffer returns party repo and token when sync config is blank`() {
+        val offer = KomnibusSyncManager.resolveAutoSyncOffer(
+            githubSyncAutoEnabled = false,
+            githubSyncRepo = "",
+            githubSyncToken = "",
+            githubSyncSubfolder = "",
+            partyRepoOwner = "user",
+            partyRepoName = "notes",
+            partyGithubToken = "github_pat_party",
+        )
+        assertEquals(AutoSyncOffer("user/notes", "github_pat_party", "komnibus-sync"), offer)
+    }
+
+    @Test
+    fun `resolveAutoSyncOffer prefers existing GitHub sync config when auto is disabled`() {
+        val offer = KomnibusSyncManager.resolveAutoSyncOffer(
+            githubSyncAutoEnabled = false,
+            githubSyncRepo = "user/sync",
+            githubSyncToken = "github_pat_sync",
+            githubSyncSubfolder = "my-sync",
+            partyRepoOwner = "user",
+            partyRepoName = "notes",
+            partyGithubToken = "github_pat_party",
+        )
+        assertEquals(AutoSyncOffer("user/sync", "github_pat_sync", "my-sync"), offer)
+    }
+
+    @Test
+    fun `resolveAutoSyncOffer returns null when neither sync config nor party has a token`() {
+        val offer = KomnibusSyncManager.resolveAutoSyncOffer(
+            githubSyncAutoEnabled = false,
+            githubSyncRepo = "user/sync",
+            githubSyncToken = "",
+            githubSyncSubfolder = "komnibus-sync",
+            partyRepoOwner = "user",
+            partyRepoName = "notes",
+            partyGithubToken = "",
+        )
+        assertEquals(null, offer)
+    }
 }
