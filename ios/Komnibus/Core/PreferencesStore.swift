@@ -73,6 +73,31 @@ public final class PreferencesStore: ObservableObject {
             }
         }
     }
+    @Published public var completedGuideSteps: Set<String> {
+        didSet { defaults.set(Array(completedGuideSteps), forKey: "completedGuideSteps") }
+    }
+    @Published public var pulledItemIds: Set<String> {
+        didSet { defaults.set(Array(pulledItemIds), forKey: "pulledItemIds") }
+    }
+    @Published public var selfHostedServers: [SelfHostedServerConfig] {
+        didSet {
+            if let data = try? JSONEncoder().encode(selfHostedServers) {
+                defaults.set(data, forKey: "selfHostedServers")
+            }
+        }
+    }
+    @Published public var readerColorFilter: String {
+        didSet { defaults.set(readerColorFilter, forKey: "readerColorFilter") }
+    }
+    @Published public var stickyNoteVisibilityMode: StickyNoteVisibilityMode {
+        didSet { defaults.set(stickyNoteVisibilityMode.rawValue, forKey: "stickyNoteVisibilityMode") }
+    }
+    @Published public var githubSyncLastAtEpochMs: Int64 {
+        didSet { defaults.set(githubSyncLastAtEpochMs, forKey: "githubSyncLastAtEpochMs") }
+    }
+    @Published public var partyAlertsEnabled: Bool {
+        didSet { defaults.set(partyAlertsEnabled, forKey: "partyAlertsEnabled") }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -105,6 +130,17 @@ public final class PreferencesStore: ObservableObject {
         } else {
             self.pageBookmarks = [:]
         }
+        self.completedGuideSteps = Set(defaults.stringArray(forKey: "completedGuideSteps") ?? [])
+        self.pulledItemIds = Set(defaults.stringArray(forKey: "pulledItemIds") ?? [])
+        if let d = defaults.data(forKey: "selfHostedServers"), let decoded = try? JSONDecoder().decode([SelfHostedServerConfig].self, from: d) {
+            self.selfHostedServers = decoded
+        } else {
+            self.selfHostedServers = []
+        }
+        self.readerColorFilter = defaults.string(forKey: "readerColorFilter") ?? "NORMAL"
+        self.stickyNoteVisibilityMode = StickyNoteVisibilityMode(rawValue: defaults.string(forKey: "stickyNoteVisibilityMode") ?? "") ?? .fullStickies
+        self.githubSyncLastAtEpochMs = Int64(defaults.integer(forKey: "githubSyncLastAtEpochMs"))
+        self.partyAlertsEnabled = defaults.object(forKey: "partyAlertsEnabled") as? Bool ?? true
         self.githubSyncToken = ""
         self.githubSyncToken = loadKeychainSecret(account: "github_sync_token") ?? ""
     }

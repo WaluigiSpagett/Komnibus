@@ -9,13 +9,17 @@ on:
       tag:
         description: 'Release tag to attach IPA to (e.g. v1.3.6)'
         required: true
+      runner:
+        description: 'Runner label (macos-15-intel or self-hosted)'
+        required: false
+        default: 'self-hosted'
 
 permissions:
   contents: write
 
 jobs:
   build-ios-ipa:
-    runs-on: macos-15-intel
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

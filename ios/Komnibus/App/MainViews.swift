@@ -173,6 +173,7 @@ public struct HomeView: View {
     @State private var showCrossDeviceSheet = false
     @State private var showHubSheet = false
     @State private var showSearchSheet = false
+    @State private var selectedWorkDetail: Work?
     @State private var activeReaderItem: (Work, Entry, ComicPageSource)?
 
     public var body: some View {
@@ -280,7 +281,7 @@ public struct HomeView: View {
                                     HStack(spacing: 14) {
                                         ForEach(works) { work in
                                             Button {
-                                                openWork(work)
+                                                selectedWorkDetail = work
                                             } label: {
                                                 KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                                     VStack(alignment: .leading, spacing: 8) {
@@ -322,6 +323,7 @@ public struct HomeView: View {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
                                     ForEach(PullListCatalog.defaultMainstream) { item in
+                                        let pulled = prefs.pulledItemIds.contains(item.id)
                                         KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                             VStack(alignment: .leading, spacing: 8) {
                                                 RoundedRectangle(cornerRadius: 8)
@@ -343,10 +345,12 @@ public struct HomeView: View {
                                                             .background(palette.secondary, in: RoundedRectangle(cornerRadius: 4))
                                                             .padding(8)
                                                     }
-                                                    .overlay {
-                                                        Image(systemName: "sparkles")
-                                                            .font(.title2)
-                                                            .foregroundStyle(palette.onBackground.opacity(0.5))
+                                                    .overlay(alignment: .topTrailing) {
+                                                        if pulled {
+                                                            Image(systemName: "checkmark.circle.fill")
+                                                                .foregroundStyle(palette.secondary)
+                                                                .padding(8)
+                                                        }
                                                     }
                                                 Text(item.title)
                                                     .font(.system(size: 13, weight: .bold))
@@ -377,6 +381,8 @@ public struct HomeView: View {
                             )
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 14)], spacing: 14) {
                                 ForEach(ReadingGuidesCatalog.all) { guide in
+                                    let doneCount = guide.steps.indices.filter { prefs.completedGuideSteps.contains("\(guide.id)_\($0)") }.count
+                                    let progress = guide.steps.isEmpty ? 0.0 : Double(doneCount) / Double(guide.steps.count)
                                     Button {
                                         onSwitchTab(.guides)
                                     } label: {
@@ -391,7 +397,7 @@ public struct HomeView: View {
                                                         .padding(.vertical, 3)
                                                         .background(palette.elevated, in: RoundedRectangle(cornerRadius: 4))
                                                     Spacer()
-                                                    Text("\(guide.steps.count) STEPS")
+                                                    Text("\(doneCount)/\(guide.steps.count) STEPS")
                                                         .font(.system(size: 10, weight: .black))
                                                         .foregroundStyle(palette.onSurfaceVariant)
                                                 }
@@ -404,7 +410,7 @@ public struct HomeView: View {
                                                     .foregroundStyle(palette.onSurfaceVariant)
                                                     .lineLimit(2)
                                                     .multilineTextAlignment(.leading)
-                                                ProgressView(value: 0.0)
+                                                ProgressView(value: progress)
                                                     .tint(palette.primary)
                                             }
                                             .padding(14)
@@ -435,10 +441,11 @@ public struct HomeView: View {
                 .environmentObject(prefs)
         }
         .sheet(isPresented: $showNotesPartySheet) {
-            NotesPartySheet()
+            NotesPartySheet(palette: palette)
+                .environmentObject(prefs)
         }
         .sheet(isPresented: $showCrossDeviceSheet) {
-            CrossDeviceSyncSheet()
+            CrossDeviceSyncSheet(palette: palette)
                 .environmentObject(prefs)
         }
         .sheet(isPresented: $showHubSheet) {
@@ -451,25 +458,23 @@ public struct HomeView: View {
             .environmentObject(prefs)
         }
         .sheet(isPresented: $showSearchSheet) {
-            NavigationStack {
-                Text("Global Search")
-                    .foregroundStyle(palette.onBackground)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(palette.background)
-                    .navigationTitle("Search")
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done") { showSearchSheet = false }
-                        }
-                    }
+            GlobalSearchSheet(palette: palette, works: works) { work in
+                showSearchSheet = false
+                selectedWorkDetail = work
             }
+        }
+        .sheet(item: $selectedWorkDetail) { work in
+            WorkDetailView(work: work, palette: palette) { w, e, src in
+                activeReaderItem = (w, e, src)
+            }
+            .environmentObject(prefs)
         }
         .fullScreenCover(isPresented: Binding(
             get: { activeReaderItem != nil },
-            set: { if !$0 { activeReaderItem = nil } }
+            set: { if !$0 { activeReaderItem = nil; reloadWorks() } }
         )) {
             if let item = activeReaderItem {
-                ReaderView(work: item.0, entry: item.1, source: item.2)
+                ReaderView(work: item.0, entry: item.1, source: item.2, palette: palette)
                     .environmentObject(prefs)
             }
         }
@@ -505,49 +510,76 @@ public struct HomeView: View {
         }
         reloadWorks()
     }
-
-    private func openWork(_ work: Work) {
-        let matching = entries.filter { $0.workId == work.id }
-        let entry = matching.first ?? Entry(workId: work.id, title: work.title, localBookmarkData: work.localBookmarkData)
-        guard let bm = entry.localBookmarkData ?? work.localBookmarkData else { return }
-        var isStale = false
-        guard let url = try? URL(resolvingBookmarkData: bm, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) else { return }
-        _ = url.startAccessingSecurityScopedResource()
-        if let source = try? LocalArchivePageSource(url: url) {
-            activeReaderItem = (work, entry, source)
-        }
-    }
 }
 
 public struct LibraryView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
     @State private var works: [Work] = []
-    @State private var selectedShelf = "All"
+    @State private var selectedFilter = "All"
+    @State private var query = ""
+    @State private var showHidden = false
+    @State private var selectedWorkDetail: Work?
+    @State private var activeReaderItem: (Work, Entry, ComicPageSource)?
+
+    private var filteredWorks: [Work] {
+        works.filter { w in
+            let wShelves = prefs.workShelves[w.id] ?? []
+            if !showHidden && wShelves.contains(where: { prefs.lockedShelves.contains($0) }) {
+                return false
+            }
+            if !query.isEmpty && !w.title.localizedCaseInsensitiveContains(query) {
+                return false
+            }
+            switch selectedFilter {
+            case "All": return true
+            case "Reading": return prefs.workReadingStatuses[w.id] == .reading
+            case "Completed": return prefs.workReadingStatuses[w.id] == .completed
+            case "Plan to Read": return prefs.workReadingStatuses[w.id] == .planToRead
+            case "On Hold": return prefs.workReadingStatuses[w.id] == .onHold
+            default: return wShelves.contains(selectedFilter)
+            }
+        }
+    }
 
     public var body: some View {
         ZStack {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
-            VStack(alignment: .leading, spacing: 14) {
-                KomnibusPageTitleBadge(title: "Library", tag: "\(works.count)", palette: palette, style: prefs.visualStyle)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    KomnibusPageTitleBadge(title: "Library", tag: "VAULT", palette: palette, style: prefs.visualStyle)
+                    Spacer()
+                    Button { showHidden.toggle() } label: {
+                        Image(systemName: showHidden ? "lock.open.fill" : "lock.fill")
+                            .foregroundStyle(showHidden ? palette.secondary : palette.onSurfaceVariant)
+                            .padding(8)
+                            .background(palette.surface, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+
+                TextField("Filter library…", text: $query)
+                    .padding(10)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.outline, lineWidth: 1))
+                    .foregroundStyle(palette.onBackground)
                     .padding(.horizontal, 20)
-                    .padding(.top, 14)
 
                 ScrollView(.horizontal, showsIndicators: false) {
+                    let chips = ["All", "Reading", "Completed", "Plan to Read", "On Hold"] + prefs.customShelves
                     HStack(spacing: 8) {
-                        ForEach(["All"] + prefs.customShelves, id: \.self) { shelf in
-                            let active = selectedShelf == shelf
-                            Button { selectedShelf = shelf } label: {
-                                Text(shelf.uppercased())
-                                    .font(.system(size: 11, weight: .black))
+                        ForEach(chips, id: \.self) { chip in
+                            let active = selectedFilter == chip
+                            Button { selectedFilter = chip } label: {
+                                Text(chip.uppercased())
+                                    .font(.system(size: 10, weight: .black))
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 7)
                                     .background(active ? palette.primary : palette.surface, in: RoundedRectangle(cornerRadius: 8))
                                     .foregroundStyle(active ? palette.onPrimary : palette.onSurfaceVariant)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .stroke(active ? palette.secondary : palette.outline, lineWidth: 1.2)
-                                    )
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? palette.secondary : palette.outline, lineWidth: 1.2))
                             }
                             .buttonStyle(.plain)
                         }
@@ -556,55 +588,103 @@ public struct LibraryView: View {
                 }
 
                 ScrollView {
-                    if works.isEmpty {
-                        Text("Import comics from Home to build your library.")
+                    if filteredWorks.isEmpty {
+                        Text(works.isEmpty ? "Import comics from Home to build your library." : "No comics match this filter.")
                             .foregroundStyle(palette.onSurfaceVariant)
                             .padding(.top, 40)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
-                            ForEach(works) { work in
-                                KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        RoundedRectangle(cornerRadius: 8)
-                                            .fill(palette.elevated)
-                                            .frame(height: 190)
-                                            .overlay {
-                                                Image(systemName: "book.closed.fill")
-                                                    .font(.largeTitle)
-                                                    .foregroundStyle(palette.primary)
-                                            }
-                                        Text(work.title)
-                                            .font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(palette.onBackground)
-                                            .lineLimit(2)
+                            ForEach(filteredWorks) { work in
+                                Button {
+                                    selectedWorkDetail = work
+                                } label: {
+                                    KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
+                                        VStack(alignment: .leading, spacing: 8) {
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .fill(palette.elevated)
+                                                .frame(height: 190)
+                                                .overlay {
+                                                    Image(systemName: "book.closed.fill")
+                                                        .font(.largeTitle)
+                                                        .foregroundStyle(palette.primary)
+                                                }
+                                            Text(work.title)
+                                                .font(.system(size: 13, weight: .bold))
+                                                .foregroundStyle(palette.onBackground)
+                                                .lineLimit(2)
+                                        }
+                                        .padding(10)
                                     }
-                                    .padding(10)
                                 }
+                                .buttonStyle(.plain)
                             }
                         }
                         .padding(.horizontal, 20)
+                        .padding(.bottom, 24)
                     }
                 }
             }
         }
         .onAppear { works = (try? AppDatabase.shared.fetchAllWorks()) ?? [] }
+        .sheet(item: $selectedWorkDetail) { work in
+            WorkDetailView(work: work, palette: palette) { w, e, src in
+                activeReaderItem = (w, e, src)
+            }
+            .environmentObject(prefs)
+        }
+        .fullScreenCover(isPresented: Binding(
+            get: { activeReaderItem != nil },
+            set: { if !$0 { activeReaderItem = nil; works = (try? AppDatabase.shared.fetchAllWorks()) ?? [] } }
+        )) {
+            if let item = activeReaderItem {
+                ReaderView(work: item.0, entry: item.1, source: item.2, palette: palette)
+                    .environmentObject(prefs)
+            }
+        }
     }
 }
 
 public struct PullListView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
+    @State private var publisherFilter = "All"
+
+    private var items: [WeeklyPullItem] {
+        if publisherFilter == "All" { return PullListCatalog.defaultMainstream }
+        return PullListCatalog.defaultMainstream.filter { $0.publisher.caseInsensitiveCompare(publisherFilter) == .orderedSame }
+    }
 
     public var body: some View {
         ZStack {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
             VStack(alignment: .leading, spacing: 14) {
-                KomnibusPageTitleBadge(title: "Pull List", tag: "THIS WEEK", palette: palette, style: prefs.visualStyle)
+                KomnibusPageTitleBadge(title: "Pull List", tag: "WEEKLY", palette: palette, style: prefs.visualStyle)
                     .padding(.horizontal, 20)
                     .padding(.top, 14)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(["All", "Marvel", "DC", "Image"], id: \.self) { pub in
+                            let active = publisherFilter == pub
+                            Button { publisherFilter = pub } label: {
+                                Text(pub.uppercased())
+                                    .font(.system(size: 10, weight: .black))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(active ? palette.primary : palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                                    .foregroundStyle(active ? palette.onPrimary : palette.onSurfaceVariant)
+                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? palette.secondary : palette.outline, lineWidth: 1.2))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14)], spacing: 14) {
-                        ForEach(PullListCatalog.defaultMainstream) { item in
+                        ForEach(items) { item in
+                            let pulled = prefs.pulledItemIds.contains(item.id)
                             KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                 HStack(spacing: 14) {
                                     RoundedRectangle(cornerRadius: 8)
@@ -626,6 +706,16 @@ public struct PullListView: View {
                                             .foregroundStyle(palette.onSurfaceVariant)
                                     }
                                     Spacer()
+                                    Button {
+                                        var updated = prefs.pulledItemIds
+                                        if pulled { updated.remove(item.id) } else { updated.insert(item.id) }
+                                        prefs.pulledItemIds = updated
+                                    } label: {
+                                        Image(systemName: pulled ? "checkmark.circle.fill" : "plus.circle")
+                                            .font(.title3)
+                                            .foregroundStyle(pulled ? palette.secondary : palette.onSurfaceVariant)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
                                 .padding(12)
                             }
@@ -647,36 +737,54 @@ public struct ReadingGuidesView: View {
         ZStack {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
             VStack(alignment: .leading, spacing: 14) {
-                KomnibusPageTitleBadge(title: "Guides", tag: "MOVIES", palette: palette, style: prefs.visualStyle)
+                KomnibusPageTitleBadge(title: "Guides", tag: "DISCOVER", palette: palette, style: prefs.visualStyle)
                     .padding(.horizontal, 20)
                     .padding(.top, 14)
                 ScrollView {
                     VStack(spacing: 14) {
                         ForEach(ReadingGuidesCatalog.all) { guide in
+                            let doneCount = guide.steps.indices.filter { prefs.completedGuideSteps.contains("\(guide.id)_\($0)") }.count
+                            let progress = guide.steps.isEmpty ? 0.0 : Double(doneCount) / Double(guide.steps.count)
                             KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                 VStack(alignment: .leading, spacing: 8) {
-                                    Text(guide.category.uppercased())
-                                        .font(.system(size: 10, weight: .black))
-                                        .foregroundStyle(palette.secondary)
+                                    HStack {
+                                        Text(guide.category.uppercased())
+                                            .font(.system(size: 10, weight: .black))
+                                            .foregroundStyle(palette.secondary)
+                                        Spacer()
+                                        Text("\(doneCount)/\(guide.steps.count) DONE")
+                                            .font(.system(size: 10, weight: .black))
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                    }
                                     Text(guide.title)
                                         .font(.title3.bold())
                                         .foregroundStyle(palette.onBackground)
                                     Text(guide.subtitle)
                                         .font(.caption)
                                         .foregroundStyle(palette.onSurfaceVariant)
+                                    ProgressView(value: progress)
+                                        .tint(palette.primary)
                                     Divider().overlay(palette.outline)
                                     ForEach(Array(guide.steps.enumerated()), id: \.offset) { idx, step in
-                                        HStack(spacing: 10) {
-                                            Text("\(idx + 1)")
-                                                .font(.system(size: 11, weight: .black))
-                                                .foregroundStyle(palette.onPrimary)
-                                                .frame(width: 22, height: 22)
-                                                .background(palette.primary, in: Circle())
-                                            Text(step)
-                                                .font(.subheadline)
-                                                .foregroundStyle(palette.onBackground)
-                                            Spacer()
+                                        let key = "\(guide.id)_\(idx)"
+                                        let done = prefs.completedGuideSteps.contains(key)
+                                        Button {
+                                            var updated = prefs.completedGuideSteps
+                                            if done { updated.remove(key) } else { updated.insert(key) }
+                                            prefs.completedGuideSteps = updated
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName: done ? "checkmark.circle.fill" : "circle")
+                                                    .foregroundStyle(done ? palette.secondary : palette.primary)
+                                                Text(step)
+                                                    .font(.subheadline)
+                                                    .strikethrough(done)
+                                                    .foregroundStyle(done ? palette.onSurfaceVariant : palette.onBackground)
+                                                Spacer()
+                                            }
+                                            .padding(.vertical, 2)
                                         }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                                 .padding(14)
@@ -694,21 +802,83 @@ public struct ReadingGuidesView: View {
 public struct SourcesView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
+    @State private var showAddServer = false
+    @State private var serverName = ""
+    @State private var serverUrl = ""
+    @State private var serverKind: SelfHostedServerConfig.Kind = .komga
+    @State private var testResult: String?
 
     public var body: some View {
         ZStack {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
             VStack(alignment: .leading, spacing: 14) {
-                KomnibusPageTitleBadge(title: "Sources", tag: "EXTENSIONS", palette: palette, style: prefs.visualStyle)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
+                HStack {
+                    KomnibusPageTitleBadge(title: "Sources", tag: "EXTENSIONS", palette: palette, style: prefs.visualStyle)
+                    Spacer()
+                    Button { showAddServer = true } label: {
+                        Label("Add Server", systemImage: "plus")
+                            .font(.caption.bold())
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(palette.primary, in: RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(palette.onPrimary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+
                 ScrollView {
                     VStack(spacing: 12) {
                         sourceCard(title: "Local Storage (Files.app)", subtitle: "CBZ, PDF, and image folders with non-destructive bookmarks", icon: "folder.fill")
-                        sourceCard(title: "Komga / Kavita / OPDS", subtitle: "Connect self-hosted comic servers over HTTPS", icon: "server.rack")
-                        sourceCard(title: "Komnibus JS Extensions", subtitle: "Run JavaScript extensions safely via JavaScriptCore", icon: "puzzlepiece.extension.fill")
+                        sourceCard(title: "Komnibus JS Extensions", subtitle: "JavaScriptCore sandbox ready for Komnibus JS plugins", icon: "puzzlepiece.extension.fill")
+
+                        if !prefs.selfHostedServers.isEmpty {
+                            KomnibusSectionHeader(title: "Self-Hosted Servers", palette: palette, style: prefs.visualStyle)
+                            ForEach(prefs.selfHostedServers) { srv in
+                                sourceCard(title: "\(srv.name) (\(srv.kind.rawValue))", subtitle: srv.baseUrl, icon: "server.rack")
+                            }
+                        }
                     }
                     .padding(.horizontal, 20)
+                }
+            }
+        }
+        .sheet(isPresented: $showAddServer) {
+            NavigationStack {
+                Form {
+                    Picker("Type", selection: $serverKind) {
+                        ForEach(SelfHostedServerConfig.Kind.allCases, id: \.self) { k in
+                            Text(k.rawValue).tag(k)
+                        }
+                    }
+                    TextField("Server Name", text: $serverName)
+                    TextField("https://comics.example.com", text: $serverUrl)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Test & Save Server") {
+                        Task {
+                            let client = SelfHostedClient()
+                            let ok = (try? await client.testConnection(baseUrl: serverUrl, authHeader: nil)) ?? false
+                            let cfg = SelfHostedServerConfig(
+                                name: serverName.isEmpty ? serverKind.rawValue : serverName,
+                                kind: serverKind,
+                                baseUrl: serverUrl.trimmingCharacters(in: .whitespacesAndNewlines),
+                                username: ""
+                            )
+                            prefs.selfHostedServers.append(cfg)
+                            testResult = ok ? "Connected and saved!" : "Saved (server unreachable right now)."
+                            showAddServer = false
+                        }
+                    }
+                    .disabled(serverUrl.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if let testResult { Text(testResult).font(.caption) }
+                }
+                .navigationTitle("Add Server")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showAddServer = false }
+                    }
                 }
             }
         }
@@ -730,6 +900,51 @@ public struct SourcesView: View {
             }
             .padding(14)
         }
+    }
+}
+
+public struct GlobalSearchSheet: View {
+    public let palette: KomnibusPaletteSpec
+    public let works: [Work]
+    public var onSelectWork: (Work) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    public var body: some View {
+        NavigationStack {
+            List {
+                let matchingWorks = works.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+                if !matchingWorks.isEmpty {
+                    Section("Library") {
+                        ForEach(matchingWorks) { w in
+                            Button(w.title) { onSelectWork(w) }
+                        }
+                    }
+                }
+                let matchingGuides = ReadingGuidesCatalog.all.filter {
+                    query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.subtitle.localizedCaseInsensitiveContains(query)
+                }
+                if !matchingGuides.isEmpty {
+                    Section("Reading Guides") {
+                        ForEach(matchingGuides) { g in
+                            VStack(alignment: .leading) {
+                                Text(g.title).font(.subheadline.bold())
+                                Text(g.subtitle).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .searchable(text: $query, prompt: "Search comics, guides, pull list…")
+            .navigationTitle("Global Search")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(palette.isDark ? .dark : .light)
     }
 }
 

@@ -128,4 +128,24 @@ final class KomnibusCoreTests: XCTestCase {
             AutoSyncOffer(repo: "u/notes", token: "ptok", subfolder: "komnibus-sync")
         )
     }
+
+    func testSyncMergeEngineFurthestProgressAndUnionShelves() {
+        let local = KomnibusSyncSnapshot(
+            works: [Work(id: "w1", title: "Local Comic")],
+            entries: [Entry(id: "e1", workId: "w1", title: "Issue #1", lastPageRead: 4, updatedAtEpochMs: 100)],
+            customShelves: ["Favorites"],
+            pageBookmarks: ["e1": [2]]
+        )
+        let remote = KomnibusSyncSnapshot(
+            works: [Work(id: "w2", title: "Remote Comic")],
+            entries: [Entry(id: "e1", workId: "w1", title: "Issue #1", lastPageRead: 12, updatedAtEpochMs: 200)],
+            customShelves: ["Sci-Fi"],
+            pageBookmarks: ["e1": [7]]
+        )
+        let merged = SyncMergeEngine.merge(local, remote)
+        XCTAssertEqual(merged.works.count, 2)
+        XCTAssertEqual(merged.entries.first(where: { $0.id == "e1" })?.lastPageRead, 12)
+        XCTAssertEqual(merged.customShelves, ["Favorites", "Sci-Fi"])
+        XCTAssertEqual(merged.pageBookmarks["e1"], [2, 7])
+    }
 }

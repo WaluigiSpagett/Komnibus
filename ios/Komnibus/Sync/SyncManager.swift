@@ -27,6 +27,7 @@ public final class SyncManager {
 
     private let db: AppDatabase
     private let prefs: PreferencesStore
+    private let githubClient = GitHubCrossDeviceSyncClient()
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -96,16 +97,82 @@ public final class SyncManager {
         for p in snapshot.notesParties { try? db.upsertParty(p) }
         for n in snapshot.pageNotes { try? db.upsertNote(n) }
         for r in snapshot.noteReplies { try? db.upsertReply(r) }
-        if let cfg = snapshot.localWifiGitHubSyncConfig, !cfg.repo.isEmpty, !cfg.token.isEmpty {
-            if prefs.githubSyncRepo.isEmpty || prefs.githubSyncToken.isEmpty {
-                prefs.saveGitHubSyncConfig(
-                    repo: cfg.repo,
-                    token: cfg.token,
-                    subfolder: cfg.subfolder,
-                    autoEnabled: cfg.autoEnabled
-                )
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !snapshot.customShelves.isEmpty {
+                self.prefs.customShelves = Array(Set(self.prefs.customShelves + snapshot.customShelves)).sorted()
+            }
+            if !snapshot.workShelves.isEmpty {
+                var merged = self.prefs.workShelves
+                for (wid, sh) in snapshot.workShelves {
+                    merged[wid] = Array(Set((merged[wid] ?? []) + sh)).sorted()
+                }
+                self.prefs.workShelves = merged
+            }
+            if !snapshot.workReadingStatuses.isEmpty {
+                var merged = self.prefs.workReadingStatuses
+                for (wid, st) in snapshot.workReadingStatuses where st != .none {
+                    merged[wid] = st
+                }
+                self.prefs.workReadingStatuses = merged
+            }
+            if !snapshot.pageBookmarks.isEmpty {
+                var merged = self.prefs.pageBookmarks
+                for (eid, pages) in snapshot.pageBookmarks {
+                    merged[eid] = Array(Set((merged[eid] ?? []) + pages)).sorted()
+                }
+                self.prefs.pageBookmarks = merged
+            }
+            if let cfg = snapshot.localWifiGitHubSyncConfig, !cfg.repo.isEmpty, !cfg.token.isEmpty {
+                if self.prefs.githubSyncRepo.isEmpty || self.prefs.githubSyncToken.isEmpty {
+                    self.prefs.saveGitHubSyncConfig(
+                        repo: cfg.repo,
+                        token: cfg.token,
+                        subfolder: cfg.subfolder,
+                        autoEnabled: cfg.autoEnabled
+                    )
+                }
             }
         }
+    }
+
+    public func syncWithGitHubRepo(
+        repo: String,
+        token: String,
+        subfolder: String,
+        autoEnabled: Bool
+    ) async throws -> SyncSummary {
+        prefs.saveGitHubSyncConfig(repo: repo, token: token, subfolder: subfolder, autoEnabled: autoEnabled)
+        let local = exportLocalWifiSnapshot()
+        let merged = try await githubClient.syncSnapshot(
+            repoSpec: repo,
+            token: token,
+            subfolder: subfolder,
+            localSnapshot: local
+        )
+        persistSnapshot(merged)
+        await MainActor.run {
+            prefs.githubSyncLastAtEpochMs = Int64(Date().timeIntervalSince1970 * 1000)
+        }
+        return SyncSummary(worksCount: merged.works.count, entriesCount: merged.entries.count)
+    }
+
+    public func startLocalWifiSyncHost(
+        onPeerSynced: @escaping (WifiSyncSummary) -> Void
+    ) async throws -> ActiveWifiSyncSession {
+        let hostSnap = exportLocalWifiSnapshot()
+        return try await LocalWifiSyncServer.startOneShot(
+            hostSnapshotProvider: { hostSnap },
+            onMerged: { [weak self] merged in
+                guard let self else { return }
+                self.persistSnapshot(merged)
+                let offer = self.buildAutoSyncOffer()
+                let summary = SyncSummary(worksCount: merged.works.count, entriesCount: merged.entries.count)
+                DispatchQueue.main.async {
+                    onPeerSynced(WifiSyncSummary(summary: summary, autoSyncOffer: offer))
+                }
+            }
+        )
     }
 
     public func syncWithLocalWifiQr(_ rawQr: String) async throws -> WifiSyncSummary {
@@ -143,20 +210,25 @@ public final class SyncManager {
 
         let merged = try decoder.decode(KomnibusSyncSnapshot.self, from: mergedData)
         persistSnapshot(merged)
+        return WifiSyncSummary(
+            summary: SyncSummary(worksCount: merged.works.count, entriesCount: merged.entries.count),
+            autoSyncOffer: buildAutoSyncOffer(snapshot: merged)
+        )
+    }
 
+    private func buildAutoSyncOffer(snapshot: KomnibusSyncSnapshot? = nil) -> AutoSyncOffer? {
         let activeParty = try? db.fetchActiveParty()
-        let offer = Self.resolveAutoSyncOffer(
+        let wifiCfg = snapshot?.localWifiGitHubSyncConfig
+        let effectiveRepo = prefs.githubSyncRepo.isEmpty ? (wifiCfg?.repo ?? "") : prefs.githubSyncRepo
+        let effectiveToken = prefs.githubSyncToken.isEmpty ? (wifiCfg?.token ?? "") : prefs.githubSyncToken
+        return Self.resolveAutoSyncOffer(
             githubSyncAutoEnabled: prefs.githubSyncAutoEnabled,
-            githubSyncRepo: prefs.githubSyncRepo,
-            githubSyncToken: prefs.githubSyncToken,
+            githubSyncRepo: effectiveRepo,
+            githubSyncToken: effectiveToken,
             githubSyncSubfolder: prefs.githubSyncSubfolder,
             partyRepoOwner: activeParty?.repoOwner,
             partyRepoName: activeParty?.repoName,
             partyGithubToken: activeParty?.githubToken
-        )
-        return WifiSyncSummary(
-            summary: SyncSummary(worksCount: merged.works.count, entriesCount: merged.entries.count),
-            autoSyncOffer: offer
         )
     }
 }

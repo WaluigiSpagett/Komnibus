@@ -11,10 +11,15 @@ on:
       - 'ios/**'
       - '.github/workflows/ci-ios.yml'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'Runner label (macos-15-intel or self-hosted)'
+        required: false
+        default: 'self-hosted'
 
 jobs:
   build-and-test-ios:
-    runs-on: macos-15-intel
+    runs-on: ${{ github.event.inputs.runner || 'macos-15-intel' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
