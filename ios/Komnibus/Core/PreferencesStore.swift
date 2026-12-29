@@ -113,7 +113,7 @@ public final class PreferencesStore: ObservableObject {
         self.githubSyncRepo = defaults.string(forKey: "githubSyncRepo") ?? ""
         self.githubSyncSubfolder = defaults.string(forKey: "githubSyncSubfolder") ?? "komnibus-sync"
         self.githubSyncAutoEnabled = defaults.bool(forKey: "githubSyncAutoEnabled")
-        self.customShelves = defaults.stringArray(forKey: "customShelves") ?? ["Favorites", "Reading"]
+        self.customShelves = defaults.stringArray(forKey: "customShelves") ?? ["Favorites", "To Read"]
         self.lockedShelves = Set(defaults.stringArray(forKey: "lockedShelves") ?? [])
         if let d = defaults.data(forKey: "workShelves"), let decoded = try? JSONDecoder().decode([String: [String]].self, from: d) {
             self.workShelves = decoded

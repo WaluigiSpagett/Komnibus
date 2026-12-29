@@ -39,6 +39,13 @@ public struct RootNavigationView: View {
             }
         }
         _selectedTab = State(initialValue: initial)
+        if let tidx = args.firstIndex(of: "--theme"), tidx + 1 < args.count {
+            switch args[tidx + 1].lowercased() {
+            case "light": PreferencesStore.shared.themeMode = .light
+            case "dark": PreferencesStore.shared.themeMode = .dark
+            default: break
+            }
+        }
     }
 
     private var activeIsDark: Bool {
@@ -182,11 +189,13 @@ public struct HomeView: View {
     @EnvironmentObject private var prefs: PreferencesStore
     @State private var works: [Work] = []
     @State private var entries: [Entry] = []
+    @State private var livePullReleases: [LivePullRelease] = PullListService.fallbackReleases()
     @State private var showImporter = false
     @State private var showAppearanceSheet = false
     @State private var showNotesPartySheet = false
     @State private var showCrossDeviceSheet = false
     @State private var showHubSheet = false
+    @State private var showHistorySheet = false
     @State private var showSearchSheet = false
     @State private var selectedWorkDetail: Work?
     @State private var activeReaderItem: (Work, Entry, ComicPageSource)?
@@ -300,14 +309,9 @@ public struct HomeView: View {
                                             } label: {
                                                 KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                                     VStack(alignment: .leading, spacing: 8) {
-                                                        RoundedRectangle(cornerRadius: 8)
-                                                            .fill(palette.elevated)
+                                                        WorkCoverImage(work: work, palette: palette)
                                                             .frame(width: 146, height: 196)
-                                                            .overlay {
-                                                                Image(systemName: "book.closed.fill")
-                                                                    .font(.largeTitle)
-                                                                    .foregroundStyle(palette.primary)
-                                                            }
+                                                            .clipShape(RoundedRectangle(cornerRadius: 8))
                                                         Text(work.title)
                                                             .font(.system(size: 13, weight: .bold))
                                                             .foregroundStyle(palette.onBackground)
@@ -337,20 +341,32 @@ public struct HomeView: View {
                             )
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
-                                    ForEach(PullListCatalog.defaultMainstream) { item in
+                                    ForEach(livePullReleases.prefix(10)) { item in
                                         let pulled = prefs.pulledItemIds.contains(item.id)
                                         KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                             VStack(alignment: .leading, spacing: 8) {
-                                                RoundedRectangle(cornerRadius: 8)
-                                                    .fill(
+                                                ZStack(alignment: .topLeading) {
+                                                    if let urlStr = item.coverUrl, let url = URL(string: urlStr) {
+                                                        AsyncImage(url: url) { phase in
+                                                            switch phase {
+                                                            case .success(let img):
+                                                                img.resizable().scaledToFill()
+                                                            default:
+                                                                LinearGradient(
+                                                                    colors: [palette.primary.opacity(0.45), palette.elevated],
+                                                                    startPoint: .topLeading,
+                                                                    endPoint: .bottomTrailing
+                                                                )
+                                                            }
+                                                        }
+                                                    } else {
                                                         LinearGradient(
                                                             colors: [palette.primary.opacity(0.45), palette.elevated],
                                                             startPoint: .topLeading,
                                                             endPoint: .bottomTrailing
                                                         )
-                                                    )
-                                                    .frame(width: 148, height: 126)
-                                                    .overlay(alignment: .topLeading) {
+                                                    }
+                                                    HStack {
                                                         Text(item.publisher.uppercased())
                                                             .font(.system(size: 9, weight: .black))
                                                             .tracking(0.8)
@@ -358,15 +374,16 @@ public struct HomeView: View {
                                                             .padding(.horizontal, 6)
                                                             .padding(.vertical, 3)
                                                             .background(palette.secondary, in: RoundedRectangle(cornerRadius: 4))
-                                                            .padding(8)
-                                                    }
-                                                    .overlay(alignment: .topTrailing) {
+                                                        Spacer()
                                                         if pulled {
                                                             Image(systemName: "checkmark.circle.fill")
                                                                 .foregroundStyle(palette.secondary)
-                                                                .padding(8)
                                                         }
                                                     }
+                                                    .padding(8)
+                                                }
+                                                .frame(width: 148, height: 140)
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
                                                 Text(item.title)
                                                     .font(.system(size: 13, weight: .bold))
                                                     .foregroundStyle(palette.onBackground)
@@ -442,6 +459,9 @@ public struct HomeView: View {
             }
         }
         .onAppear { reloadWorks() }
+        .task {
+            livePullReleases = await PullListService.fetchThisWeek()
+        }
         .fileImporter(
             isPresented: $showImporter,
             allowedContentTypes: [.zip, .pdf, .folder],
@@ -468,9 +488,13 @@ public struct HomeView: View {
                 palette: palette,
                 onOpenSync: { showHubSheet = false; showCrossDeviceSheet = true },
                 onOpenAppearance: { showHubSheet = false; showAppearanceSheet = true },
-                onOpenImport: { showHubSheet = false; showImporter = true }
+                onOpenImport: { showHubSheet = false; showImporter = true },
+                onOpenHistory: { showHubSheet = false; showHistorySheet = true }
             )
             .environmentObject(prefs)
+        }
+        .sheet(isPresented: $showHistorySheet) {
+            HistoryAndStatsSheet(palette: palette)
         }
         .sheet(isPresented: $showSearchSheet) {
             GlobalSearchSheet(palette: palette, works: works) { work in
@@ -583,7 +607,11 @@ public struct LibraryView: View {
                     .padding(.horizontal, 20)
 
                 ScrollView(.horizontal, showsIndicators: false) {
-                    let chips = ["All", "Reading", "Completed", "Plan to Read", "On Hold"] + prefs.customShelves
+                    let baseChips = ["All", "Reading", "Completed", "Plan to Read", "On Hold"]
+                    let extraShelves = prefs.customShelves.filter { shelf in
+                        !baseChips.contains { $0.caseInsensitiveCompare(shelf) == .orderedSame }
+                    }
+                    let chips = baseChips + extraShelves
                     HStack(spacing: 8) {
                         ForEach(chips, id: \.self) { chip in
                             let active = selectedFilter == chip
@@ -606,7 +634,9 @@ public struct LibraryView: View {
                     if filteredWorks.isEmpty {
                         Text(works.isEmpty ? "Import comics from Home to build your library." : "No comics match this filter.")
                             .foregroundStyle(palette.onSurfaceVariant)
-                            .padding(.top, 40)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 24)
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
                             ForEach(filteredWorks) { work in
@@ -615,14 +645,9 @@ public struct LibraryView: View {
                                 } label: {
                                     KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                         VStack(alignment: .leading, spacing: 8) {
-                                            RoundedRectangle(cornerRadius: 8)
-                                                .fill(palette.elevated)
+                                            WorkCoverImage(work: work, palette: palette)
                                                 .frame(height: 190)
-                                                .overlay {
-                                                    Image(systemName: "book.closed.fill")
-                                                        .font(.largeTitle)
-                                                        .foregroundStyle(palette.primary)
-                                                }
+                                                .clipShape(RoundedRectangle(cornerRadius: 8))
                                             Text(work.title)
                                                 .font(.system(size: 13, weight: .bold))
                                                 .foregroundStyle(palette.onBackground)
@@ -663,23 +688,37 @@ public struct PullListView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
     @State private var publisherFilter = "All"
+    @State private var releases: [LivePullRelease] = PullListService.fallbackReleases()
+    @State private var isLoading = false
 
-    private var items: [WeeklyPullItem] {
-        if publisherFilter == "All" { return PullListCatalog.defaultMainstream }
-        return PullListCatalog.defaultMainstream.filter { $0.publisher.caseInsensitiveCompare(publisherFilter) == .orderedSame }
+    private var items: [LivePullRelease] {
+        if publisherFilter == "All" { return releases }
+        return releases.filter { $0.publisher.caseInsensitiveCompare(publisherFilter) == .orderedSame }
     }
 
     public var body: some View {
         ZStack {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
             VStack(alignment: .leading, spacing: 14) {
-                KomnibusPageTitleBadge(title: "Pull List", tag: "WEEKLY", palette: palette, style: prefs.visualStyle)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
+                HStack {
+                    KomnibusPageTitleBadge(title: "Pull List", tag: "WEEKLY", palette: palette, style: prefs.visualStyle)
+                    Spacer()
+                    Button {
+                        Task { await refresh() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .foregroundStyle(palette.onBackground)
+                            .padding(8)
+                            .background(palette.surface, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(["All", "Marvel", "DC", "Image"], id: \.self) { pub in
+                        ForEach(["All", "Marvel", "DC", "Image", "Indie"], id: \.self) { pub in
                             let active = publisherFilter == pub
                             Button { publisherFilter = pub } label: {
                                 Text(pub.uppercased())
@@ -696,19 +735,35 @@ public struct PullListView: View {
                     .padding(.horizontal, 20)
                 }
 
+                if isLoading {
+                    ProgressView()
+                        .tint(palette.primary)
+                        .padding(.horizontal, 20)
+                }
+
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14)], spacing: 14) {
                         ForEach(items) { item in
                             let pulled = prefs.pulledItemIds.contains(item.id)
                             KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
                                 HStack(spacing: 14) {
-                                    RoundedRectangle(cornerRadius: 8)
-                                        .fill(palette.primary.opacity(0.25))
-                                        .frame(width: 56, height: 74)
-                                        .overlay {
-                                            Image(systemName: "calendar")
-                                                .foregroundStyle(palette.secondary)
+                                    ZStack {
+                                        palette.primary.opacity(0.25)
+                                        if let urlStr = item.coverUrl, let url = URL(string: urlStr) {
+                                            AsyncImage(url: url) { phase in
+                                                switch phase {
+                                                case .success(let img):
+                                                    img.resizable().scaledToFill()
+                                                default:
+                                                    Image(systemName: "calendar").foregroundStyle(palette.secondary)
+                                                }
+                                            }
+                                        } else {
+                                            Image(systemName: "calendar").foregroundStyle(palette.secondary)
                                         }
+                                    }
+                                    .frame(width: 56, height: 78)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(item.publisher.uppercased())
                                             .font(.system(size: 9, weight: .black))
@@ -716,6 +771,7 @@ public struct PullListView: View {
                                         Text(item.title)
                                             .font(.system(size: 15, weight: .bold))
                                             .foregroundStyle(palette.onBackground)
+                                            .lineLimit(2)
                                         Text(item.releaseDate)
                                             .font(.caption)
                                             .foregroundStyle(palette.onSurfaceVariant)
@@ -741,6 +797,13 @@ public struct PullListView: View {
                 }
             }
         }
+        .task { await refresh() }
+    }
+
+    private func refresh() async {
+        isLoading = true
+        releases = await PullListService.fetchThisWeek()
+        isLoading = false
     }
 }
 
@@ -1044,6 +1107,7 @@ public struct AppHubSheet: View {
     public var onOpenSync: () -> Void
     public var onOpenAppearance: () -> Void
     public var onOpenImport: () -> Void
+    public var onOpenHistory: () -> Void = {}
     @EnvironmentObject private var prefs: PreferencesStore
     @Environment(\.dismiss) private var dismiss
 
@@ -1056,6 +1120,9 @@ public struct AppHubSheet: View {
                     }
                     Button(action: onOpenImport) {
                         Label("Import Comic (CBZ / PDF / Folder)", systemImage: "plus.circle")
+                    }
+                    Button(action: onOpenHistory) {
+                        Label("History & Reading Stats", systemImage: "chart.bar.fill")
                     }
                 }
                 Section("Display & Privacy") {

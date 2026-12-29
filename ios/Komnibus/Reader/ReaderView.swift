@@ -21,7 +21,10 @@ public struct ReaderView: View {
     @State private var inlineDraftStrokes: [InkStroke] = []
     @State private var selectedNoteThread: PageNote?
     @State private var panels: [PanelBox] = []
-    @State private var currentPanelIndex: Int = 0
+    @State private var panelStops: [SmartPanelStop] = [.fullPageOverview]
+    @State private var currentStopIndex: Int = 0
+    @State private var startAtLastStopOnLoad: Bool = false
+    @State private var lastViewportSize: CGSize = CGSize(width: 1024, height: 768)
     @State private var pipeline: PageBitmapPipeline?
 
     public init(work: Work, entry: Entry, source: ComicPageSource, palette: KomnibusPaletteSpec? = nil) {
@@ -54,9 +57,17 @@ public struct ReaderView: View {
                             .frame(width: geo.size.width, height: geo.size.height)
                             .modifier(ReaderColorFilterModifier(filter: prefs.readerColorFilter))
                             .modifier(CrispInkViewModifier(enabled: prefs.crispInkShaderEnabled))
-                            .scaleEffect(smartPanelScale)
-                            .offset(smartPanelOffset(in: geo.size))
-                            .animation(.easeInOut(duration: 0.22), value: currentPanelIndex)
+                            .scaleEffect(smartPanelPose.scale)
+                            .offset(x: smartPanelPose.tx, y: smartPanelPose.ty)
+                            .animation(.easeInOut(duration: 0.22), value: currentStopIndex)
+                            .onAppear {
+                                lastViewportSize = geo.size
+                                recomputeStops()
+                            }
+                            .onChange(of: geo.size) { _, newSize in
+                                lastViewportSize = newSize
+                                recomputeStops()
+                            }
                             .onTapGesture { location in
                                 if placingStickyMode {
                                     activeInlineDraftPoint = CGPoint(
@@ -85,13 +96,14 @@ public struct ReaderView: View {
                 ProgressView().tint(.white)
             }
 
-            if readingMode.isSmartPanel && !showHud && !panels.isEmpty {
+            if readingMode.isSmartPanel && !showHud && !panelStops.isEmpty {
                 VStack {
                     Spacer()
                     HStack(spacing: 6) {
                         Image(systemName: "sparkles")
                             .font(.caption2)
-                        Text("Panel \(currentPanelIndex + 1) / \(panels.count) • \(prefs.panelAiUpscaleEnabled ? "AI HD" : "HD")")
+                        let label = currentStopIndex == 0 ? "Page" : "Panel \(currentStopIndex) / \(max(1, panelStops.count - 1))"
+                        Text("\(label) • \(prefs.panelAiUpscaleEnabled ? "AI HD" : "HD")")
                             .font(.caption2.bold())
                     }
                     .foregroundStyle(.white)
@@ -140,18 +152,32 @@ public struct ReaderView: View {
         }
     }
 
-    private var smartPanelScale: CGFloat {
-        guard readingMode.isSmartPanel, panels.indices.contains(currentPanelIndex) else { return 1.0 }
-        let p = panels[currentPanelIndex].rect
-        return min(2.8, max(1.0, 0.9 / max(p.width, p.height)))
+    private var smartPanelPose: SmartPanelCameraPose {
+        guard readingMode.isSmartPanel, panelStops.indices.contains(currentStopIndex) else {
+            return .fullPage
+        }
+        return panelStops[currentStopIndex].pose
     }
 
-    private func smartPanelOffset(in size: CGSize) -> CGSize {
-        guard readingMode.isSmartPanel, panels.indices.contains(currentPanelIndex) else { return .zero }
-        let p = panels[currentPanelIndex].rect
-        let cx = p.midX - 0.5
-        let cy = p.midY - 0.5
-        return CGSize(width: -cx * size.width * smartPanelScale, height: -cy * size.height * smartPanelScale)
+    private func recomputeStops() {
+        guard let img = decodedPage?.image, let cg = img.cgImage else {
+            panelStops = [.fullPageOverview]
+            currentStopIndex = 0
+            return
+        }
+        panelStops = SmartPanelNavigationPlanner.planStops(
+            panels: panels,
+            imageWidth: CGFloat(cg.width),
+            imageHeight: CGFloat(cg.height),
+            viewportWidth: lastViewportSize.width,
+            viewportHeight: lastViewportSize.height
+        )
+        if startAtLastStopOnLoad {
+            currentStopIndex = max(0, panelStops.count - 1)
+            startAtLastStopOnLoad = false
+        } else {
+            currentStopIndex = min(currentStopIndex, max(0, panelStops.count - 1))
+        }
     }
 
     private func handleTap(at point: CGPoint, in size: CGSize) {
@@ -168,26 +194,50 @@ public struct ReaderView: View {
     }
 
     private func stepForward() {
-        if readingMode.isSmartPanel && currentPanelIndex + 1 < panels.count {
-            currentPanelIndex += 1
+        if readingMode.isSmartPanel {
+            let result = SmartPanelNavigationPlanner.resolveStepNavigation(
+                currentPage: currentPage,
+                pageCount: source.pageCount,
+                stopIndex: currentStopIndex,
+                stopCount: panelStops.count,
+                delta: 1
+            )
+            applyStepResult(result)
             return
         }
         let next = readingMode.isRtl ? currentPage - 1 : currentPage + 1
         if next >= 0 && next < source.pageCount {
             currentPage = next
-            currentPanelIndex = 0
         }
     }
 
     private func stepBackward() {
-        if readingMode.isSmartPanel && currentPanelIndex > 0 {
-            currentPanelIndex -= 1
+        if readingMode.isSmartPanel {
+            let result = SmartPanelNavigationPlanner.resolveStepNavigation(
+                currentPage: currentPage,
+                pageCount: source.pageCount,
+                stopIndex: currentStopIndex,
+                stopCount: panelStops.count,
+                delta: -1
+            )
+            applyStepResult(result)
             return
         }
         let prev = readingMode.isRtl ? currentPage + 1 : currentPage - 1
         if prev >= 0 && prev < source.pageCount {
             currentPage = prev
-            currentPanelIndex = 0
+        }
+    }
+
+    private func applyStepResult(_ result: SmartPanelStepResult) {
+        switch result {
+        case .moveStop(let idx):
+            currentStopIndex = idx
+        case .changePage(let pageIdx, let atLast):
+            startAtLastStopOnLoad = atLast
+            currentPage = pageIdx
+        case .noOp:
+            break
         }
     }
 
@@ -199,8 +249,8 @@ public struct ReaderView: View {
                 pageVisualHashes[currentPage] = hash
             }
             if readingMode.isSmartPanel {
-                panels = SmartPanelEngine.detectPanels(in: loaded.image, isRtl: readingMode.isRtl)
-                currentPanelIndex = 0
+                panels = SmartPanelEngine.detectPanels(in: loaded.image, pageIndex: currentPage, isRtl: readingMode.isRtl)
+                recomputeStops()
             }
             if !prefs.incognitoMode {
                 var updated = entry
@@ -431,8 +481,8 @@ public struct ReaderView: View {
                     .onChange(of: readingMode) { _, newMode in
                         prefs.defaultReadingMode = newMode
                         if newMode.isSmartPanel, let img = decodedPage?.image {
-                            panels = SmartPanelEngine.detectPanels(in: img, isRtl: newMode.isRtl)
-                            currentPanelIndex = 0
+                            panels = SmartPanelEngine.detectPanels(in: img, pageIndex: currentPage, isRtl: newMode.isRtl)
+                            recomputeStops()
                         }
                     }
                 }

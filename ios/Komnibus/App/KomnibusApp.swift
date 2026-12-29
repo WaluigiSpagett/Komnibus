@@ -10,6 +10,13 @@ public struct KomnibusApp: App {
         WindowGroup {
             RootNavigationView()
                 .environmentObject(prefs)
+                .task {
+                    if !prefs.incognitoMode,
+                       let party = try? AppDatabase.shared.fetchActiveParty(),
+                       !party.githubToken.isEmpty {
+                        _ = try? await GitHubNotesTransport.shared.syncActiveParty(alertsEnabled: prefs.partyAlertsEnabled)
+                    }
+                }
         }
     }
 }

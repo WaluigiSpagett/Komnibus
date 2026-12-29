@@ -32,14 +32,9 @@ public struct WorkDetailView: View {
                         // Header card
                         KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 14) {
                             HStack(alignment: .top, spacing: 16) {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(palette.elevated)
+                                WorkCoverImage(work: work, palette: palette)
                                     .frame(width: 112, height: 164)
-                                    .overlay {
-                                        Image(systemName: "book.closed.fill")
-                                            .font(.largeTitle)
-                                            .foregroundStyle(palette.primary)
-                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
                                     .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.primary.opacity(0.6), lineWidth: 1.4))
 
                                 VStack(alignment: .leading, spacing: 8) {

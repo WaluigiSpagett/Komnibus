@@ -148,4 +148,55 @@ final class KomnibusCoreTests: XCTestCase {
         XCTAssertEqual(merged.customShelves, ["Favorites", "Sci-Fi"])
         XCTAssertEqual(merged.pageBookmarks["e1"], [2, 7])
     }
+
+    func testCoverAndSplashClassifierAndNavigationPlanner() {
+        let cover = [
+            PanelBox(left: 0.02, top: 0.02, right: 0.98, bottom: 0.98),
+            PanelBox(left: 0.05, top: 0.85, right: 0.45, bottom: 0.95),
+        ]
+        XCTAssertTrue(
+            CoverAndSplashClassifier.isCoverOrNoZoomSplash(
+                panels: cover,
+                pageIndex: 0,
+                isDoubleSpread: false,
+                bubbleCount: 0
+            )
+        )
+
+        let backResult = SmartPanelNavigationPlanner.resolveStepNavigation(
+            currentPage: 2,
+            pageCount: 10,
+            stopIndex: 0,
+            stopCount: 4,
+            delta: -1
+        )
+        XCTAssertEqual(backResult, .changePage(pageIndex: 1, startAtLastStop: true))
+
+        let grid = [
+            PanelBox(left: 0.02, top: 0.02, right: 0.48, bottom: 0.48),
+            PanelBox(left: 0.52, top: 0.02, right: 0.98, bottom: 0.48),
+        ]
+        let stops = SmartPanelNavigationPlanner.planStops(
+            panels: grid,
+            imageWidth: 1200,
+            imageHeight: 1800,
+            viewportWidth: 1024,
+            viewportHeight: 768
+        )
+        XCTAssertGreaterThanOrEqual(stops.count, 2)
+    }
+
+    func testPullListHtmlParsingDeduplicatesVariants() {
+        let sampleHtml = """
+        <a href="/issue/LUNAR-1/batman-1"><img src="https://freshcomics.s3.amazonaws.com/cache/bat1.jpg" alt="Batman #1" /></a>
+        <a href="/issue/LUNAR-2/batman-1-var"><img src="https://freshcomics.s3.amazonaws.com/cache/bat1v.jpg" alt="Batman #1 (1:25 Variant Cover)" /></a>
+        <a href="/issue/PRH-1/daredevil-10"><img src="https://freshcomics.s3.amazonaws.com/cache/dd10.jpg" alt="Daredevil #10 (Main Cover)" /></a>
+        """
+        let parsed = PullListService.parseFreshComicsHtml(sampleHtml, releaseDate: "2026-12-30")
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].title, "Batman #1")
+        XCTAssertEqual(parsed[0].publisher, "DC")
+        XCTAssertEqual(parsed[1].title, "Daredevil #10")
+        XCTAssertEqual(parsed[1].publisher, "Marvel")
+    }
 }

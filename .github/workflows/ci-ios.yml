@@ -47,7 +47,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Capture iPad Simulator Screenshots (All 5 Pages)
+      - name: Capture iPad Simulator Screenshots (All 5 Pages + Light Theme)
         working-directory: ios
         run: |
           mkdir -p screenshots
@@ -58,10 +58,14 @@ jobs:
           xcrun simctl install "$SIM_ID" "$APP_PATH"
           for TAB in home library pulllist guides sources; do
             xcrun simctl terminate "$SIM_ID" app.komnibus.ios || true
-            xcrun simctl launch "$SIM_ID" app.komnibus.ios --tab "$TAB"
+            xcrun simctl launch "$SIM_ID" app.komnibus.ios --tab "$TAB" --theme dark
             sleep 3
             xcrun simctl io "$SIM_ID" screenshot "screenshots/ipad-${TAB}.png"
           done
+          xcrun simctl terminate "$SIM_ID" app.komnibus.ios || true
+          xcrun simctl launch "$SIM_ID" app.komnibus.ios --tab home --theme light
+          sleep 3
+          xcrun simctl io "$SIM_ID" screenshot "screenshots/ipad-home-light.png"
           ls -lh screenshots/
 
       - name: Upload iPad Screenshots

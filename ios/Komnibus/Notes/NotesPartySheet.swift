@@ -17,6 +17,8 @@ public struct NotesPartySheet: View {
     @State private var inviteInput = ""
     @State private var rejoinCodeInput = ""
     @State private var newTokenInput = ""
+    @State private var partnerProgress: [PartnerProgressRecord] = []
+    @State private var isSyncing = false
     @State private var statusText: String?
 
     private let colorSwatches: [Int64] = [
@@ -186,6 +188,61 @@ public struct NotesPartySheet: View {
             if enabled {
                 UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
             }
+        }
+
+        Button {
+            Task {
+                isSyncing = true
+                statusText = "Syncing notes & partner progress…"
+                do {
+                    let result = try await GitHubNotesTransport.shared.syncActiveParty(alertsEnabled: prefs.partyAlertsEnabled)
+                    partnerProgress = result.partnerProgress
+                    statusText = "Synced \(result.notesSynced) notes (\(result.newPartnerNotes) new)."
+                } catch {
+                    statusText = "Sync failed: \(error.localizedDescription)"
+                }
+                isSyncing = false
+            }
+        } label: {
+            Label(isSyncing ? "Syncing…" : "Sync Now", systemImage: "arrow.triangle.2.circlepath")
+                .font(.subheadline.bold())
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background(activePalette.primary, in: RoundedRectangle(cornerRadius: 10))
+                .foregroundStyle(activePalette.onPrimary)
+        }
+        .buttonStyle(.plain)
+        .disabled(isSyncing || tokenMissing)
+
+        if !partnerProgress.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("PARTNER READING PROGRESS")
+                    .font(.system(size: 10, weight: .black))
+                    .foregroundStyle(activePalette.onSurfaceVariant)
+                ForEach(partnerProgress.prefix(8)) { prog in
+                    HStack {
+                        Circle()
+                            .fill(Color(hex: UInt32(truncatingIfNeeded: prog.authorColorHex)))
+                            .frame(width: 8, height: 8)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(prog.authorName) • \(prog.seriesTitle)")
+                                .font(.caption.bold())
+                                .foregroundStyle(activePalette.onBackground)
+                            Text(prog.issueLabel)
+                                .font(.caption2)
+                                .foregroundStyle(activePalette.onSurfaceVariant)
+                        }
+                        Spacer()
+                        Text(prog.pageCount > 0 ? "P. \(prog.lastPageRead + 1)/\(prog.pageCount)" : "P. \(prog.lastPageRead + 1)")
+                            .font(.caption2.bold())
+                            .foregroundStyle(activePalette.secondary)
+                    }
+                    .padding(10)
+                    .background(activePalette.elevated, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding(14)
+            .background(activePalette.surface, in: RoundedRectangle(cornerRadius: 12))
         }
 
         Button("Leave Party", role: .destructive) {
