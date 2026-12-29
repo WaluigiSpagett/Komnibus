@@ -106,11 +106,23 @@ jobs:
       - name: Package jre21-ios-arm64-zero.tar.gz
         working-directory: ${{ runner.temp }}/openjdk-ios
         run: |
-          IMG_DIR=$(find openjdk-21/build -maxdepth 4 -type d -name "jre" | head -n 1)
-          echo "Found JRE image dir: $IMG_DIR"
+          echo "Available image dirs:"
+          find openjdk-21/build -maxdepth 4 -type d -name "images" -exec ls -la {} \;
+          IMG_DIR=$(find openjdk-21/build -maxdepth 5 -type d -path "*/images/jdk" | head -n 1)
+          if [ -z "$IMG_DIR" ]; then
+            IMG_DIR=$(find openjdk-21/build -maxdepth 5 -type d -path "*/images/jre" | head -n 1)
+          fi
+          echo "Found JRE/JDK image dir: $IMG_DIR"
           test -n "$IMG_DIR"
           rm -rf "$RUNNER_TEMP/jre21-out" && mkdir -p "$RUNNER_TEMP/jre21-out/jre21"
           cp -R "$IMG_DIR"/* "$RUNNER_TEMP/jre21-out/jre21/"
+          # Strip JDK-only folders so the bundled runtime stays lean for iPad IPA
+          rm -rf "$RUNNER_TEMP/jre21-out/jre21/jmods" \
+                 "$RUNNER_TEMP/jre21-out/jre21/demo" \
+                 "$RUNNER_TEMP/jre21-out/jre21/include" \
+                 "$RUNNER_TEMP/jre21-out/jre21/man" \
+                 "$RUNNER_TEMP/jre21-out/jre21/legal" || true
+          find "$RUNNER_TEMP/jre21-out/jre21" -name "libjvm.dylib" -exec file {} \;
           tar -czf "$RUNNER_TEMP/jre21-ios-arm64-zero.tar.gz" -C "$RUNNER_TEMP/jre21-out" jre21
           ls -lh "$RUNNER_TEMP/jre21-ios-arm64-zero.tar.gz"
 
