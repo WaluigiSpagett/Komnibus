@@ -74,10 +74,13 @@ jobs:
                         "--with-boot-jdk=$JAVA_HOME")
           s = s.replace("HOMEBREW_NO_AUTO_UPDATE=1 brew install fontconfig ldid xquartz autoconf",
                         "echo 'Skipping redundant brew install (incl. xquartz) for headless build'")
+          s = s.replace(" -DTARGET_OS_OSX", "")
           s = s.replace("  # Hack: exclude building macOS stuff",
                         "  # Patch Zero iOS pthread_jit_write_protect_np & macOS SDK zlib fdopen macro\n"
                         "  sed -i '' 's/pthread_jit_write_protect_np(/\\/\\/ pthread_jit_write_protect_np(/g' src/hotspot/os_cpu/bsd_zero/os_bsd_zero.cpp\n"
                         "  sed -i '' 's/#[[:space:]]*define fdopen(fd,mode) NULL/\\/\\/ patched fdopen for macOS SDK/g' src/java.base/share/native/libzip/zlib/zutil.h\n"
+                        "  # Avoid linking iOS libffi.a into macOS buildjdk libfallbackLinker\n"
+                        "  sed -i '' 's/ifeq ($(ENABLE_FALLBACK_LINKER), true)/ifeq (false, true)/g' make/modules/java.base/Lib.gmk\n"
                         "  # Hack: exclude building macOS stuff")
           open(p, "w").write(s)
           print("Patched 6_buildjdk.sh for zero interpreter variant.")
