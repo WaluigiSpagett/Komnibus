@@ -47,6 +47,8 @@ jobs:
                         "--with-jvm-variants=zero")
           s = s.replace("--with-boot-jdk=$(/usr/libexec/java_home -v $TARGET_VERSION)",
                         "--with-boot-jdk=$JAVA_HOME")
+          s = s.replace("HOMEBREW_NO_AUTO_UPDATE=1 brew install fontconfig ldid xquartz autoconf",
+                        "echo 'Skipping redundant brew install (incl. xquartz) for headless build'")
           open(p, "w").write(s)
           print("Patched 6_buildjdk.sh for zero interpreter variant.")
           PY
@@ -56,6 +58,7 @@ jobs:
         working-directory: ${{ runner.temp }}/openjdk-ios
         env:
           BUILD_IOS: "1"
+          TARGET: "aarch64-apple-ios"
           TARGET_VERSION: "21"
           TARGET_JDK: "aarch64"
           JVM_VARIANTS: "zero"
@@ -63,6 +66,7 @@ jobs:
         run: |
           export PATH="/opt/homebrew/opt/openjdk@21/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
           export JAVA_HOME=$(/usr/libexec/java_home -v 21 2>/dev/null || echo "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home")
+          bash 3_getlibs.sh
           bash 5_clonejdk.sh
           bash 6_buildjdk.sh
 
