@@ -142,11 +142,8 @@ public final class EmbeddedMihonEngine: ObservableObject {
         lastError = nil
         defer { isBusy = false }
 
-        var repos = try await client.fetchExtensionRepos()
-        if !repos.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            repos.append(trimmed)
-        }
-        extensionRepos = try await client.setExtensionRepos(repos)
+        _ = try await client.addExtensionStore(indexUrl: trimmed)
+        extensionRepos = try await client.fetchExtensionRepos()
         extensions = try await client.fetchExtensions()
         sources = try await client.fetchSources()
     }
@@ -156,8 +153,8 @@ public final class EmbeddedMihonEngine: ObservableObject {
         lastError = nil
         defer { isBusy = false }
         do {
-            let updated = extensionRepos.filter { $0.caseInsensitiveCompare(url) != .orderedSame }
-            extensionRepos = try await client.setExtensionRepos(updated)
+            try await client.removeExtensionStore(indexUrl: url)
+            extensionRepos = try await client.fetchExtensionRepos()
             extensions = try await client.fetchExtensions()
             sources = try await client.fetchSources()
         } catch {

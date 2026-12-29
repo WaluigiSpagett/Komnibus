@@ -195,6 +195,20 @@ public final class SuwayomiClient: @unchecked Sendable {
     }
 
     public func fetchExtensionRepos() async throws -> [String] {
+        // Suwayomi-Server v2.4+ uses extensionStores table; fall back to legacy settings.extensionRepos.
+        struct StoresPayload: Decodable {
+            struct Nodes: Decodable {
+                struct Store: Decodable { let indexUrl: String }
+                let nodes: [Store]
+            }
+            let extensionStores: Nodes
+        }
+        if let stores: StoresPayload = try? await execute(
+            query: "query { extensionStores { nodes { indexUrl } } }",
+            variables: nil
+        ) {
+            return stores.extensionStores.nodes.map { $0.indexUrl }
+        }
         struct Payload: Decodable {
             struct Settings: Decodable { let extensionRepos: [String] }
             let settings: Settings
@@ -204,6 +218,53 @@ public final class SuwayomiClient: @unchecked Sendable {
             variables: nil
         )
         return payload.settings.extensionRepos
+    }
+
+    @discardableResult
+    public func addExtensionStore(indexUrl: String) async throws -> String {
+        struct Payload: Decodable {
+            struct AddResult: Decodable {
+                struct Store: Decodable { let indexUrl: String }
+                let extensionStore: Store
+            }
+            let addExtensionStore: AddResult
+        }
+        let query = """
+        mutation AddStore($indexUrl: String!) {
+          addExtensionStore(input: { indexUrl: $indexUrl }) {
+            extensionStore { indexUrl }
+          }
+        }
+        """
+        do {
+            let payload: Payload = try await execute(query: query, variables: ["indexUrl": indexUrl])
+            return payload.addExtensionStore.extensionStore.indexUrl
+        } catch {
+            // Fallback for older Suwayomi-Server releases without addExtensionStore.
+            var repos = (try? await fetchExtensionRepos()) ?? []
+            if !repos.contains(where: { $0.caseInsensitiveCompare(indexUrl) == .orderedSame }) {
+                repos.append(indexUrl)
+            }
+            _ = try await setExtensionRepos(repos)
+            return indexUrl
+        }
+    }
+
+    public func removeExtensionStore(indexUrl: String) async throws {
+        let query = """
+        mutation RemoveStore($indexUrl: String!) {
+          removeExtensionStore(input: { indexUrl: $indexUrl }) {
+            extensionStore { indexUrl }
+          }
+        }
+        """
+        do {
+            let _ = try await executeRaw(query: query, variables: ["indexUrl": indexUrl])
+        } catch {
+            let current = (try? await fetchExtensionRepos()) ?? []
+            let filtered = current.filter { $0.caseInsensitiveCompare(indexUrl) != .orderedSame }
+            _ = try await setExtensionRepos(filtered)
+        }
     }
 
     public func setExtensionRepos(_ repos: [String]) async throws -> [String] {

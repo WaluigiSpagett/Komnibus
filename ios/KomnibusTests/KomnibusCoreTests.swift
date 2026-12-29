@@ -321,8 +321,10 @@ final class KomnibusCoreTests: XCTestCase {
         XCTAssertTrue(healthy, "Suwayomi-Server must be reachable on 127.0.0.1:4567")
 
         let keiyoushiUrl = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
-        let repos = try await client.setExtensionRepos([keiyoushiUrl])
-        XCTAssertTrue(repos.contains(keiyoushiUrl))
+        let added = try await client.addExtensionStore(indexUrl: keiyoushiUrl)
+        print("[LIVE_MIHON] Added extension store: \(added)")
+        let repos = try await client.fetchExtensionRepos()
+        XCTAssertTrue(repos.contains(where: { $0.caseInsensitiveCompare(added) == .orderedSame }))
 
         var exts = try await client.fetchExtensions()
         XCTAssertGreaterThan(exts.count, 10, "Expected Keiyoushi repo to return extensions")
