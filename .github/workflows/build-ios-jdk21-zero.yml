@@ -45,6 +45,8 @@ jobs:
                         "--with-jvm-features=-dtrace,-vm-structs,-epsilongc")
           s = s.replace("--with-jvm-variants=$JVM_VARIANTS",
                         "--with-jvm-variants=zero")
+          s = s.replace("--with-boot-jdk=$(/usr/libexec/java_home -v $TARGET_VERSION)",
+                        "--with-boot-jdk=$JAVA_HOME")
           open(p, "w").write(s)
           print("Patched 6_buildjdk.sh for zero interpreter variant.")
           PY
