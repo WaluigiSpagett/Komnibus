@@ -27,6 +27,12 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Ensure Metal Toolchain (for CrispInk.metal)
+        run: |
+          if ! xcrun --find metal >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
       - name: Generate Xcode Project
         working-directory: ios
         run: xcodegen generate
