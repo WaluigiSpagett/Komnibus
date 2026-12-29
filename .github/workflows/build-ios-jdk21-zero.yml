@@ -35,6 +35,31 @@ jobs:
             https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch.git \
             "$RUNNER_TEMP/openjdk-ios"
 
+      - name: Cross-compile libffi 3.4.6 for iOS arm64
+        run: |
+          IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          IOS_CC=$(xcrun -find -sdk iphoneos clang)
+          LIBFFI_PREFIX="$RUNNER_TEMP/libffi-ios"
+          rm -rf "$RUNNER_TEMP/libffi-src" "$LIBFFI_PREFIX"
+          mkdir -p "$RUNNER_TEMP/libffi-src"
+          curl -fL "https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz" \
+            -o "$RUNNER_TEMP/libffi.tar.gz"
+          tar -xzf "$RUNNER_TEMP/libffi.tar.gz" -C "$RUNNER_TEMP/libffi-src" --strip-components=1
+          cd "$RUNNER_TEMP/libffi-src"
+          CC="$IOS_CC" \
+          CFLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0 -O2" \
+          LDFLAGS="-arch arm64 -isysroot $IOS_SDK -miphoneos-version-min=17.0" \
+          ./configure \
+            --host=aarch64-apple-darwin \
+            --prefix="$LIBFFI_PREFIX" \
+            --enable-static \
+            --disable-shared \
+            --disable-docs
+          make -j"$(sysctl -n hw.ncpu)"
+          make install
+          ls -la "$LIBFFI_PREFIX/include" "$LIBFFI_PREFIX/lib"
+          echo "LIBFFI_PREFIX=$LIBFFI_PREFIX" >> "$GITHUB_ENV"
+
       - name: Patch scripts for OpenJDK 21 Zero interpreter (no JIT for iOS)
         working-directory: ${{ runner.temp }}/openjdk-ios
         run: |
@@ -44,7 +69,7 @@ jobs:
           s = s.replace("--with-jvm-features=-dtrace,-zero,-vm-structs,-epsilongc",
                         "--with-jvm-features=-dtrace,-vm-structs,-epsilongc")
           s = s.replace("--with-jvm-variants=$JVM_VARIANTS",
-                        "--with-jvm-variants=zero")
+                        "--with-jvm-variants=zero \\\n    --with-libffi-include=$LIBFFI_PREFIX/include \\\n    --with-libffi-lib=$LIBFFI_PREFIX/lib")
           s = s.replace("--with-boot-jdk=$(/usr/libexec/java_home -v $TARGET_VERSION)",
                         "--with-boot-jdk=$JAVA_HOME")
           s = s.replace("HOMEBREW_NO_AUTO_UPDATE=1 brew install fontconfig ldid xquartz autoconf",
