@@ -1,0 +1,88 @@
+name: Build iOS OpenJDK 21 Zero Runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label (self-hosted or macos-15-intel)"
+        required: false
+        default: "self-hosted"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-jre21-ios-zero:
+    runs-on: ${{ inputs.runner || 'self-hosted' }}
+    timeout-minutes: 90
+    steps:
+      - name: Ensure build tools (OpenJDK 21, autoconf, fontconfig, libffi, gh)
+        run: |
+          for pkg in openjdk@21 autoconf fontconfig libffi gh; do
+            if ! brew list "$pkg" >/dev/null 2>&1; then
+              HOMEBREW_NO_AUTO_UPDATE=1 brew install "$pkg" || true
+            fi
+          done
+          export PATH="/opt/homebrew/opt/openjdk@21/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          java -version
+          autoconf --version | head -n 1
+
+      - name: Clone PojavLauncherTeam iOS OpenJDK build scripts (buildjre17-21)
+        run: |
+          rm -rf "$RUNNER_TEMP/openjdk-ios"
+          git clone --branch buildjre17-21 --depth 1 \
+            https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch.git \
+            "$RUNNER_TEMP/openjdk-ios"
+
+      - name: Patch scripts for OpenJDK 21 Zero interpreter (no JIT for iOS)
+        working-directory: ${{ runner.temp }}/openjdk-ios
+        run: |
+          python3 - <<'PY'
+          p = "6_buildjdk.sh"
+          s = open(p).read()
+          s = s.replace("--with-jvm-features=-dtrace,-zero,-vm-structs,-epsilongc",
+                        "--with-jvm-features=-dtrace,-vm-structs,-epsilongc")
+          s = s.replace("--with-jvm-variants=$JVM_VARIANTS",
+                        "--with-jvm-variants=zero")
+          open(p, "w").write(s)
+          print("Patched 6_buildjdk.sh for zero interpreter variant.")
+          PY
+          chmod +x *.sh ios-arm64-clang ios-arm64-clang++ || true
+
+      - name: Clone & Build OpenJDK 21 Zero for iOS arm64
+        working-directory: ${{ runner.temp }}/openjdk-ios
+        env:
+          BUILD_IOS: "1"
+          TARGET_VERSION: "21"
+          TARGET_JDK: "aarch64"
+          JVM_VARIANTS: "zero"
+          JDK_DEBUG_LEVEL: "release"
+        run: |
+          export PATH="/opt/homebrew/opt/openjdk@21/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+          export JAVA_HOME=$(/usr/libexec/java_home -v 21 2>/dev/null || echo "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home")
+          bash 5_clonejdk.sh
+          bash 6_buildjdk.sh
+
+      - name: Package jre21-ios-arm64-zero.tar.gz
+        working-directory: ${{ runner.temp }}/openjdk-ios
+        run: |
+          IMG_DIR=$(find openjdk-21/build -maxdepth 4 -type d -name "jre" | head -n 1)
+          echo "Found JRE image dir: $IMG_DIR"
+          test -n "$IMG_DIR"
+          rm -rf "$RUNNER_TEMP/jre21-out" && mkdir -p "$RUNNER_TEMP/jre21-out/jre21"
+          cp -R "$IMG_DIR"/* "$RUNNER_TEMP/jre21-out/jre21/"
+          tar -czf "$RUNNER_TEMP/jre21-ios-arm64-zero.tar.gz" -C "$RUNNER_TEMP/jre21-out" jre21
+          ls -lh "$RUNNER_TEMP/jre21-ios-arm64-zero.tar.gz"
+
+      - name: Publish cached runtime to GitHub Release runtime-ios-jre21-zero
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="runtime-ios-jre21-zero"
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --title "Cached iOS OpenJDK 21 Zero Runtime" \
+              --notes "Prebuilt arm64 iOS OpenJDK 21 Zero interpreter (no JIT) for Komnibus standalone Mihon engine." \
+              --prerelease
+          fi
+          gh release upload "$TAG" "$RUNNER_TEMP/jre21-ios-arm64-zero.tar.gz" --clobber

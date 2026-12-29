@@ -116,7 +116,7 @@ public final class EmbeddedMihonEngine: ObservableObject {
 
         do {
             extensionRepos = try await client.fetchExtensionRepos()
-            sources = try await client.fetchSources()
+            sources = try await client.fetchSources().filter { $0.id != "0" }
             if !extensionRepos.isEmpty {
                 extensions = try await client.fetchExtensions()
             } else {
@@ -145,7 +145,7 @@ public final class EmbeddedMihonEngine: ObservableObject {
         _ = try await client.addExtensionStore(indexUrl: trimmed)
         extensionRepos = try await client.fetchExtensionRepos()
         extensions = try await client.fetchExtensions()
-        sources = try await client.fetchSources()
+        sources = try await client.fetchSources().filter { $0.id != "0" }
     }
 
     public func removeMihonRepo(_ url: String) async {
@@ -156,7 +156,7 @@ public final class EmbeddedMihonEngine: ObservableObject {
             try await client.removeExtensionStore(indexUrl: url)
             extensionRepos = try await client.fetchExtensionRepos()
             extensions = try await client.fetchExtensions()
-            sources = try await client.fetchSources()
+            sources = try await client.fetchSources().filter { $0.id != "0" }
         } catch {
             lastError = error.localizedDescription
         }
@@ -168,7 +168,7 @@ public final class EmbeddedMihonEngine: ObservableObject {
         defer { isBusy = false }
         try await client.updateExtension(pkgName: ext.pkgName, install: true)
         extensions = try await client.fetchExtensions()
-        sources = try await client.fetchSources()
+        sources = try await client.fetchSources().filter { $0.id != "0" }
     }
 
     public func uninstallExtension(_ ext: SuwayomiExtension) async throws {
@@ -177,6 +177,6 @@ public final class EmbeddedMihonEngine: ObservableObject {
         defer { isBusy = false }
         try await client.updateExtension(pkgName: ext.pkgName, uninstall: true)
         extensions = try await client.fetchExtensions()
-        sources = try await client.fetchSources()
+        sources = try await client.fetchSources().filter { $0.id != "0" }
     }
 }

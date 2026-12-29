@@ -1558,11 +1558,11 @@ public struct SourcesView: View {
                 browsingMihonSource = first
             }
         }
-        .sheet(item: $browsingMihonSource) { src in
+        .fullScreenCover(item: $browsingMihonSource) { src in
             SuwayomiBrowseView(source: src, client: mihonEngine.client, palette: palette)
                 .environmentObject(prefs)
         }
-        .sheet(item: $browsingSource) { src in
+        .fullScreenCover(item: $browsingSource) { src in
             SourceBrowseView(source: src, palette: palette)
                 .environmentObject(prefs)
         }

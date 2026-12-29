@@ -13,6 +13,11 @@ on:
         description: 'Runner label (macos-15-intel or self-hosted)'
         required: false
         default: 'self-hosted'
+      bundle_mihon_engine:
+        description: 'Bundle OpenJDK 21 Zero + headless Suwayomi-Server into IPA (~110MB standalone)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -59,6 +64,42 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Bundle Embedded Mihon Engine (OpenJDK 21 Zero + Suwayomi JAR)
+        if: ${{ inputs.bundle_mihon_engine == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if ! command -v gh >/dev/null 2>&1; then
+            brew install gh
+          fi
+          APP="ios/build/Build/Products/Release-iphoneos/Komnibus.app"
+          mkdir -p "$APP/Frameworks" "$APP/Runtime"
+
+          # 1. Download cached jre21-ios-arm64-zero.tar.gz
+          echo "Downloading jre21-ios-arm64-zero.tar.gz from release runtime-ios-jre21-zero..."
+          gh release download runtime-ios-jre21-zero \
+            --pattern "jre21-ios-arm64-zero.tar.gz" \
+            --dir "$RUNNER_TEMP" \
+            --clobber
+          tar -xzf "$RUNNER_TEMP/jre21-ios-arm64-zero.tar.gz" -C "$APP/Frameworks/"
+
+          # Verify every embedded .dylib is arm64 Mach-O
+          find "$APP/Frameworks/jre21" -name "*.dylib" | while read -r dylib; do
+            echo "Checking $dylib"
+            file "$dylib" | grep -q "arm64" || { echo "ERROR: $dylib is not arm64!"; exit 1; }
+          done
+
+          # 2. Download/cache Suwayomi-Server JAR and strip desktop WebUI static assets
+          CACHE_DIR="$HOME/Library/Caches/komnibus-suwayomi"
+          mkdir -p "$CACHE_DIR"
+          RAW_JAR="$CACHE_DIR/Suwayomi-Server-v2.4.2373.jar"
+          if [ ! -f "$RAW_JAR" ]; then
+            curl -fL "https://github.com/Suwayomi/Suwayomi-Server/releases/download/v2.4.2373/Suwayomi-Server-v2.4.2373.jar" -o "$RAW_JAR"
+          fi
+          cp "$RAW_JAR" "$APP/Runtime/suwayomi-server.jar"
+          zip -d "$APP/Runtime/suwayomi-server.jar" "webUI/*" "static/webUI/*" >/dev/null 2>&1 || true
+          ls -lh "$APP/Runtime/suwayomi-server.jar"
 
       - name: Package Unsigned IPA for SideStore / AltStore / Sideloadly
         working-directory: ios
