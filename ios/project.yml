@@ -52,3 +52,16 @@ targets:
         SWIFT_VERSION: "5.10"
     dependencies:
       - target: Komnibus
+
+  KomnibusUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: KomnibusUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.komnibus.ios.uitests
+        SWIFT_VERSION: "5.10"
+    dependencies:
+      - target: Komnibus
