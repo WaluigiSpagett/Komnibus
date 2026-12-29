@@ -199,4 +199,89 @@ final class KomnibusCoreTests: XCTestCase {
         XCTAssertEqual(parsed[1].title, "Daredevil #10")
         XCTAssertEqual(parsed[1].publisher, "Marvel")
     }
+
+    func testQuickJsManifestAndBridgeExecution() async throws {
+        let pluginScript = """
+        globalThis.komnibusPlugin = {
+          manifest: {
+            id: "test-source",
+            name: "Test Source",
+            language: "en",
+            formats: ["WESTERN_COMIC"],
+            supportsLatest: true
+          },
+          getPopular: function(page) {
+            hostStorageSet("lastPage", String(page));
+            const resp = JSON.parse(hostHttpGet("https://example.com/list?p=" + page));
+            const cards = JSON.parse(hostHtmlSelect(resp.body, "a.comic"));
+            return {
+              items: cards.map(function(c) {
+                return { sourceKey: c.attrs.href, title: c.text };
+              }),
+              hasNextPage: hostStorageGet("lastPage") === "1"
+            };
+          },
+          getWorkDetails: function(workKey) {
+            return { sourceKey: workKey, title: "Batman #1", publisher: "DC", startYear: 2026 };
+          },
+          getEntries: function(workKey) {
+            return [{ sourceKey: workKey + "/1", title: "Issue #1", number: 1, type: "ISSUE" }];
+          },
+          getPageList: function(entryKey) {
+            return [{ index: 0, imageUrl: "https://example.com/p1.jpg", headers: { Referer: "https://example.com" } }];
+          }
+        };
+        """
+        let manifest = try QuickJsComicSource.inspectManifest(scriptSource: pluginScript)
+        XCTAssertEqual(manifest.id, "test-source")
+        XCTAssertEqual(manifest.name, "Test Source")
+
+        let source = QuickJsComicSource(manifest: manifest, scriptSource: pluginScript) { url, _ in
+            JsHttpResponseDto(
+                status: 200,
+                body: "<div class='grid'><a class='comic' href='/series/batman'>Batman</a></div>",
+                finalUrl: url
+            )
+        }
+        let popular = try await source.getPopular(page: 1)
+        XCTAssertEqual(popular.items.count, 1)
+        XCTAssertEqual(popular.items.first?.sourceKey, "/series/batman")
+        XCTAssertEqual(popular.items.first?.title, "Batman")
+        XCTAssertTrue(popular.hasNextPage)
+
+        let details = try await source.getWorkDetails(workKey: "/series/batman")
+        XCTAssertEqual(details.publisher, "DC")
+        XCTAssertEqual(details.startYear, 2026)
+
+        let entries = try await source.getEntries(workKey: "/series/batman")
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?.title, "Issue #1")
+
+        let pages = try await source.getPageList(entryKey: "/series/batman/1")
+        XCTAssertEqual(pages.count, 1)
+        XCTAssertEqual(pages.first?.headers["Referer"], "https://example.com")
+    }
+
+    func testQuickJsSsrfProtection() {
+        XCTAssertTrue(QuickJsComicSource.isDisallowedHost("localhost"))
+        XCTAssertTrue(QuickJsComicSource.isDisallowedHost("127.0.0.1"))
+        XCTAssertTrue(QuickJsComicSource.isDisallowedHost("192.168.1.10"))
+        XCTAssertTrue(QuickJsComicSource.isDisallowedHost("10.0.0.5"))
+        XCTAssertTrue(QuickJsComicSource.isDisallowedHost("169.254.169.254"))
+        XCTAssertTrue(QuickJsComicSource.isDisallowedHost("::1"))
+        XCTAssertFalse(QuickJsComicSource.isDisallowedHost("example.com"))
+    }
+
+    @MainActor
+    func testMihonApkRepoDetection() {
+        let mihon = Data("""
+        [{"pkg":"eu.kanade.tachiyomi.extension.en.batcave","apk":"tachiyomi-en.batcave-v1.4.0.apk"}]
+        """.utf8)
+        XCTAssertTrue(QuickJsPluginManager.isMihonApkRepoJson(mihon))
+
+        let quickjs = Data("""
+        {"schemaVersion":1,"repoName":"Sample","plugins":[]}
+        """.utf8)
+        XCTAssertFalse(QuickJsPluginManager.isMihonApkRepoJson(quickjs))
+    }
 }

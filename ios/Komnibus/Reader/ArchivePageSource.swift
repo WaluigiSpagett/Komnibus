@@ -101,3 +101,64 @@ public final class LocalArchivePageSource: ComicPageSource, @unchecked Sendable 
         ["jpg", "jpeg", "png", "webp", "gif", "heic", "avif", "bmp"].contains(ext.lowercased())
     }
 }
+
+public final class RemotePageSource: ComicPageSource, @unchecked Sendable {
+    private let entryKey: String
+    private let pages: [JsPageSourceDto]
+    private let session: URLSession
+    private let cache: NSCache<NSNumber, NSData>
+
+    public var pageCount: Int { pages.count }
+
+    public init(entryKey: String, pages: [JsPageSourceDto]) {
+        self.entryKey = entryKey
+        self.pages = pages.sorted { $0.index < $1.index }
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpCookieStorage = nil
+        cfg.httpShouldSetCookies = false
+        cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 45
+        self.session = URLSession(configuration: cfg)
+        let nsCache = NSCache<NSNumber, NSData>()
+        nsCache.totalCostLimit = 96 * 1024 * 1024
+        self.cache = nsCache
+    }
+
+    public func loadPageData(at index: Int) async throws -> Data {
+        guard index >= 0 && index < pages.count else { throw URLError(.fileDoesNotExist) }
+        let key = NSNumber(value: index)
+        if let cached = cache.object(forKey: key) {
+            return Data(referencing: cached)
+        }
+        let page = pages[index]
+        guard let url = URL(string: page.imageUrl),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            throw QuickJsError.invalidUrl(page.imageUrl)
+        }
+        if let host = url.host, QuickJsComicSource.isDisallowedHost(host) {
+            throw QuickJsError.ssrfBlocked(host)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        var hasUserAgent = false
+        for (k, v) in page.headers {
+            req.setValue(v, forHTTPHeaderField: k)
+            if k.lowercased() == "user-agent" { hasUserAgent = true }
+        }
+        if !hasUserAgent {
+            req.setValue("Komnibus/1.0", forHTTPHeaderField: "User-Agent")
+        }
+        let (data, resp) = try await session.data(for: req)
+        guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+        cache.setObject(data as NSData, forKey: key, cost: data.count)
+        return data
+    }
+
+    public func computeFastFileFingerprint() -> String? {
+        "remote_\(entryKey.lowercased())_\(pages.count)"
+    }
+}

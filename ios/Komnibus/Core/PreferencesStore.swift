@@ -86,6 +86,13 @@ public final class PreferencesStore: ObservableObject {
             }
         }
     }
+    @Published public var subscribedQuickJsRepos: [SubscribedQuickJsRepo] {
+        didSet {
+            if let data = try? JSONEncoder().encode(subscribedQuickJsRepos) {
+                defaults.set(data, forKey: "subscribedQuickJsRepos")
+            }
+        }
+    }
     @Published public var readerColorFilter: String {
         didSet { defaults.set(readerColorFilter, forKey: "readerColorFilter") }
     }
@@ -136,6 +143,11 @@ public final class PreferencesStore: ObservableObject {
             self.selfHostedServers = decoded
         } else {
             self.selfHostedServers = []
+        }
+        if let d = defaults.data(forKey: "subscribedQuickJsRepos"), let decoded = try? JSONDecoder().decode([SubscribedQuickJsRepo].self, from: d) {
+            self.subscribedQuickJsRepos = decoded
+        } else {
+            self.subscribedQuickJsRepos = []
         }
         self.readerColorFilter = defaults.string(forKey: "readerColorFilter") ?? "NORMAL"
         self.stickyNoteVisibilityMode = StickyNoteVisibilityMode(rawValue: defaults.string(forKey: "stickyNoteVisibilityMode") ?? "") ?? .fullStickies

@@ -13,6 +13,9 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation
     from: 0.9.19
+  SwiftSoup:
+    url: https://github.com/scinfu/SwiftSoup
+    from: 2.7.5
 
 targets:
   Komnibus:
@@ -39,6 +42,8 @@ targets:
         product: GRDB
       - package: ZIPFoundation
         product: ZIPFoundation
+      - package: SwiftSoup
+        product: SwiftSoup
 
   KomnibusTests:
     type: bundle.unit-test

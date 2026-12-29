@@ -1169,7 +1169,14 @@ public struct ReadingGuidesView: View {
 public struct SourcesView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
+    @ObservedObject private var pluginManager = QuickJsPluginManager.shared
+
     @State private var showAddServer = false
+    @State private var showAddRepo = false
+    @State private var repoUrlInput = ""
+    @State private var repoError: String?
+    @State private var isAddingRepo = false
+    @State private var browsingSource: QuickJsComicSource?
     @State private var serverName = ""
     @State private var serverUrl = ""
     @State private var serverKind: SelfHostedServerConfig.Kind = .komga
@@ -1185,9 +1192,14 @@ public struct SourcesView: View {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.onBackground)
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(palette.onBackground)
+                    Button {
+                        Task { await pluginManager.refreshRepos() }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(palette.onBackground)
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
@@ -1219,7 +1231,7 @@ public struct SourcesView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         KomnibusSectionHeader(
-                            title: "Active Sources (\(1 + prefs.selfHostedServers.count))",
+                            title: "Active Sources (\(1 + prefs.selfHostedServers.count + pluginManager.installedSources.count))",
                             palette: palette,
                             style: prefs.visualStyle
                         )
@@ -1243,6 +1255,40 @@ public struct SourcesView: View {
                         }
                         .padding(14)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+
+                        ForEach(pluginManager.installedSources) { src in
+                            Button {
+                                browsingSource = src
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "puzzlepiece.extension.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(palette.primary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(src.name)
+                                            .font(.headline)
+                                            .foregroundStyle(palette.onBackground)
+                                        Text("QUICKJS • \(src.language.uppercased()) • Tap to browse catalog")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        pluginManager.uninstallPlugin(id: src.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                    }
+                                    .buttonStyle(.plain)
+                                    Image(systemName: "chevron.right")
+                                        .foregroundStyle(palette.onSurfaceVariant)
+                                }
+                                .padding(14)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
 
                         ForEach(prefs.selfHostedServers) { srv in
                             HStack(spacing: 14) {
@@ -1271,23 +1317,173 @@ public struct SourcesView: View {
                             style: prefs.visualStyle
                         )
 
-                        komnibusEmptyCard(
-                            icon: "circle.hexagongrid.fill",
-                            title: "No Repositories Added Yet",
-                            subtitle: "Add QuickJS plugin repos, Community Metadata & Calendar feeds, or Reading Guide packs using the + button.",
-                            buttonLabel: "Add Repository URL",
-                            palette: palette,
-                            style: prefs.visualStyle,
-                            onButton: { showAddServer = true }
-                        )
+                        if let err = pluginManager.lastError, !err.isEmpty {
+                            Text(err)
+                                .font(.caption)
+                                .foregroundStyle(.white)
+                                .padding(10)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
+                        }
+
+                        if prefs.subscribedQuickJsRepos.isEmpty {
+                            komnibusEmptyCard(
+                                icon: "circle.hexagongrid.fill",
+                                title: "No Repositories Added Yet",
+                                subtitle: "Add QuickJS plugin repos, Community Metadata & Calendar feeds, or Reading Guide packs using the + button.",
+                                buttonLabel: "Add Repository URL",
+                                palette: palette,
+                                style: prefs.visualStyle,
+                                onButton: {
+                                    repoError = nil
+                                    showAddRepo = true
+                                }
+                            )
+                        } else {
+                            ForEach(prefs.subscribedQuickJsRepos) { repo in
+                                HStack(spacing: 12) {
+                                    Image(systemName: "circle.hexagongrid.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(palette.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(repo.name)
+                                            .font(.headline)
+                                            .foregroundStyle(palette.onBackground)
+                                        Text(repo.indexUrl)
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        pluginManager.removeRepo(id: repo.id)
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(14)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                            }
+
+                            if !pluginManager.availablePlugins.isEmpty {
+                                KomnibusSectionHeader(
+                                    title: "Available Plugins (\(pluginManager.availablePlugins.count))",
+                                    palette: palette,
+                                    style: prefs.visualStyle
+                                )
+
+                                ForEach(pluginManager.availablePlugins) { pkg in
+                                    let installed = pluginManager.isInstalled(pluginId: pkg.id)
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "puzzlepiece.extension")
+                                            .font(.title3)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(pkg.name)
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(palette.onBackground)
+                                            Text("v\(pkg.versionName) • \(pkg.languages.joined(separator: ", ").uppercased())")
+                                                .font(.caption2)
+                                                .foregroundStyle(palette.onSurfaceVariant)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            Task {
+                                                do {
+                                                    try await pluginManager.installPlugin(pkg)
+                                                } catch {
+                                                    pluginManager.lastError = error.localizedDescription
+                                                }
+                                            }
+                                        } label: {
+                                            Text(installed ? "Installed" : "Install")
+                                                .font(.caption.bold())
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    installed ? Color.green.opacity(0.25) : palette.primary,
+                                                    in: Capsule()
+                                                )
+                                                .foregroundStyle(installed ? Color.green : palette.onPrimary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(installed || pluginManager.isLoading)
+                                    }
+                                    .padding(12)
+                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 86)
                 }
             }
 
-            komnibusFab(palette: palette) { showAddServer = true }
-                .padding(20)
+            komnibusFab(palette: palette) {
+                repoError = nil
+                showAddRepo = true
+            }
+            .padding(20)
+        }
+        .sheet(item: $browsingSource) { src in
+            SourceBrowseView(source: src, palette: palette)
+                .environmentObject(prefs)
+        }
+        .sheet(isPresented: $showAddRepo) {
+            NavigationStack {
+                Form {
+                    Section("QuickJS Plugin Repository URL") {
+                        TextField("https://.../index.json", text: $repoUrlInput)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Text("Paste a Komnibus QuickJS plugin repository index.json URL. Android Mihon/Keiyoushi .apk repos cannot run natively on iPadOS.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let repoError {
+                        Section {
+                            Text(repoError)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    Section {
+                        Button {
+                            Task {
+                                isAddingRepo = true
+                                repoError = nil
+                                do {
+                                    try await pluginManager.addRepo(indexUrl: repoUrlInput)
+                                    repoUrlInput = ""
+                                    showAddRepo = false
+                                } catch {
+                                    repoError = error.localizedDescription
+                                }
+                                isAddingRepo = false
+                            }
+                        } label: {
+                            HStack {
+                                if isAddingRepo {
+                                    ProgressView()
+                                }
+                                Text(isAddingRepo ? "Validating..." : "Add Repository")
+                            }
+                        }
+                        .disabled(isAddingRepo || repoUrlInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .navigationTitle("Add Plugin Repo")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { showAddRepo = false }
+                    }
+                }
+            }
         }
         .sheet(isPresented: $showAddServer) {
             NavigationStack {
