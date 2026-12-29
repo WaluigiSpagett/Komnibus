@@ -178,7 +178,7 @@ public struct SourceBrowseView: View {
         VStack(alignment: .leading, spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(palette.surfaceVariant)
+                    .fill(palette.surface)
                 if let coverStr = stub.coverUrl, let url = URL(string: coverStr) {
                     AsyncImage(url: url) { phase in
                         switch phase {
@@ -278,7 +278,7 @@ public struct RemoteWorkDetailView: View {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(alignment: .top, spacing: 16) {
                         ZStack {
-                            RoundedRectangle(cornerRadius: 10).fill(palette.surfaceVariant)
+                            RoundedRectangle(cornerRadius: 10).fill(palette.surface)
                             if let coverStr = details?.coverUrl ?? stub.coverUrl, let url = URL(string: coverStr) {
                                 AsyncImage(url: url) { phase in
                                     if case .success(let image) = phase {
