@@ -320,7 +320,7 @@ final class KomnibusCoreTests: XCTestCase {
         let healthy = await client.healthCheck()
         XCTAssertTrue(healthy, "Suwayomi-Server must be reachable on 127.0.0.1:4567")
 
-        let keiyoushiUrl = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
+        let keiyoushiUrl = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.pb"
         let repos = try await client.setExtensionRepos([keiyoushiUrl])
         XCTAssertTrue(repos.contains(keiyoushiUrl))
 

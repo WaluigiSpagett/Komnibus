@@ -1570,11 +1570,11 @@ public struct SourcesView: View {
             NavigationStack {
                 Form {
                     Section("Extension Repository URL") {
-                        TextField("https://.../index.min.json", text: $repoUrlInput)
+                        TextField("https://.../index.pb or index.min.json", text: $repoUrlInput)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Text("Supports Mihon/Keiyoushi index.min.json repos (via the embedded Mihon engine) and Komnibus QuickJS index.json repos.")
+                        Text("Supports Mihon/Keiyoushi index.pb / index.min.json repos (via the embedded Mihon engine) and Komnibus QuickJS index.json repos.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

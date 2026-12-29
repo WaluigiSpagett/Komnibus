@@ -46,7 +46,7 @@ public final class EmbeddedMihonEngine: ObservableObject {
 
     public static func looksLikeMihonRepoUrl(_ url: String) -> Bool {
         let lower = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lower.contains("index.min.json") || lower.contains("keiyoushi") || lower.contains("tachiyomi")
+        return lower.contains("index.pb") || lower.contains("index.min.json") || lower.contains("keiyoushi") || lower.contains("tachiyomi")
     }
 
     public func startIfNeeded() async {
