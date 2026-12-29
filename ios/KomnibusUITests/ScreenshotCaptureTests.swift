@@ -25,6 +25,37 @@ final class ScreenshotCaptureTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
     }
 
+    func testCaptureLiveMihonScreens() throws {
+        guard ProcessInfo.processInfo.environment["KOMNIBUS_LIVE_SUWAYOMI"] == "1" else {
+            throw XCTSkip("Live Mihon screenshot test skipped (set KOMNIBUS_LIVE_SUWAYOMI=1 to run).")
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+
+        // 1. Sources tab showing Keiyoushi repo + installed Mihon sources
+        let app1 = XCUIApplication()
+        app1.launchArguments = ["--tab", "sources", "--theme", "dark"]
+        app1.launch()
+        sleep(6)
+        let shot1 = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot1.name = "ipad-mihon-sources-live"
+        shot1.lifetime = .keepAlways
+        add(shot1)
+        app1.terminate()
+
+        // 2. Live installed Mihon extension catalog (BatCave / ReadAllComics / XKCD)
+        let app2 = XCUIApplication()
+        app2.launchArguments = ["--tab", "sources", "--theme", "dark", "--mihon-browse-first"]
+        app2.launch()
+        sleep(10)
+        let shot2 = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        shot2.name = "ipad-mihon-catalog-live"
+        shot2.lifetime = .keepAlways
+        add(shot2)
+        app2.terminate()
+
+        XCUIDevice.shared.orientation = .portrait
+    }
+
     private func capture(tab: String, theme: String, name: String) {
         let app = XCUIApplication()
         app.launchArguments = ["--tab", tab, "--theme", theme]

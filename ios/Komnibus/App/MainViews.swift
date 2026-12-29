@@ -1170,6 +1170,7 @@ public struct SourcesView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
     @ObservedObject private var pluginManager = QuickJsPluginManager.shared
+    @ObservedObject private var mihonEngine = EmbeddedMihonEngine.shared
 
     @State private var showAddServer = false
     @State private var showAddRepo = false
@@ -1177,6 +1178,8 @@ public struct SourcesView: View {
     @State private var repoError: String?
     @State private var isAddingRepo = false
     @State private var browsingSource: QuickJsComicSource?
+    @State private var browsingMihonSource: SuwayomiSource?
+    @State private var extSearch = ""
     @State private var serverName = ""
     @State private var serverUrl = ""
     @State private var serverKind: SelfHostedServerConfig.Kind = .komga
@@ -1193,7 +1196,10 @@ public struct SourcesView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.onBackground)
                     Button {
-                        Task { await pluginManager.refreshRepos() }
+                        Task {
+                            await pluginManager.refreshRepos()
+                            await mihonEngine.startIfNeeded()
+                        }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                             .font(.system(size: 18, weight: .semibold))
@@ -1231,7 +1237,7 @@ public struct SourcesView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         KomnibusSectionHeader(
-                            title: "Active Sources (\(1 + prefs.selfHostedServers.count + pluginManager.installedSources.count))",
+                            title: "Active Sources (\(1 + prefs.selfHostedServers.count + pluginManager.installedSources.count + mihonEngine.sources.count))",
                             palette: palette,
                             style: prefs.visualStyle
                         )
@@ -1255,6 +1261,32 @@ public struct SourcesView: View {
                         }
                         .padding(14)
                         .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+
+                        ForEach(mihonEngine.sources) { src in
+                            Button {
+                                browsingMihonSource = src
+                            } label: {
+                                HStack(spacing: 14) {
+                                    Image(systemName: "bolt.shield.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(palette.primary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(src.name)
+                                            .font(.headline)
+                                            .foregroundStyle(palette.onBackground)
+                                        Text("MIHON • \(src.lang.uppercased()) • Tap to browse catalog")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .foregroundStyle(palette.onSurfaceVariant)
+                                }
+                                .padding(14)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
 
                         ForEach(pluginManager.installedSources) { src in
                             Button {
@@ -1317,7 +1349,7 @@ public struct SourcesView: View {
                             style: prefs.visualStyle
                         )
 
-                        if let err = pluginManager.lastError, !err.isEmpty {
+                        if let err = mihonEngine.lastError ?? pluginManager.lastError, !err.isEmpty {
                             Text(err)
                                 .font(.caption)
                                 .foregroundStyle(.white)
@@ -1326,11 +1358,11 @@ public struct SourcesView: View {
                                 .background(Color.red.opacity(0.85), in: RoundedRectangle(cornerRadius: 8))
                         }
 
-                        if prefs.subscribedQuickJsRepos.isEmpty {
+                        if prefs.subscribedQuickJsRepos.isEmpty && mihonEngine.extensionRepos.isEmpty {
                             komnibusEmptyCard(
                                 icon: "circle.hexagongrid.fill",
                                 title: "No Repositories Added Yet",
-                                subtitle: "Add QuickJS plugin repos, Community Metadata & Calendar feeds, or Reading Guide packs using the + button.",
+                                subtitle: "Add Mihon APK repos (Keiyoushi index.min.json) or QuickJS plugin repos using the + button.",
                                 buttonLabel: "Add Repository URL",
                                 palette: palette,
                                 style: prefs.visualStyle,
@@ -1340,6 +1372,34 @@ public struct SourcesView: View {
                                 }
                             )
                         } else {
+                            ForEach(mihonEngine.extensionRepos, id: \.self) { repoUrl in
+                                HStack(spacing: 12) {
+                                    Image(systemName: "bolt.shield.fill")
+                                        .font(.title3)
+                                        .foregroundStyle(palette.primary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("Mihon Extension Repo")
+                                            .font(.headline)
+                                            .foregroundStyle(palette.onBackground)
+                                        Text(repoUrl)
+                                            .font(.caption2)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        Task { await mihonEngine.removeMihonRepo(repoUrl) }
+                                    } label: {
+                                        Image(systemName: "trash")
+                                            .font(.caption)
+                                            .foregroundStyle(palette.onSurfaceVariant)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                .padding(14)
+                                .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                            }
+
                             ForEach(prefs.subscribedQuickJsRepos) { repo in
                                 HStack(spacing: 12) {
                                     Image(systemName: "circle.hexagongrid.fill")
@@ -1416,6 +1476,67 @@ public struct SourcesView: View {
                                     .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
                                 }
                             }
+
+                            if !mihonEngine.extensions.isEmpty {
+                                let filtered = mihonEngine.extensions.filter { ext in
+                                    extSearch.isEmpty ||
+                                        ext.name.localizedCaseInsensitiveContains(extSearch) ||
+                                        ext.pkgName.localizedCaseInsensitiveContains(extSearch)
+                                }
+                                KomnibusSectionHeader(
+                                    title: "Mihon Extensions (\(filtered.count))",
+                                    palette: palette,
+                                    style: prefs.visualStyle
+                                )
+                                TextField("Filter extensions (e.g. BatCave)...", text: $extSearch)
+                                    .padding(10)
+                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                                    .foregroundStyle(palette.onBackground)
+
+                                ForEach(filtered.prefix(60)) { ext in
+                                    HStack(spacing: 12) {
+                                        Image(systemName: ext.isInstalled ? "checkmark.shield.fill" : "shippingbox.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(ext.isInstalled ? Color.green : palette.onSurfaceVariant)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(ext.name)
+                                                .font(.subheadline.bold())
+                                                .foregroundStyle(palette.onBackground)
+                                            Text("v\(ext.versionName) • \(ext.lang.uppercased())")
+                                                .font(.caption2)
+                                                .foregroundStyle(palette.onSurfaceVariant)
+                                        }
+                                        Spacer()
+                                        Button {
+                                            Task {
+                                                do {
+                                                    if ext.isInstalled {
+                                                        try await mihonEngine.uninstallExtension(ext)
+                                                    } else {
+                                                        try await mihonEngine.installExtension(ext)
+                                                    }
+                                                } catch {
+                                                    mihonEngine.lastError = error.localizedDescription
+                                                }
+                                            }
+                                        } label: {
+                                            Text(ext.isInstalled ? "Uninstall" : "Install")
+                                                .font(.caption.bold())
+                                                .padding(.horizontal, 12)
+                                                .padding(.vertical, 6)
+                                                .background(
+                                                    ext.isInstalled ? palette.surface : palette.primary,
+                                                    in: Capsule()
+                                                )
+                                                .foregroundStyle(ext.isInstalled ? palette.onBackground : palette.onPrimary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .disabled(mihonEngine.isBusy)
+                                    }
+                                    .padding(12)
+                                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
                         }
                     }
                     .padding(.horizontal, 20)
@@ -1429,6 +1550,18 @@ public struct SourcesView: View {
             }
             .padding(20)
         }
+        .task {
+            await mihonEngine.startIfNeeded()
+            if ProcessInfo.processInfo.arguments.contains("--mihon-browse-first"),
+               browsingMihonSource == nil,
+               let first = mihonEngine.sources.first(where: { $0.name.localizedCaseInsensitiveContains("BatCave") }) ?? mihonEngine.sources.first {
+                browsingMihonSource = first
+            }
+        }
+        .sheet(item: $browsingMihonSource) { src in
+            SuwayomiBrowseView(source: src, client: mihonEngine.client, palette: palette)
+                .environmentObject(prefs)
+        }
         .sheet(item: $browsingSource) { src in
             SourceBrowseView(source: src, palette: palette)
                 .environmentObject(prefs)
@@ -1436,14 +1569,26 @@ public struct SourcesView: View {
         .sheet(isPresented: $showAddRepo) {
             NavigationStack {
                 Form {
-                    Section("QuickJS Plugin Repository URL") {
-                        TextField("https://.../index.json", text: $repoUrlInput)
+                    Section("Extension Repository URL") {
+                        TextField("https://.../index.min.json", text: $repoUrlInput)
                             .keyboardType(.URL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
-                        Text("Paste a Komnibus QuickJS plugin repository index.json URL. Android Mihon/Keiyoushi .apk repos cannot run natively on iPadOS.")
+                        Text("Supports Mihon/Keiyoushi index.min.json repos (via the embedded Mihon engine) and Komnibus QuickJS index.json repos.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                    Section("Mihon Engine Status") {
+                        HStack {
+                            Text("Local Engine")
+                            Spacer()
+                            Text(mihonEngine.state.label)
+                                .foregroundStyle(mihonEngine.state == .running ? .green : .secondary)
+                        }
+                        TextField("Suwayomi URL (default localhost)", text: $mihonEngine.baseUrl)
+                            .keyboardType(.URL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
                     }
                     if let repoError {
                         Section {
@@ -1458,7 +1603,15 @@ public struct SourcesView: View {
                                 isAddingRepo = true
                                 repoError = nil
                                 do {
-                                    try await pluginManager.addRepo(indexUrl: repoUrlInput)
+                                    if EmbeddedMihonEngine.looksLikeMihonRepoUrl(repoUrlInput) {
+                                        try await mihonEngine.addMihonRepo(repoUrlInput)
+                                    } else {
+                                        do {
+                                            try await pluginManager.addRepo(indexUrl: repoUrlInput)
+                                        } catch QuickJsError.mihonApkRepoNotSupported {
+                                            try await mihonEngine.addMihonRepo(repoUrlInput)
+                                        }
+                                    }
                                     repoUrlInput = ""
                                     showAddRepo = false
                                 } catch {

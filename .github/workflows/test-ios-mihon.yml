@@ -1,0 +1,139 @@
+name: iOS Live Mihon Extension Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner label (self-hosted or macos-15-intel)"
+        required: false
+        default: "self-hosted"
+        type: string
+
+jobs:
+  live-mihon-test:
+    runs-on: ${{ inputs.runner || 'self-hosted' }}
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure XcodeGen & OpenJDK 21
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          if ! /usr/libexec/java_home -v 21 >/dev/null 2>&1; then
+            brew install openjdk@21
+          fi
+          JAVA21_HOME=$(/usr/libexec/java_home -v 21 2>/dev/null || echo "/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home")
+          echo "JAVA21_HOME=$JAVA21_HOME" >> "$GITHUB_ENV"
+          "$JAVA21_HOME/bin/java" -version
+
+      - name: Download & Cache Suwayomi-Server JAR
+        run: |
+          CACHE_DIR="$HOME/Library/Caches/komnibus-suwayomi"
+          mkdir -p "$CACHE_DIR"
+          JAR="$CACHE_DIR/Suwayomi-Server-v2.4.2373.jar"
+          if [ ! -f "$JAR" ]; then
+            echo "Downloading Suwayomi-Server-v2.4.2373.jar..."
+            curl -fL "https://github.com/Suwayomi/Suwayomi-Server/releases/download/v2.4.2373/Suwayomi-Server-v2.4.2373.jar" -o "$JAR"
+          fi
+          ls -lh "$JAR"
+          echo "SUWAYOMI_JAR=$JAR" >> "$GITHUB_ENV"
+
+      - name: Start Headless Suwayomi-Server on 127.0.0.1:4567
+        run: |
+          ROOT_DIR="$RUNNER_TEMP/suwayomi-root"
+          rm -rf "$ROOT_DIR" && mkdir -p "$ROOT_DIR"
+          nohup "$JAVA21_HOME/bin/java" \
+            -Xmx768m -Xms128m \
+            -Djava.awt.headless=true \
+            -Dsuwayomi.tachidesk.config.server.ip=127.0.0.1 \
+            -Dsuwayomi.tachidesk.config.server.port=4567 \
+            -Dsuwayomi.tachidesk.config.server.webUIEnabled=false \
+            -Dsuwayomi.tachidesk.config.server.systemTrayEnabled=false \
+            -Dsuwayomi.tachidesk.config.server.initialOpenInBrowserEnabled=false \
+            -Dsuwayomi.tachidesk.config.server.rootDir="$ROOT_DIR" \
+            -jar "$SUWAYOMI_JAR" > "$RUNNER_TEMP/suwayomi.log" 2>&1 &
+          echo "SUWAYOMI_PID=$!" >> "$GITHUB_ENV"
+          for i in $(seq 1 60); do
+            if curl -sf -X POST -H "Content-Type: application/json" \
+              -d '{"query":"{ __typename }"}' http://127.0.0.1:4567/api/graphql >/dev/null; then
+              echo "Suwayomi-Server ready after ${i}s!"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Suwayomi-Server failed to start in 60s:"
+          cat "$RUNNER_TEMP/suwayomi.log"
+          exit 1
+
+      - name: Ensure Metal Toolchain
+        run: |
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      - name: Generate Xcode Project & Run Live Mihon Tests
+        working-directory: ios
+        env:
+          KOMNIBUS_LIVE_SUWAYOMI: "1"
+        run: |
+          xcodegen generate
+          DEST=$(xcrun simctl list devices available | grep -i "iPad" | head -n 1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
+          echo "Using iPad simulator ID: $DEST"
+          xcrun simctl boot "$DEST" || true
+          TEST_RUNNER_KOMNIBUS_LIVE_SUWAYOMI=1 \
+          xcodebuild test \
+            -project Komnibus.xcodeproj \
+            -scheme Komnibus \
+            -destination "id=$DEST" \
+            -derivedDataPath build \
+            -resultBundlePath build/mihon-live.xcresult \
+            -only-testing:KomnibusTests/KomnibusCoreTests/testSuwayomiModelsAndUrlResolution \
+            -only-testing:KomnibusTests/KomnibusCoreTests/testLiveSuwayomiKeiyoushiExtensionFlow \
+            -only-testing:KomnibusUITests/ScreenshotCaptureTests/testCaptureLiveMihonScreens \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Export Live Mihon Screenshots
+        if: always()
+        working-directory: ios
+        run: |
+          mkdir -p build/mihon-screenshots
+          if [ -d build/mihon-live.xcresult ]; then
+            xcrun xcresulttool export attachments \
+              --path build/mihon-live.xcresult \
+              --output-path build/mihon-screenshots || true
+            python3 - <<'PY'
+          import json, os, shutil
+          root = "build/mihon-screenshots"
+          manifest = os.path.join(root, "manifest.json")
+          if os.path.exists(manifest):
+            for test in json.load(open(manifest)):
+              for att in test.get("attachments", []):
+                src = os.path.join(root, att.get("exportedFileName", ""))
+                human = att.get("suggestedHumanReadableName", "")
+                if os.path.exists(src) and human:
+                  base = human.split("_0_")[0]
+                  if not base.endswith(".png"):
+                    base += ".png"
+                  shutil.copy2(src, os.path.join(root, base))
+          PY
+          fi
+          ls -lh build/mihon-screenshots/
+
+      - name: Upload Live Mihon Screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-mihon-live-screenshots
+          path: ios/build/mihon-screenshots/ipad-mihon-*.png
+          if-no-files-found: warn
+
+      - name: Stop Suwayomi-Server & Print Log Tail
+        if: always()
+        run: |
+          if [ -n "${SUWAYOMI_PID:-}" ]; then
+            kill "$SUWAYOMI_PID" || true
+          fi
+          tail -n 60 "$RUNNER_TEMP/suwayomi.log" || true

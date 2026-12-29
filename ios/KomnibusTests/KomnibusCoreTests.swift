@@ -284,4 +284,91 @@ final class KomnibusCoreTests: XCTestCase {
         """.utf8)
         XCTAssertFalse(QuickJsPluginManager.isMihonApkRepoJson(quickjs))
     }
+
+    func testSuwayomiModelsAndUrlResolution() throws {
+        let client = SuwayomiClient(baseUrl: "http://127.0.0.1:4567")
+        XCTAssertEqual(
+            client.resolvedUrl("/api/v1/manga/12/thumbnail")?.absoluteString,
+            "http://127.0.0.1:4567/api/v1/manga/12/thumbnail"
+        )
+        XCTAssertEqual(
+            client.resolvedUrl("https://cdn.example.com/p1.jpg")?.absoluteString,
+            "https://cdn.example.com/p1.jpg"
+        )
+
+        let extJson = Data("""
+        {"pkgName":"eu.kanade.tachiyomi.extension.en.batcave","name":"BatCave","lang":"en","versionName":"1.4.0","versionCode":40,"isInstalled":true,"isObsolete":false,"hasUpdate":false}
+        """.utf8)
+        let ext = try JSONDecoder().decode(SuwayomiExtension.self, from: extJson)
+        XCTAssertEqual(ext.name, "BatCave")
+        XCTAssertTrue(ext.isInstalled)
+
+        let chJson = Data("""
+        {"id":99,"name":"Issue #1","chapterNumber":1,"uploadDate":1735488000000,"pageCount":22,"isRead":false}
+        """.utf8)
+        let ch = try JSONDecoder().decode(SuwayomiChapter.self, from: chJson)
+        XCTAssertEqual(ch.id, 99)
+        XCTAssertEqual(ch.pageCount, 22)
+        XCTAssertEqual(ch.uploadDate, "1735488000000")
+    }
+
+    func testLiveSuwayomiKeiyoushiExtensionFlow() async throws {
+        guard ProcessInfo.processInfo.environment["KOMNIBUS_LIVE_SUWAYOMI"] == "1" else {
+            throw XCTSkip("Live Suwayomi test skipped (set KOMNIBUS_LIVE_SUWAYOMI=1 to run).")
+        }
+        let client = SuwayomiClient(baseUrl: "http://127.0.0.1:4567")
+        let healthy = await client.healthCheck()
+        XCTAssertTrue(healthy, "Suwayomi-Server must be reachable on 127.0.0.1:4567")
+
+        let keiyoushiUrl = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json"
+        let repos = try await client.setExtensionRepos([keiyoushiUrl])
+        XCTAssertTrue(repos.contains(keiyoushiUrl))
+
+        var exts = try await client.fetchExtensions()
+        XCTAssertGreaterThan(exts.count, 10, "Expected Keiyoushi repo to return extensions")
+
+        // Prefer BatCave; also log and install a reliable English comic fallback if BatCave hits Cloudflare.
+        if let batcave = exts.first(where: { $0.pkgName.contains("batcave") || $0.name.localizedCaseInsensitiveContains("BatCave") }) {
+            if !batcave.isInstalled {
+                try await client.updateExtension(pkgName: batcave.pkgName, install: true)
+            }
+            print("[LIVE_MIHON] Installed BatCave: \(batcave.pkgName) v\(batcave.versionName)")
+        } else {
+            print("[LIVE_MIHON] BatCave not found in index; total extensions: \(exts.count)")
+        }
+
+        // Also install XKCD or ReadAllComics for a reliable non-Cloudflare browse verification.
+        if let fallback = exts.first(where: { $0.pkgName.contains("readallcomics") || $0.pkgName.contains("xkcd") }) {
+            if !fallback.isInstalled {
+                try await client.updateExtension(pkgName: fallback.pkgName, install: true)
+            }
+            print("[LIVE_MIHON] Installed fallback: \(fallback.pkgName)")
+        }
+
+        let sources = try await client.fetchSources()
+        XCTAssertFalse(sources.isEmpty, "Expected at least one installed Mihon source")
+        print("[LIVE_MIHON] Active sources: \(sources.map { "\($0.name) (\($0.id))" }.joined(separator: ", "))")
+
+        // Try fetching popular comics from each installed source until one succeeds.
+        var gotMangas = false
+        for src in sources where src.id != "0" {
+            do {
+                let res = try await client.fetchSourceManga(sourceId: src.id, type: "POPULAR", page: 1)
+                print("[LIVE_MIHON] Source '\(src.name)' returned \(res.mangas.count) comics: \(res.mangas.prefix(3).map { $0.title })")
+                if let first = res.mangas.first {
+                    gotMangas = true
+                    let chapters = try await client.fetchChapters(mangaId: first.id)
+                    print("[LIVE_MIHON] '\(first.title)' has \(chapters.count) chapters")
+                    if let firstCh = chapters.first {
+                        let pages = try await client.fetchChapterPages(chapterId: firstCh.id)
+                        print("[LIVE_MIHON] Chapter '\(firstCh.name)' has \(pages.count) pages")
+                    }
+                    break
+                }
+            } catch {
+                print("[LIVE_MIHON] Source '\(src.name)' browse error: \(error.localizedDescription)")
+            }
+        }
+        XCTAssertTrue(gotMangas, "Expected at least one installed Tachiyomi/Mihon extension to return comics")
+    }
 }

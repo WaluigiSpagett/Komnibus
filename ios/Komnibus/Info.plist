@@ -30,6 +30,13 @@
 	<string>Komnibus uses the camera to scan Wi-Fi Sync and Notes Party QR codes.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Komnibus uses your local Wi-Fi network for direct device-to-device library and notes sync.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
