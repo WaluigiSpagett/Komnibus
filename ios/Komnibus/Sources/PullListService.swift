@@ -110,14 +110,14 @@ public enum PullListService {
 
     private static func inferPublisher(slug: String, title: String) -> String {
         let s = (slug + " " + title).lowercased()
-        if s.contains("spider-man") || s.contains("x-men") || s.contains("avengers") || s.contains("daredevil") || s.contains("wolverine") || s.contains("marvel") || s.contains("prh-") {
+        if s.contains("spider-man") || s.contains("x-men") || s.contains("avengers") || s.contains("daredevil") || s.contains("wolverine") || s.contains("venom") || s.contains("moon knight") || s.contains("jean grey") || s.contains("new mutants") || s.contains("marvel") || s.contains("prh-") {
             return "Marvel"
         }
-        if s.contains("batman") || s.contains("superman") || s.contains("wonder woman") || s.contains("justice league") || s.contains("catwoman") || s.contains("lunar-") || s.contains("dc") {
-            return "DC"
-        }
-        if s.contains("spawn") || s.contains("invincible") || s.contains("saga") || s.contains("image") {
+        if s.contains("spawn") || s.contains("invincible") || s.contains("saga") || s.contains("exquisite corpses") || s.contains("die:") || s.contains("that texas blood") || s.contains("w0rldtr33") || s.contains("white sky") || s.contains("image") {
             return "Image"
+        }
+        if s.contains("batman") || s.contains("superman") || s.contains("wonder woman") || s.contains("justice league") || s.contains("catwoman") || s.contains("metamorpho") || s.contains("supergirl") || s.contains("flash") || s.contains("green lantern") || s.contains("nightwing") || s.contains("dc comics") || s.contains("absolute ") {
+            return "DC"
         }
         return "Indie"
     }

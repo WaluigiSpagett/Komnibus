@@ -11,11 +11,11 @@ final class ScreenshotCaptureTests: XCTestCase {
         app.launch()
 
         let tabs: [(slug: String, label: String)] = [
-            ("home", "Home"),
-            ("library", "Library"),
-            ("pulllist", "Pull List"),
-            ("guides", "Guides"),
-            ("sources", "Sources"),
+            ("home", "HOME"),
+            ("library", "LIBRARY"),
+            ("pulllist", "PULL LIST"),
+            ("guides", "GUIDES"),
+            ("sources", "SOURCES"),
         ]
 
         // Portrait

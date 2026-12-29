@@ -68,39 +68,31 @@ public struct RootNavigationView: View {
     public var body: some View {
         Group {
             if sizeClass == .regular {
-                // 1:1 Android expanded NavigationRail on iPad
+                // 1:1 Android expanded NavigationRail on iPad (both Portrait & Landscape)
                 HStack(spacing: 0) {
                     VStack(spacing: 10) {
-                        Spacer().frame(height: 18)
+                        Spacer().frame(height: 16)
                         ForEach(AppTab.allCases) { tab in
                             let isSelected = selectedTab == tab
                             Button {
                                 selectedTab = tab
                             } label: {
-                                VStack(spacing: 5) {
+                                VStack(spacing: 4) {
                                     ZStack {
                                         if isSelected {
                                             Capsule()
-                                                .fill(palette.primary.opacity(palette.isDark ? 0.28 : 0.16))
-                                                .frame(width: 58, height: 34)
-                                                .overlay(
-                                                    Capsule()
-                                                        .stroke(
-                                                            prefs.visualStyle == .comicHero
-                                                                ? (palette.isDark ? palette.secondary.opacity(0.8) : palette.primary)
-                                                                : Color.clear,
-                                                            lineWidth: 1.4
-                                                        )
-                                                )
+                                                .fill(palette.primary)
+                                                .frame(width: 56, height: 32)
                                         }
                                         Image(systemName: tab.icon)
-                                            .font(.system(size: 18, weight: isSelected ? .bold : .medium))
-                                            .foregroundStyle(isSelected ? (palette.isDark ? palette.secondary : palette.primary) : palette.onSurfaceVariant)
+                                            .font(.system(size: 17, weight: isSelected ? .bold : .medium))
+                                            .foregroundStyle(isSelected ? palette.onPrimary : palette.onSurfaceVariant)
                                     }
-                                    .frame(width: 58, height: 34)
-                                    Text(tab.rawValue)
-                                        .font(.system(size: 11, weight: isSelected ? .black : .semibold))
-                                        .foregroundStyle(isSelected ? palette.onBackground : palette.onSurfaceVariant)
+                                    .frame(width: 56, height: 32)
+                                    Text(tab.rawValue.uppercased())
+                                        .font(.system(size: 9, weight: isSelected ? .black : .bold))
+                                        .tracking(0.3)
+                                        .foregroundStyle(isSelected ? palette.primary : palette.onSurfaceVariant)
                                 }
                                 .padding(.vertical, 6)
                                 .frame(width: 78)
@@ -109,11 +101,11 @@ public struct RootNavigationView: View {
                         }
                         Spacer()
                     }
-                    .frame(width: 86)
+                    .frame(width: 84)
                     .background(palette.surface.ignoresSafeArea())
                     .overlay(alignment: .trailing) {
                         Rectangle()
-                            .fill(palette.outline.opacity(palette.isDark ? 0.8 : 0.25))
+                            .fill(palette.outline.opacity(palette.isDark ? 0.55 : 0.16))
                             .frame(width: 1)
                             .ignoresSafeArea()
                     }
@@ -134,17 +126,14 @@ public struct RootNavigationView: View {
                             } label: {
                                 VStack(spacing: 4) {
                                     Image(systemName: tab.icon)
-                                        .font(.system(size: 18, weight: isSelected ? .bold : .medium))
-                                        .foregroundStyle(isSelected ? (palette.isDark ? palette.secondary : palette.primary) : palette.onSurfaceVariant)
+                                        .font(.system(size: 17, weight: isSelected ? .bold : .medium))
+                                        .foregroundStyle(isSelected ? palette.onPrimary : palette.onSurfaceVariant)
                                         .padding(.horizontal, 14)
                                         .padding(.vertical, 5)
-                                        .background(
-                                            isSelected ? palette.primary.opacity(palette.isDark ? 0.28 : 0.14) : Color.clear,
-                                            in: Capsule()
-                                        )
-                                    Text(tab.rawValue)
-                                        .font(.system(size: 10, weight: isSelected ? .black : .medium))
-                                        .foregroundStyle(isSelected ? palette.onBackground : palette.onSurfaceVariant)
+                                        .background(isSelected ? palette.primary : Color.clear, in: Capsule())
+                                    Text(tab.rawValue.uppercased())
+                                        .font(.system(size: 9, weight: isSelected ? .black : .bold))
+                                        .foregroundStyle(isSelected ? palette.primary : palette.onSurfaceVariant)
                                 }
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 8)
@@ -155,7 +144,7 @@ public struct RootNavigationView: View {
                     .background(palette.surface.ignoresSafeArea(edges: .bottom))
                     .overlay(alignment: .top) {
                         Rectangle()
-                            .fill(palette.outline.opacity(palette.isDark ? 0.8 : 0.25))
+                            .fill(palette.outline.opacity(palette.isDark ? 0.55 : 0.16))
                             .frame(height: 1)
                     }
                 }
@@ -171,7 +160,7 @@ public struct RootNavigationView: View {
         case .home:
             HomeView(palette: palette, onSwitchTab: { selectedTab = $0 })
         case .library:
-            LibraryView(palette: palette)
+            LibraryView(palette: palette, onOpenSources: { selectedTab = .sources })
         case .pullList:
             PullListView(palette: palette)
         case .guides:
@@ -181,6 +170,99 @@ public struct RootNavigationView: View {
         }
     }
 }
+
+// MARK: - Shared Android-Matched Helpers
+
+private func komnibusEmptyCard(
+    icon: String,
+    title: String,
+    subtitle: String,
+    buttonLabel: String?,
+    palette: KomnibusPaletteSpec,
+    style: AppVisualStyle,
+    onButton: (() -> Void)? = nil
+) -> some View {
+    KomnibusCard(palette: palette, style: style, cornerRadius: 14) {
+        VStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(palette.secondary)
+                    .frame(width: 48, height: 48)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(palette.isDark ? palette.primary : Color(hex: 0x101218), lineWidth: 1.5)
+                    )
+                Image(systemName: icon)
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundStyle(palette.primary)
+            }
+            Text(title.uppercased())
+                .font(.system(size: 14, weight: .black))
+                .tracking(0.6)
+                .foregroundStyle(palette.onBackground)
+                .multilineTextAlignment(.center)
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(palette.onSurfaceVariant)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 520)
+            if let buttonLabel, let onButton {
+                Button(action: onButton) {
+                    Text(buttonLabel.uppercased())
+                        .font(.system(size: 12, weight: .black))
+                        .tracking(0.5)
+                        .foregroundStyle(palette.onPrimary)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 10)
+                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 6))
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 26)
+        .padding(.horizontal, 20)
+    }
+}
+
+private func komnibusFab(palette: KomnibusPaletteSpec, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+        Image(systemName: "plus")
+            .font(.system(size: 22, weight: .bold))
+            .foregroundStyle(palette.onPrimary)
+            .frame(width: 56, height: 56)
+            .background(palette.primary, in: RoundedRectangle(cornerRadius: 16))
+            .shadow(color: .black.opacity(0.32), radius: 6, x: 0, y: 3)
+    }
+    .buttonStyle(.plain)
+}
+
+private func komnibusChip(
+    label: String,
+    active: Bool,
+    palette: KomnibusPaletteSpec,
+    useYellowActive: Bool = true,
+    action: @escaping () -> Void
+) -> some View {
+    let activeBg = useYellowActive ? palette.secondary.opacity(palette.isDark ? 0.25 : 0.35) : palette.primary
+    let activeFg = useYellowActive ? palette.onBackground : palette.onPrimary
+    return Button(action: action) {
+        Text(label)
+            .font(.system(size: 12, weight: active ? .bold : .semibold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(active ? activeBg : palette.surface, in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(active ? activeFg : palette.onBackground)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(palette.outline.opacity(active ? 0.65 : 0.28), lineWidth: 1)
+            )
+    }
+    .buttonStyle(.plain)
+}
+
+// MARK: - 1. Home Screen (1:1 Android HomeScreen.kt)
 
 public struct HomeView: View {
     public let palette: KomnibusPaletteSpec
@@ -228,97 +310,47 @@ public struct HomeView: View {
                     topIconButton("gearshape.fill") { showHubSheet = true }
                 }
                 .padding(.horizontal, 20)
-                .padding(.vertical, 14)
+                .padding(.vertical, 12)
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 22) {
-                        // Section 1: Continue Reading
-                        VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 20) {
+                        // Continue Reading
+                        VStack(alignment: .leading, spacing: 8) {
                             KomnibusSectionHeader(
                                 title: "Continue Reading",
                                 palette: palette,
-                                style: prefs.visualStyle,
-                                actionLabel: "Import",
-                                onAction: { showImporter = true }
+                                style: prefs.visualStyle
                             )
 
                             if works.isEmpty {
-                                KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 14) {
-                                    HStack(spacing: 18) {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(palette.primary.opacity(0.18))
-                                            .frame(width: 78, height: 108)
-                                            .overlay {
-                                                Image(systemName: "book.closed.fill")
-                                                    .font(.system(size: 28))
-                                                    .foregroundStyle(palette.secondary)
-                                            }
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 10)
-                                                    .stroke(palette.primary.opacity(0.5), lineWidth: 1)
-                                            )
-                                        VStack(alignment: .leading, spacing: 6) {
-                                            Text("YOUR LIBRARY IS READY")
-                                                .font(.system(size: 14, weight: .black))
-                                                .tracking(0.6)
-                                                .foregroundStyle(palette.onBackground)
-                                            Text("Import CBZ / PDF comics from Files or sync directly from your Android device via Wi-Fi QR.")
-                                                .font(.subheadline)
-                                                .foregroundStyle(palette.onSurfaceVariant)
-                                            HStack(spacing: 10) {
-                                                Button {
-                                                    showImporter = true
-                                                } label: {
-                                                    Label("Import Comic", systemImage: "plus")
-                                                        .font(.system(size: 12, weight: .bold))
-                                                        .padding(.horizontal, 14)
-                                                        .padding(.vertical, 8)
-                                                        .background(palette.primary, in: RoundedRectangle(cornerRadius: 8))
-                                                        .foregroundStyle(palette.onPrimary)
-                                                }
-                                                .buttonStyle(.plain)
-
-                                                Button {
-                                                    showCrossDeviceSheet = true
-                                                } label: {
-                                                    Label("Sync QR", systemImage: "qrcode.viewfinder")
-                                                        .font(.system(size: 12, weight: .bold))
-                                                        .padding(.horizontal, 14)
-                                                        .padding(.vertical, 8)
-                                                        .background(palette.elevated, in: RoundedRectangle(cornerRadius: 8))
-                                                        .foregroundStyle(palette.secondary)
-                                                        .overlay(
-                                                            RoundedRectangle(cornerRadius: 8)
-                                                                .stroke(palette.secondary.opacity(0.5), lineWidth: 1)
-                                                        )
-                                                }
-                                                .buttonStyle(.plain)
-                                            }
-                                            .padding(.top, 4)
-                                        }
-                                        Spacer()
-                                    }
-                                    .padding(16)
-                                }
+                                komnibusEmptyCard(
+                                    icon: "book.fill",
+                                    title: "Your Reading Desk Is Clear",
+                                    subtitle: "Connect a local comic folder, Komga/Kavita server, or extension repository to start reading.",
+                                    buttonLabel: "Add Sources & Repos",
+                                    palette: palette,
+                                    style: prefs.visualStyle,
+                                    onButton: { onSwitchTab(.sources) }
+                                )
                             } else {
                                 ScrollView(.horizontal, showsIndicators: false) {
                                     HStack(spacing: 14) {
                                         ForEach(works) { work in
-                                            Button {
-                                                selectedWorkDetail = work
-                                            } label: {
-                                                KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-                                                    VStack(alignment: .leading, spacing: 8) {
+                                            Button { selectedWorkDetail = work } label: {
+                                                KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 10) {
+                                                    VStack(alignment: .leading, spacing: 0) {
                                                         WorkCoverImage(work: work, palette: palette)
-                                                            .frame(width: 146, height: 196)
-                                                            .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                        Text(work.title)
-                                                            .font(.system(size: 13, weight: .bold))
-                                                            .foregroundStyle(palette.onBackground)
-                                                            .lineLimit(2)
-                                                            .frame(width: 146, alignment: .leading)
+                                                            .frame(width: 140, height: 204)
+                                                        VStack(alignment: .leading, spacing: 3) {
+                                                            Text(work.title)
+                                                                .font(.system(size: 13, weight: .bold))
+                                                                .foregroundStyle(palette.onBackground)
+                                                                .lineLimit(2)
+                                                                .multilineTextAlignment(.leading)
+                                                        }
+                                                        .padding(10)
+                                                        .frame(width: 140, alignment: .leading)
                                                     }
-                                                    .padding(10)
                                                 }
                                             }
                                             .buttonStyle(.plain)
@@ -330,71 +362,58 @@ public struct HomeView: View {
                             }
                         }
 
-                        // Section 2: This Week on Your Pull List
-                        VStack(alignment: .leading, spacing: 10) {
+                        // This Week on Your Pull List (portrait 2:3 full-bleed covers + crisp footer)
+                        VStack(alignment: .leading, spacing: 8) {
                             KomnibusSectionHeader(
                                 title: "This Week on Your Pull List",
                                 palette: palette,
                                 style: prefs.visualStyle,
-                                actionLabel: "See All",
+                                actionLabel: "Calendar",
                                 onAction: { onSwitchTab(.pullList) }
                             )
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 14) {
                                     ForEach(livePullReleases.prefix(10)) { item in
-                                        let pulled = prefs.pulledItemIds.contains(item.id)
-                                        KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-                                            VStack(alignment: .leading, spacing: 8) {
-                                                ZStack(alignment: .topLeading) {
-                                                    if let urlStr = item.coverUrl, let url = URL(string: urlStr) {
-                                                        AsyncImage(url: url) { phase in
-                                                            switch phase {
-                                                            case .success(let img):
-                                                                img.resizable().scaledToFill()
-                                                            default:
-                                                                LinearGradient(
-                                                                    colors: [palette.primary.opacity(0.45), palette.elevated],
-                                                                    startPoint: .topLeading,
-                                                                    endPoint: .bottomTrailing
-                                                                )
+                                        Button { onSwitchTab(.pullList) } label: {
+                                            KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 10) {
+                                                VStack(alignment: .leading, spacing: 0) {
+                                                    ZStack {
+                                                        palette.elevated
+                                                        if let urlStr = item.coverUrl, let url = URL(string: urlStr) {
+                                                            AsyncImage(url: url) { phase in
+                                                                switch phase {
+                                                                case .success(let img):
+                                                                    img.resizable().scaledToFill()
+                                                                default:
+                                                                    Image(systemName: "book.closed.fill")
+                                                                        .foregroundStyle(palette.primary)
+                                                                }
                                                             }
-                                                        }
-                                                    } else {
-                                                        LinearGradient(
-                                                            colors: [palette.primary.opacity(0.45), palette.elevated],
-                                                            startPoint: .topLeading,
-                                                            endPoint: .bottomTrailing
-                                                        )
-                                                    }
-                                                    HStack {
-                                                        Text(item.publisher.uppercased())
-                                                            .font(.system(size: 9, weight: .black))
-                                                            .tracking(0.8)
-                                                            .foregroundStyle(palette.onSecondary)
-                                                            .padding(.horizontal, 6)
-                                                            .padding(.vertical, 3)
-                                                            .background(palette.secondary, in: RoundedRectangle(cornerRadius: 4))
-                                                        Spacer()
-                                                        if pulled {
-                                                            Image(systemName: "checkmark.circle.fill")
-                                                                .foregroundStyle(palette.secondary)
+                                                        } else {
+                                                            Image(systemName: "book.closed.fill")
+                                                                .foregroundStyle(palette.primary)
                                                         }
                                                     }
-                                                    .padding(8)
+                                                    .frame(width: 140, height: 210)
+                                                    .clipped()
+
+                                                    VStack(alignment: .leading, spacing: 3) {
+                                                        Text(item.title)
+                                                            .font(.system(size: 12, weight: .bold))
+                                                            .foregroundStyle(palette.onBackground)
+                                                            .lineLimit(2)
+                                                            .multilineTextAlignment(.leading)
+                                                        Text(item.releaseDate)
+                                                            .font(.system(size: 10, weight: .medium))
+                                                            .foregroundStyle(palette.onSurfaceVariant)
+                                                    }
+                                                    .padding(9)
+                                                    .frame(width: 140, height: 64, alignment: .topLeading)
+                                                    .background(palette.surface)
                                                 }
-                                                .frame(width: 148, height: 140)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                                Text(item.title)
-                                                    .font(.system(size: 13, weight: .bold))
-                                                    .foregroundStyle(palette.onBackground)
-                                                    .lineLimit(1)
-                                                    .frame(width: 148, alignment: .leading)
-                                                Text(item.releaseDate.uppercased())
-                                                    .font(.system(size: 10, weight: .bold))
-                                                    .foregroundStyle(palette.secondary)
                                             }
-                                            .padding(10)
                                         }
+                                        .buttonStyle(.plain)
                                     }
                                 }
                                 .padding(.trailing, 8)
@@ -402,8 +421,27 @@ public struct HomeView: View {
                             }
                         }
 
-                        // Section 3: Active Reading Guides
-                        VStack(alignment: .leading, spacing: 10) {
+                        // From Your Sources (1)
+                        VStack(alignment: .leading, spacing: 8) {
+                            KomnibusSectionHeader(
+                                title: "From Your Sources (\(1 + prefs.selfHostedServers.count))",
+                                palette: palette,
+                                style: prefs.visualStyle,
+                                actionLabel: "Manage",
+                                onAction: { onSwitchTab(.sources) }
+                            )
+                            komnibusEmptyCard(
+                                icon: "puzzlepiece.extension.fill",
+                                title: "Clean-Room By Design",
+                                subtitle: "Komnibus ships with zero bundled third-party sources. Add local folders, self-hosted OPDS/Komga/Kavita servers, or QuickJS plugins anytime.",
+                                buttonLabel: nil,
+                                palette: palette,
+                                style: prefs.visualStyle
+                            )
+                        }
+
+                        // Active Reading Guides
+                        VStack(alignment: .leading, spacing: 8) {
                             KomnibusSectionHeader(
                                 title: "Active Reading Guides",
                                 palette: palette,
@@ -411,46 +449,15 @@ public struct HomeView: View {
                                 actionLabel: "All Guides",
                                 onAction: { onSwitchTab(.guides) }
                             )
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 290), spacing: 14)], spacing: 14) {
-                                ForEach(ReadingGuidesCatalog.all) { guide in
-                                    let doneCount = guide.steps.indices.filter { prefs.completedGuideSteps.contains("\(guide.id)_\($0)") }.count
-                                    let progress = guide.steps.isEmpty ? 0.0 : Double(doneCount) / Double(guide.steps.count)
-                                    Button {
-                                        onSwitchTab(.guides)
-                                    } label: {
-                                        KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-                                            VStack(alignment: .leading, spacing: 8) {
-                                                HStack {
-                                                    Text(guide.category.uppercased())
-                                                        .font(.system(size: 9, weight: .black))
-                                                        .tracking(0.8)
-                                                        .foregroundStyle(palette.secondary)
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 3)
-                                                        .background(palette.elevated, in: RoundedRectangle(cornerRadius: 4))
-                                                    Spacer()
-                                                    Text("\(doneCount)/\(guide.steps.count) STEPS")
-                                                        .font(.system(size: 10, weight: .black))
-                                                        .foregroundStyle(palette.onSurfaceVariant)
-                                                }
-                                                Text(guide.title)
-                                                    .font(.system(size: 15, weight: .black))
-                                                    .foregroundStyle(palette.onBackground)
-                                                    .multilineTextAlignment(.leading)
-                                                Text(guide.subtitle)
-                                                    .font(.caption)
-                                                    .foregroundStyle(palette.onSurfaceVariant)
-                                                    .lineLimit(2)
-                                                    .multilineTextAlignment(.leading)
-                                                ProgressView(value: progress)
-                                                    .tint(palette.primary)
-                                            }
-                                            .padding(14)
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
+                            komnibusEmptyCard(
+                                icon: "safari.fill",
+                                title: "No Pinned Reading Guides Yet",
+                                subtitle: "Import community event reading orders and Komnibus will resolve each issue across your local files and installed sources.",
+                                buttonLabel: "Explore Guides",
+                                palette: palette,
+                                style: prefs.visualStyle,
+                                onButton: { onSwitchTab(.guides) }
+                            )
                         }
                     }
                     .padding(.horizontal, 20)
@@ -472,16 +479,13 @@ public struct HomeView: View {
             }
         }
         .sheet(isPresented: $showAppearanceSheet) {
-            AppearanceSheet(palette: palette)
-                .environmentObject(prefs)
+            AppearanceSheet(palette: palette).environmentObject(prefs)
         }
         .sheet(isPresented: $showNotesPartySheet) {
-            NotesPartySheet(palette: palette)
-                .environmentObject(prefs)
+            NotesPartySheet(palette: palette).environmentObject(prefs)
         }
         .sheet(isPresented: $showCrossDeviceSheet) {
-            CrossDeviceSyncSheet(palette: palette)
-                .environmentObject(prefs)
+            CrossDeviceSyncSheet(palette: palette).environmentObject(prefs)
         }
         .sheet(isPresented: $showHubSheet) {
             AppHubSheet(
@@ -490,8 +494,7 @@ public struct HomeView: View {
                 onOpenAppearance: { showHubSheet = false; showAppearanceSheet = true },
                 onOpenImport: { showHubSheet = false; showImporter = true },
                 onOpenHistory: { showHubSheet = false; showHistorySheet = true }
-            )
-            .environmentObject(prefs)
+            ).environmentObject(prefs)
         }
         .sheet(isPresented: $showHistorySheet) {
             HistoryAndStatsSheet(palette: palette)
@@ -505,8 +508,7 @@ public struct HomeView: View {
         .sheet(item: $selectedWorkDetail) { work in
             WorkDetailView(work: work, palette: palette) { w, e, src in
                 activeReaderItem = (w, e, src)
-            }
-            .environmentObject(prefs)
+            }.environmentObject(prefs)
         }
         .fullScreenCover(isPresented: Binding(
             get: { activeReaderItem != nil },
@@ -522,11 +524,9 @@ public struct HomeView: View {
     private func topIconButton(_ systemName: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.onBackground)
-                .frame(width: 38, height: 38)
-                .background(palette.surface.opacity(0.9), in: Circle())
-                .overlay(Circle().stroke(palette.outline.opacity(0.6), lineWidth: 1))
+                .frame(width: 36, height: 36)
         }
         .buttonStyle(.plain)
     }
@@ -551,126 +551,68 @@ public struct HomeView: View {
     }
 }
 
+// MARK: - 2. Library Screen (1:1 Android LibraryScreen.kt + Dual-Pane Landscape Split!)
+
 public struct LibraryView: View {
     public let palette: KomnibusPaletteSpec
+    public var onOpenSources: () -> Void = {}
+
     @EnvironmentObject private var prefs: PreferencesStore
     @State private var works: [Work] = []
     @State private var selectedFilter = "All"
-    @State private var query = ""
-    @State private var showHidden = false
-    @State private var selectedWorkDetail: Work?
+    @State private var selectedWork: Work?
     @State private var activeReaderItem: (Work, Entry, ComicPageSource)?
+    @State private var showSearch = false
+    @State private var query = ""
+    @State private var showNewShelfDialog = false
+    @State private var newShelfName = ""
 
     private var filteredWorks: [Work] {
         works.filter { w in
-            let wShelves = prefs.workShelves[w.id] ?? []
-            if !showHidden && wShelves.contains(where: { prefs.lockedShelves.contains($0) }) {
-                return false
-            }
-            if !query.isEmpty && !w.title.localizedCaseInsensitiveContains(query) {
-                return false
-            }
+            if !query.isEmpty && !w.title.localizedCaseInsensitiveContains(query) { return false }
             switch selectedFilter {
             case "All": return true
-            case "Reading": return prefs.workReadingStatuses[w.id] == .reading
-            case "Completed": return prefs.workReadingStatuses[w.id] == .completed
-            case "Plan to Read": return prefs.workReadingStatuses[w.id] == .planToRead
-            case "On Hold": return prefs.workReadingStatuses[w.id] == .onHold
-            default: return wShelves.contains(selectedFilter)
+            case "Downloaded": return w.localBookmarkData != nil
+            case "Comics": return w.format == .westernComic
+            case "Manga": return w.format == .manga
+            case "Webtoons": return w.format == .webtoon
+            default: return (prefs.workShelves[w.id] ?? []).contains(selectedFilter)
             }
         }
     }
 
     public var body: some View {
-        ZStack {
-            ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    KomnibusPageTitleBadge(title: "Library", tag: "VAULT", palette: palette, style: prefs.visualStyle)
-                    Spacer()
-                    Button { showHidden.toggle() } label: {
-                        Image(systemName: showHidden ? "lock.open.fill" : "lock.fill")
-                            .foregroundStyle(showHidden ? palette.secondary : palette.onSurfaceVariant)
-                            .padding(8)
-                            .background(palette.surface, in: Circle())
+        GeometryReader { geo in
+            let isLandscapeSplit = geo.size.width > geo.size.height && geo.size.width >= 760
+            ZStack {
+                ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
+                if isLandscapeSplit {
+                    HStack(spacing: 0) {
+                        libraryListPane
+                            .frame(width: geo.size.width * 0.46)
+                        Rectangle()
+                            .fill(palette.outline.opacity(0.25))
+                            .frame(width: 1)
+                        libraryDetailPane
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .background(palette.background.ignoresSafeArea())
                     }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 14)
-
-                TextField("Filter library…", text: $query)
-                    .padding(10)
-                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.outline, lineWidth: 1))
-                    .foregroundStyle(palette.onBackground)
-                    .padding(.horizontal, 20)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    let baseChips = ["All", "Reading", "Completed", "Plan to Read", "On Hold"]
-                    let extraShelves = prefs.customShelves.filter { shelf in
-                        !baseChips.contains { $0.caseInsensitiveCompare(shelf) == .orderedSame }
-                    }
-                    let chips = baseChips + extraShelves
-                    HStack(spacing: 8) {
-                        ForEach(chips, id: \.self) { chip in
-                            let active = selectedFilter == chip
-                            Button { selectedFilter = chip } label: {
-                                Text(chip.uppercased())
-                                    .font(.system(size: 10, weight: .black))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(active ? palette.primary : palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                                    .foregroundStyle(active ? palette.onPrimary : palette.onSurfaceVariant)
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? palette.secondary : palette.outline, lineWidth: 1.2))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                }
-
-                ScrollView {
-                    if filteredWorks.isEmpty {
-                        Text(works.isEmpty ? "Import comics from Home to build your library." : "No comics match this filter.")
-                            .foregroundStyle(palette.onSurfaceVariant)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 20)
-                            .padding(.top, 24)
-                    } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 14)], spacing: 14) {
-                            ForEach(filteredWorks) { work in
-                                Button {
-                                    selectedWorkDetail = work
-                                } label: {
-                                    KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-                                        VStack(alignment: .leading, spacing: 8) {
-                                            WorkCoverImage(work: work, palette: palette)
-                                                .frame(height: 190)
-                                                .clipShape(RoundedRectangle(cornerRadius: 8))
-                                            Text(work.title)
-                                                .font(.system(size: 13, weight: .bold))
-                                                .foregroundStyle(palette.onBackground)
-                                                .lineLimit(2)
-                                        }
-                                        .padding(10)
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 24)
-                    }
+                } else {
+                    libraryListPane
                 }
             }
         }
         .onAppear { works = (try? AppDatabase.shared.fetchAllWorks()) ?? [] }
-        .sheet(item: $selectedWorkDetail) { work in
-            WorkDetailView(work: work, palette: palette) { w, e, src in
-                activeReaderItem = (w, e, src)
+        .alert("Create Shelf", isPresented: $showNewShelfDialog) {
+            TextField("Shelf name", text: $newShelfName)
+            Button("Add") {
+                let name = newShelfName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty && !prefs.customShelves.contains(name) {
+                    prefs.customShelves.append(name)
+                }
+                newShelfName = ""
             }
-            .environmentObject(prefs)
+            Button("Cancel", role: .cancel) { newShelfName = "" }
         }
         .fullScreenCover(isPresented: Binding(
             get: { activeReaderItem != nil },
@@ -682,79 +624,244 @@ public struct LibraryView: View {
             }
         }
     }
+
+    private var libraryListPane: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
+                KomnibusPageTitleBadge(title: "Library", tag: "VAULT", palette: palette, style: prefs.visualStyle)
+                Spacer()
+                smallBarIcon("square.stack.3d.up.fill") { showSearch.toggle() }
+                smallBarIcon("line.3.horizontal.decrease") {}
+                smallBarIcon("arrow.up.arrow.down") {}
+                smallBarIcon("folder.badge.plus") { showNewShelfDialog = true }
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 14)
+
+            if showSearch {
+                TextField("Filter library…", text: $query)
+                    .padding(10)
+                    .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(palette.outline.opacity(0.45), lineWidth: 1))
+                    .padding(.horizontal, 18)
+            }
+
+            // Format chips matching Android: Downloaded, All, Comics, Manga, Webtoons
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(["Downloaded", "All", "Comics", "Manga", "Webtoons"], id: \.self) { chip in
+                        komnibusChip(label: chip, active: selectedFilter == chip, palette: palette) {
+                            selectedFilter = chip
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+
+            // + Shelf row
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button { showNewShelfDialog = true } label: {
+                        Label("Shelf", systemImage: "plus")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 7)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                            .foregroundStyle(palette.onBackground)
+                            .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.outline.opacity(0.28), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+
+                    ForEach(prefs.customShelves, id: \.self) { shelf in
+                        komnibusChip(label: shelf, active: selectedFilter == shelf, palette: palette) {
+                            selectedFilter = shelf
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+
+            ScrollView {
+                if filteredWorks.isEmpty {
+                    komnibusEmptyCard(
+                        icon: "books.vertical.fill",
+                        title: "Your Library Is Empty",
+                        subtitle: "Comics, manga, and webtoons you add from local storage, self-hosted servers, or extension repos will appear here.",
+                        buttonLabel: "Configure Sources",
+                        palette: palette,
+                        style: prefs.visualStyle,
+                        onButton: onOpenSources
+                    )
+                    .padding(.horizontal, 18)
+                    .padding(.top, 8)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 14)], spacing: 14) {
+                        ForEach(filteredWorks) { work in
+                            Button { selectedWork = work } label: {
+                                KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 10) {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        WorkCoverImage(work: work, palette: palette)
+                                            .frame(height: 195)
+                                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        Text(work.title)
+                                            .font(.system(size: 12, weight: .bold))
+                                            .foregroundStyle(palette.onBackground)
+                                            .lineLimit(2)
+                                    }
+                                    .padding(8)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 24)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var libraryDetailPane: some View {
+        if let selectedWork {
+            WorkDetailView(work: selectedWork, palette: palette) { w, e, src in
+                activeReaderItem = (w, e, src)
+            }
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "books.vertical.fill")
+                    .font(.system(size: 42))
+                    .foregroundStyle(palette.onSurfaceVariant.opacity(0.65))
+                Text("Select a comic to inspect details")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(palette.onSurfaceVariant)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func smallBarIcon(_ name: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: name)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.onBackground)
+        }
+        .buttonStyle(.plain)
+    }
 }
+
+// MARK: - 3. Pull List Screen (1:1 Android PullListScreen.kt)
 
 public struct PullListView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
-    @State private var publisherFilter = "All"
+    @State private var modeIndex = 0 // 0 = Calendar, 1 = Following
+    @State private var searchQuery = ""
+    @State private var filterChip = "All Year"
+    @State private var monthChip = "All Months"
     @State private var releases: [LivePullRelease] = PullListService.fallbackReleases()
     @State private var isLoading = false
 
-    private var items: [LivePullRelease] {
-        if publisherFilter == "All" { return releases }
-        return releases.filter { $0.publisher.caseInsensitiveCompare(publisherFilter) == .orderedSame }
+    private var filteredReleases: [LivePullRelease] {
+        releases.filter { item in
+            if modeIndex == 1 && !prefs.pulledItemIds.contains(item.id) { return false }
+            if filterChip == "My Pulls" && !prefs.pulledItemIds.contains(item.id) { return false }
+            if !searchQuery.isEmpty && !item.title.localizedCaseInsensitiveContains(searchQuery) && !item.publisher.localizedCaseInsensitiveContains(searchQuery) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private var groupedByDate: [(String, [LivePullRelease])] {
+        let grouped = Dictionary(grouping: filteredReleases, by: \.releaseDate)
+        return grouped.keys.sorted().map { ($0, grouped[$0] ?? []) }
     }
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .bottomTrailing) {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
                     KomnibusPageTitleBadge(title: "Pull List", tag: "WEEKLY", palette: palette, style: prefs.visualStyle)
                     Spacer()
-                    Button {
-                        Task { await refresh() }
-                    } label: {
+                    Image(systemName: "bell")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.onBackground)
+                    Button { Task { await refresh() } } label: {
                         Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 18, weight: .semibold))
                             .foregroundStyle(palette.onBackground)
-                            .padding(8)
-                            .background(palette.surface, in: Circle())
                     }
                     .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
 
+                // Mode pills: Calendar (N) | Following (N)
+                HStack(spacing: 10) {
+                    komnibusChip(label: "Calendar (\(releases.count))", active: modeIndex == 0, palette: palette) { modeIndex = 0 }
+                    komnibusChip(label: "Following (\(prefs.pulledItemIds.count))", active: modeIndex == 1, palette: palette) { modeIndex = 1 }
+                }
+                .padding(.horizontal, 20)
+
+                // Search bar
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    TextField("Search upcoming comics, manga, DC, Marvel...", text: $searchQuery)
+                        .foregroundStyle(palette.onBackground)
+                }
+                .padding(12)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.outline.opacity(0.65), lineWidth: 1))
+                .padding(.horizontal, 20)
+
+                // Filter chip row 1
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        ForEach(["All", "Marvel", "DC", "Image", "Indie"], id: \.self) { pub in
-                            let active = publisherFilter == pub
-                            Button { publisherFilter = pub } label: {
-                                Text(pub.uppercased())
-                                    .font(.system(size: 10, weight: .black))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(active ? palette.primary : palette.surface, in: RoundedRectangle(cornerRadius: 8))
-                                    .foregroundStyle(active ? palette.onPrimary : palette.onSurfaceVariant)
-                                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(active ? palette.secondary : palette.outline, lineWidth: 1.2))
-                            }
-                            .buttonStyle(.plain)
+                        ForEach(["All Year", "This Week", "Next Week", "Comics", "Manga", "My Pulls", "Alerts"], id: \.self) { c in
+                            komnibusChip(label: c, active: filterChip == c, palette: palette) { filterChip = c }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                }
+
+                // Filter chip row 2 (months)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(["All Months", "Dec 2026", "Jan 2027", "Feb 2027", "Mar 2027"], id: \.self) { m in
+                            komnibusChip(label: m, active: monthChip == m, palette: palette) { monthChip = m }
                         }
                     }
                     .padding(.horizontal, 20)
                 }
 
                 if isLoading {
-                    ProgressView()
-                        .tint(palette.primary)
-                        .padding(.horizontal, 20)
+                    ProgressView().tint(palette.primary).padding(.horizontal, 20)
                 }
 
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 14)], spacing: 14) {
-                        ForEach(items) { item in
-                            let pulled = prefs.pulledItemIds.contains(item.id)
-                            KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(groupedByDate, id: \.0) { dateKey, items in
+                            KomnibusSectionHeader(
+                                title: "\(dateKey) (\(items.count))",
+                                palette: palette,
+                                style: prefs.visualStyle
+                            )
+                            .padding(.horizontal, 20)
+                            .padding(.top, 6)
+
+                            ForEach(items) { item in
+                                let pulled = prefs.pulledItemIds.contains(item.id)
                                 HStack(spacing: 14) {
                                     ZStack {
-                                        palette.primary.opacity(0.25)
+                                        palette.elevated
                                         if let urlStr = item.coverUrl, let url = URL(string: urlStr) {
                                             AsyncImage(url: url) { phase in
-                                                switch phase {
-                                                case .success(let img):
+                                                if case .success(let img) = phase {
                                                     img.resizable().scaledToFill()
-                                                default:
+                                                } else {
                                                     Image(systemName: "calendar").foregroundStyle(palette.secondary)
                                                 }
                                             }
@@ -762,40 +869,44 @@ public struct PullListView: View {
                                             Image(systemName: "calendar").foregroundStyle(palette.secondary)
                                         }
                                     }
-                                    .frame(width: 56, height: 78)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.publisher.uppercased())
-                                            .font(.system(size: 9, weight: .black))
-                                            .foregroundStyle(palette.secondary)
+                                    .frame(width: 48, height: 68)
+                                    .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text(item.title)
                                             .font(.system(size: 15, weight: .bold))
                                             .foregroundStyle(palette.onBackground)
                                             .lineLimit(2)
-                                        Text(item.releaseDate)
+                                        Text("\(item.publisher) • \(item.releaseDate)")
                                             .font(.caption)
                                             .foregroundStyle(palette.onSurfaceVariant)
                                     }
                                     Spacer()
+                                    Image(systemName: "bell")
+                                        .foregroundStyle(palette.onSurfaceVariant)
                                     Button {
                                         var updated = prefs.pulledItemIds
                                         if pulled { updated.remove(item.id) } else { updated.insert(item.id) }
                                         prefs.pulledItemIds = updated
                                     } label: {
-                                        Image(systemName: pulled ? "checkmark.circle.fill" : "plus.circle")
-                                            .font(.title3)
-                                            .foregroundStyle(pulled ? palette.secondary : palette.onSurfaceVariant)
+                                        Image(systemName: pulled ? "bookmark.fill" : "bookmark")
+                                            .foregroundStyle(pulled ? palette.primary : palette.onSurfaceVariant)
                                     }
                                     .buttonStyle(.plain)
                                 }
-                                .padding(12)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 10)
+                                .background(palette.surface.opacity(0.6))
+                                Divider().overlay(palette.outline.opacity(0.18))
                             }
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 86)
                 }
             }
+
+            komnibusFab(palette: palette) { Task { await refresh() } }
+                .padding(20)
         }
         .task { await refresh() }
     }
@@ -807,75 +918,253 @@ public struct PullListView: View {
     }
 }
 
+// MARK: - 4. Guides Screen (1:1 Android GuidesScreen.kt Spotlight Hero!)
+
 public struct ReadingGuidesView: View {
     public let palette: KomnibusPaletteSpec
     @EnvironmentObject private var prefs: PreferencesStore
+    @State private var modeIndex = 0
+    @State private var searchQuery = ""
+    @State private var spotlightIndex = 0
+    @State private var selectedVibe = "All Runs"
+
+    private var spotlight: CuratedGuide {
+        ReadingGuidesCatalog.all[spotlightIndex % ReadingGuidesCatalog.all.count]
+    }
+
+    private var movieGuides: [CuratedGuide] {
+        ReadingGuidesCatalog.all.filter { $0.category == "Movies & TV" }
+    }
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .bottomTrailing) {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
-            VStack(alignment: .leading, spacing: 14) {
-                KomnibusPageTitleBadge(title: "Guides", tag: "DISCOVER", palette: palette, style: prefs.visualStyle)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    KomnibusPageTitleBadge(title: "Guides", tag: "DISCOVER", palette: palette, style: prefs.visualStyle)
+                    Spacer()
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.onBackground)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
+
+                HStack(spacing: 10) {
+                    komnibusChip(label: "Discover Runs (\(ReadingGuidesCatalog.all.count))", active: modeIndex == 0, palette: palette) { modeIndex = 0 }
+                    komnibusChip(label: "My Guides (0)", active: modeIndex == 1, palette: palette) { modeIndex = 1 }
+                }
+                .padding(.horizontal, 20)
+
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .foregroundStyle(palette.onSurfaceVariant)
+                    TextField("Search Doomsday, Hickman, Batman, Supergirl, noir...", text: $searchQuery)
+                        .foregroundStyle(palette.onBackground)
+                }
+                .padding(12)
+                .background(palette.surface, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(palette.outline.opacity(0.65), lineWidth: 1))
+                .padding(.horizontal, 20)
+
                 ScrollView {
-                    VStack(spacing: 14) {
-                        ForEach(ReadingGuidesCatalog.all) { guide in
-                            let doneCount = guide.steps.indices.filter { prefs.completedGuideSteps.contains("\(guide.id)_\($0)") }.count
-                            let progress = guide.steps.isEmpty ? 0.0 : Double(doneCount) / Double(guide.steps.count)
-                            KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack {
-                                        Text(guide.category.uppercased())
-                                            .font(.system(size: 10, weight: .black))
-                                            .foregroundStyle(palette.secondary)
-                                        Spacer()
-                                        Text("\(doneCount)/\(guide.steps.count) DONE")
-                                            .font(.system(size: 10, weight: .black))
-                                            .foregroundStyle(palette.onSurfaceVariant)
+                    VStack(alignment: .leading, spacing: 18) {
+                        // Spotlight Hero Card matching Android!
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 8) {
+                                Text(spotlight.badgeText)
+                                    .font(.system(size: 10, weight: .black))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(hex: 0xFFCC00), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(Color(hex: 0x101218))
+                                Text("\(spotlight.publisher) • \(spotlight.category.uppercased())")
+                                    .font(.system(size: 10, weight: .black))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(hex: spotlight.accentHex).opacity(0.75), in: RoundedRectangle(cornerRadius: 4))
+                                    .foregroundStyle(.white)
+                                Spacer()
+                                Button {
+                                    spotlightIndex = (spotlightIndex + 1) % ReadingGuidesCatalog.all.count
+                                } label: {
+                                    Label("NEXT", systemImage: "shuffle")
+                                        .font(.system(size: 10, weight: .black))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(.white.opacity(0.18), in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            HStack(alignment: .top, spacing: 14) {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Color(hex: spotlight.accentHex).opacity(0.45))
+                                    .frame(width: 82, height: 118)
+                                    .overlay {
+                                        Image(systemName: "sparkles")
+                                            .font(.title2)
+                                            .foregroundStyle(.white)
                                     }
-                                    Text(guide.title)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(spotlight.title)
                                         .font(.title3.bold())
-                                        .foregroundStyle(palette.onBackground)
-                                    Text(guide.subtitle)
-                                        .font(.caption)
-                                        .foregroundStyle(palette.onSurfaceVariant)
-                                    ProgressView(value: progress)
-                                        .tint(palette.primary)
-                                    Divider().overlay(palette.outline)
-                                    ForEach(Array(guide.steps.enumerated()), id: \.offset) { idx, step in
-                                        let key = "\(guide.id)_\(idx)"
-                                        let done = prefs.completedGuideSteps.contains(key)
-                                        Button {
-                                            var updated = prefs.completedGuideSteps
-                                            if done { updated.remove(key) } else { updated.insert(key) }
-                                            prefs.completedGuideSteps = updated
-                                        } label: {
-                                            HStack(spacing: 10) {
-                                                Image(systemName: done ? "checkmark.circle.fill" : "circle")
-                                                    .foregroundStyle(done ? palette.secondary : palette.primary)
-                                                Text(step)
-                                                    .font(.subheadline)
-                                                    .strikethrough(done)
-                                                    .foregroundStyle(done ? palette.onSurfaceVariant : palette.onBackground)
-                                                Spacer()
-                                            }
-                                            .padding(.vertical, 2)
-                                        }
-                                        .buttonStyle(.plain)
+                                        .foregroundStyle(.white)
+                                    Text("\(spotlight.yearRange) • \(spotlight.issueCount) key issues")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(Color(hex: 0xFFCC00))
+                                    Text(spotlight.subtitle)
+                                        .font(.subheadline)
+                                        .foregroundStyle(.white.opacity(0.88))
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("WHY YOU SHOULD READ IT")
+                                    .font(.system(size: 10, weight: .black))
+                                    .foregroundStyle(Color(hex: 0xFFCC00))
+                                Text(spotlight.whyReadIt)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.92))
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
+
+                            Button {
+                                // Marks guide started
+                            } label: {
+                                Label("ADD TO MY GUIDES & START", systemImage: "plus")
+                                    .font(.system(size: 12, weight: .black))
+                                    .tracking(0.6)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                                    .background(Color(hex: 0xE62429), in: RoundedRectangle(cornerRadius: 8))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(16)
+                        .background(
+                            LinearGradient(
+                                colors: [Color(hex: 0x0B1510), Color(hex: spotlight.accentHex).opacity(0.85)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            ),
+                            in: RoundedRectangle(cornerRadius: 16)
+                        )
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Color.black.opacity(0.6), lineWidth: 1.5))
+
+                        // READ BEFORE THE MOVIE
+                        KomnibusSectionHeader(title: "Read Before The Movie", palette: palette, style: prefs.visualStyle)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 14) {
+                                ForEach(movieGuides) { g in
+                                    guideStripCard(g)
+                                }
+                            }
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 6)
+                        }
+
+                        // BROWSE RUNS BY VIBE
+                        KomnibusSectionHeader(title: "Browse Runs By Vibe", palette: palette, style: prefs.visualStyle)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(ReadingGuidesCatalog.vibes, id: \.self) { vibe in
+                                    komnibusChip(label: vibe, active: selectedVibe == vibe, palette: palette) {
+                                        selectedVibe = vibe
                                     }
                                 }
-                                .padding(14)
                             }
+                        }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 14) {
+                                ForEach(ReadingGuidesCatalog.all.filter { selectedVibe == "All Runs" || $0.vibeCategory == selectedVibe }) { g in
+                                    guideStripCard(g)
+                                }
+                            }
+                            .padding(.trailing, 8)
+                            .padding(.bottom, 6)
                         }
                     }
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 24)
+                    .padding(.bottom, 86)
                 }
+            }
+
+            komnibusFab(palette: palette) {}
+                .padding(20)
+        }
+    }
+
+    private func guideStripCard(_ g: CuratedGuide) -> some View {
+        KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 10) {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(.black.opacity(0.35))
+                        .frame(width: 52, height: 74)
+                        .overlay { Image(systemName: "book.fill").foregroundStyle(.white) }
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 4) {
+                            Text(g.publisher)
+                                .font(.system(size: 8, weight: .black))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color(hex: 0x16A34A), in: RoundedRectangle(cornerRadius: 3))
+                                .foregroundStyle(.white)
+                            Text(g.badgeText)
+                                .font(.system(size: 8, weight: .black))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(Color(hex: 0xFFCC00), in: RoundedRectangle(cornerRadius: 3))
+                                .foregroundStyle(Color(hex: 0x101218))
+                        }
+                        Text(g.title)
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(12)
+                .frame(width: 268, alignment: .leading)
+                .background(
+                    LinearGradient(
+                        colors: [Color(hex: 0x0B1510), Color(hex: g.accentHex)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                )
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("WHY READ IT")
+                        .font(.system(size: 9, weight: .black))
+                        .foregroundStyle(palette.primary)
+                    Text(g.whyReadIt)
+                        .font(.caption2)
+                        .foregroundStyle(palette.onSurfaceVariant)
+                        .lineLimit(3)
+                    HStack {
+                        Text("\(g.category) • \(g.issueCount) issues")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.onSurfaceVariant)
+                        Spacer()
+                        Text("+ ADD RUN")
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundStyle(palette.primary)
+                    }
+                }
+                .padding(12)
+                .frame(width: 268, alignment: .leading)
+                .background(palette.surface)
             }
         }
     }
 }
+
+// MARK: - 5. Sources Screen (1:1 Android ExtensionsScreen.kt!)
 
 public struct SourcesView: View {
     public let palette: KomnibusPaletteSpec
@@ -887,40 +1176,118 @@ public struct SourcesView: View {
     @State private var testResult: String?
 
     public var body: some View {
-        ZStack {
+        ZStack(alignment: .bottomTrailing) {
             ComicPaperBackdrop(palette: palette, style: prefs.visualStyle, eInkMode: prefs.eInkModeEnabled)
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    KomnibusPageTitleBadge(title: "Sources", tag: "EXTENSIONS", palette: palette, style: prefs.visualStyle)
+                HStack(spacing: 14) {
+                    KomnibusPageTitleBadge(title: "Sources", tag: "HUB", palette: palette, style: prefs.visualStyle)
                     Spacer()
-                    Button { showAddServer = true } label: {
-                        Label("Add Server", systemImage: "plus")
-                            .font(.caption.bold())
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(palette.primary, in: RoundedRectangle(cornerRadius: 8))
-                            .foregroundStyle(palette.onPrimary)
-                    }
-                    .buttonStyle(.plain)
+                    Image(systemName: "arrow.triangle.2.circlepath")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.onBackground)
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(palette.onBackground)
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 14)
 
-                ScrollView {
-                    VStack(spacing: 12) {
-                        sourceCard(title: "Local Storage (Files.app)", subtitle: "CBZ, PDF, and image folders with non-destructive bookmarks", icon: "folder.fill")
-                        sourceCard(title: "Komnibus JS Extensions", subtitle: "JavaScriptCore sandbox ready for Komnibus JS plugins", icon: "puzzlepiece.extension.fill")
+                // Two wide yellow/secondary pill buttons matching Android!
+                HStack(spacing: 12) {
+                    Button { showAddServer = true } label: {
+                        Label("Add Folder", systemImage: "folder.badge.plus")
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(palette.secondary.opacity(palette.isDark ? 0.25 : 0.42), in: Capsule())
+                            .foregroundStyle(palette.onBackground)
+                    }
+                    .buttonStyle(.plain)
 
-                        if !prefs.selfHostedServers.isEmpty {
-                            KomnibusSectionHeader(title: "Self-Hosted Servers", palette: palette, style: prefs.visualStyle)
-                            ForEach(prefs.selfHostedServers) { srv in
-                                sourceCard(title: "\(srv.name) (\(srv.kind.rawValue))", subtitle: srv.baseUrl, icon: "server.rack")
+                    Button { showAddServer = true } label: {
+                        Label("Komga / OPDS", systemImage: "cloud.fill")
+                            .font(.subheadline.bold())
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .background(palette.secondary.opacity(palette.isDark ? 0.25 : 0.42), in: Capsule())
+                            .foregroundStyle(palette.onBackground)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        KomnibusSectionHeader(
+                            title: "Active Sources (\(1 + prefs.selfHostedServers.count))",
+                            palette: palette,
+                            style: prefs.visualStyle
+                        )
+
+                        // Local Comics row
+                        HStack(spacing: 14) {
+                            Image(systemName: "folder.fill")
+                                .font(.title3)
+                                .foregroundStyle(palette.onSurfaceVariant)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Local Comics")
+                                    .font(.headline)
+                                    .foregroundStyle(palette.onBackground)
+                                Text("LOCAL • Tap to browse catalog")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.onSurfaceVariant)
                             }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .foregroundStyle(palette.onSurfaceVariant)
                         }
+                        .padding(14)
+                        .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+
+                        ForEach(prefs.selfHostedServers) { srv in
+                            HStack(spacing: 14) {
+                                Image(systemName: "server.rack")
+                                    .font(.title3)
+                                    .foregroundStyle(palette.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(srv.name) (\(srv.kind.rawValue))")
+                                        .font(.headline)
+                                        .foregroundStyle(palette.onBackground)
+                                    Text(srv.baseUrl)
+                                        .font(.caption)
+                                        .foregroundStyle(palette.onSurfaceVariant)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .foregroundStyle(palette.onSurfaceVariant)
+                            }
+                            .padding(14)
+                            .background(palette.surface, in: RoundedRectangle(cornerRadius: 10))
+                        }
+
+                        KomnibusSectionHeader(
+                            title: "Subscribed Open Repositories",
+                            palette: palette,
+                            style: prefs.visualStyle
+                        )
+
+                        komnibusEmptyCard(
+                            icon: "circle.hexagongrid.fill",
+                            title: "No Repositories Added Yet",
+                            subtitle: "Add QuickJS plugin repos, Community Metadata & Calendar feeds, or Reading Guide packs using the + button.",
+                            buttonLabel: "Add Repository URL",
+                            palette: palette,
+                            style: prefs.visualStyle,
+                            onButton: { showAddServer = true }
+                        )
                     }
                     .padding(.horizontal, 20)
+                    .padding(.bottom, 86)
                 }
             }
+
+            komnibusFab(palette: palette) { showAddServer = true }
+                .padding(20)
         }
         .sheet(isPresented: $showAddServer) {
             NavigationStack {
@@ -961,25 +1328,9 @@ public struct SourcesView: View {
             }
         }
     }
-
-    private func sourceCard(title: String, subtitle: String, icon: String) -> some View {
-        KomnibusCard(palette: palette, style: prefs.visualStyle, cornerRadius: 12) {
-            HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.title2)
-                    .foregroundStyle(palette.secondary)
-                    .frame(width: 44, height: 44)
-                    .background(palette.elevated, in: RoundedRectangle(cornerRadius: 10))
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline).foregroundStyle(palette.onBackground)
-                    Text(subtitle).font(.caption).foregroundStyle(palette.onSurfaceVariant)
-                }
-                Spacer()
-            }
-            .padding(14)
-        }
-    }
 }
+
+// MARK: - Sheets
 
 public struct GlobalSearchSheet: View {
     public let palette: KomnibusPaletteSpec
