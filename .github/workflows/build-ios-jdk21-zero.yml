@@ -19,7 +19,7 @@ jobs:
     steps:
       - name: Ensure build tools (OpenJDK 21, autoconf, fontconfig, libffi, gh)
         run: |
-          for pkg in openjdk@21 autoconf fontconfig libffi gh; do
+          for pkg in openjdk@21 autoconf fontconfig libffi wget gh; do
             if ! brew list "$pkg" >/dev/null 2>&1; then
               HOMEBREW_NO_AUTO_UPDATE=1 brew install "$pkg" || true
             fi
