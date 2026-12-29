@@ -35,14 +35,14 @@ jobs:
             https://github.com/PojavLauncherTeam/android-openjdk-build-multiarch.git \
             "$RUNNER_TEMP/openjdk-ios"
 
-      - name: Cross-compile libffi 3.4.6 for iOS arm64
+      - name: Cross-compile libffi 3.8.3 for iOS arm64
         run: |
           IOS_SDK=$(xcrun --sdk iphoneos --show-sdk-path)
           IOS_CC=$(xcrun -find -sdk iphoneos clang)
           LIBFFI_PREFIX="$RUNNER_TEMP/libffi-ios"
           rm -rf "$RUNNER_TEMP/libffi-src" "$LIBFFI_PREFIX"
           mkdir -p "$RUNNER_TEMP/libffi-src"
-          curl -fL "https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz" \
+          curl -fL "https://github.com/libffi/libffi/releases/download/v3.8.3/libffi-3.8.3.tar.gz" \
             -o "$RUNNER_TEMP/libffi.tar.gz"
           tar -xzf "$RUNNER_TEMP/libffi.tar.gz" -C "$RUNNER_TEMP/libffi-src" --strip-components=1
           cd "$RUNNER_TEMP/libffi-src"
