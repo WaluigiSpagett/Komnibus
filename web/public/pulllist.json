@@ -1,0 +1,85 @@
+{
+  "updatedAt": "2027-01-02T17:00:00Z",
+  "items": [
+    {
+      "id": "seed_asm",
+      "title": "The Amazing Spider-Man #66",
+      "publisher": "Marvel",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_batman",
+      "title": "Batman #156",
+      "publisher": "DC",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_abs_bat",
+      "title": "Absolute Batman #4",
+      "publisher": "DC",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_ult_sm",
+      "title": "Ultimate Spider-Man #13",
+      "publisher": "Marvel",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_xmen",
+      "title": "Uncanny X-Men #9",
+      "publisher": "Marvel",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_abs_ww",
+      "title": "Absolute Wonder Woman #4",
+      "publisher": "DC",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_abs_supes",
+      "title": "Absolute Superman #4",
+      "publisher": "DC",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_transformers",
+      "title": "Transformers #16",
+      "publisher": "Image",
+      "releaseDate": "2027-01-06",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_venom",
+      "title": "Venom #3",
+      "publisher": "Marvel",
+      "releaseDate": "2027-01-13",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    },
+    {
+      "id": "seed_ff",
+      "title": "Fantastic Four #28",
+      "publisher": "Marvel",
+      "releaseDate": "2027-01-13",
+      "coverUrl": null,
+      "format": "WESTERN_COMIC"
+    }
+  ]
+}
