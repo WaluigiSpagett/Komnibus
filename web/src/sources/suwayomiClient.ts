@@ -111,7 +111,7 @@ export class SuwayomiClient {
       );
       return data.addExtensionStore.extensionStore.indexUrl;
     } catch {
-      const current = await this.fetchExtensionRepos().catch(() => []);
+      const current: string[] = await this.fetchExtensionRepos().catch(() => [] as string[]);
       const next = current.includes(indexUrl) ? current : [...current, indexUrl];
       await this.execute(
         `mutation SetRepos($repos: [String!]) {
