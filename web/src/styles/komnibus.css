@@ -159,6 +159,10 @@ select {
   gap: 16px;
 }
 
+.komnibus-scroll > * {
+  flex-shrink: 0;
+}
+
 /* Title Badge */
 .komnibus-title-badge-row {
   display: inline-flex;
@@ -223,6 +227,7 @@ select {
 .komnibus-card {
   border-radius: 14px;
   overflow: hidden;
+  flex-shrink: 0;
 }
 
 .komnibus-empty-card {
@@ -236,6 +241,7 @@ select {
 .komnibus-empty-icon-box {
   width: 56px;
   height: 56px;
+  flex-shrink: 0;
   border-radius: 14px;
   display: flex;
   align-items: center;
@@ -280,6 +286,7 @@ select {
   overflow-x: auto;
   padding: 2px 0;
   scrollbar-width: none;
+  flex-shrink: 0;
 }
 
 .komnibus-chip-row::-webkit-scrollbar {
@@ -302,10 +309,12 @@ select {
 /* Horizontal strips */
 .komnibus-hstrip {
   display: flex;
+  align-items: stretch;
   gap: 14px;
   overflow-x: auto;
   padding-bottom: 6px;
   scrollbar-width: none;
+  flex-shrink: 0;
 }
 
 .komnibus-hstrip::-webkit-scrollbar {
@@ -316,6 +325,7 @@ select {
 .komnibus-pull-card {
   width: 152px;
   min-width: 152px;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border-radius: 12px;
@@ -323,14 +333,16 @@ select {
 
 .komnibus-pull-cover {
   width: 100%;
-  aspect-ratio: 2 / 3;
+  height: 228px;
   object-fit: cover;
   display: block;
+  flex-shrink: 0;
 }
 
 .komnibus-pull-cover-placeholder {
   width: 100%;
-  aspect-ratio: 2 / 3;
+  height: 228px;
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -539,12 +551,14 @@ select {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  flex-shrink: 0;
 }
 
 /* Guide strip card */
 .komnibus-guide-card {
   width: 274px;
   min-width: 274px;
+  flex-shrink: 0;
   border-radius: 12px;
   display: flex;
   flex-direction: column;

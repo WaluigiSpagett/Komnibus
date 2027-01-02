@@ -23,61 +23,38 @@ function stripVariantSuffix(title) {
 }
 
 function inferPublisher(href, title) {
-  const upperHref = href.toUpperCase();
   const lowerTitle = title.toLowerCase();
   if (
-    lowerTitle.includes('batman') ||
-    lowerTitle.includes('superman') ||
-    lowerTitle.includes('wonder woman') ||
-    lowerTitle.includes('green lantern') ||
-    lowerTitle.includes('justice league') ||
-    lowerTitle.includes('flash') ||
-    lowerTitle.includes('aquaman') ||
-    lowerTitle.includes('nightwing') ||
-    lowerTitle.includes('supergirl') ||
-    lowerTitle.includes('metamorpho') ||
-    lowerTitle.includes('titans') ||
-    lowerTitle.includes('joker') ||
-    lowerTitle.includes('harley quinn') ||
-    upperHref.includes('DCD-') && lowerTitle.includes('dc ')
+    /\b(batman|superman|wonder woman|green lantern|justice league|flash|aquaman|nightwing|supergirl|metamorpho|titans|joker|harley quinn|absolute batman|absolute wonder woman|absolute superman|absolute flash|absolute green lantern|absolute martian|action comics|detective comics|robin|batgirl|catwoman|green arrow)\b/.test(
+      lowerTitle
+    )
   ) {
     return 'DC';
   }
   if (
-    upperHref.includes('PRH-') ||
-    lowerTitle.includes('spider-man') ||
-    lowerTitle.includes('x-men') ||
-    lowerTitle.includes('wolverine') ||
-    lowerTitle.includes('avengers') ||
-    lowerTitle.includes('venom') ||
-    lowerTitle.includes('daredevil') ||
-    lowerTitle.includes('iron man') ||
-    lowerTitle.includes('captain america') ||
-    lowerTitle.includes('thor') ||
-    lowerTitle.includes('hulk') ||
-    lowerTitle.includes('moon knight') ||
-    lowerTitle.includes('fantastic four') ||
-    lowerTitle.includes('deadpool') ||
-    lowerTitle.includes('marvel') ||
-    lowerTitle.includes('wonder man')
+    /\b(spider-man|x-men|wolverine|avengers|venom|daredevil|iron man|captain america|thor|hulk|moon knight|fantastic four|deadpool|marvel|wonder man|black panther|namor|magneto|dr\.? strange|doctor strange|silver surfer|scarlet witch|punisher|ghost rider|she-hulk|x-force|miles morales|star wars|alien:|predator)\b/.test(
+      lowerTitle
+    )
   ) {
     return 'Marvel';
   }
   if (
-    lowerTitle.includes('spawn') ||
-    lowerTitle.includes('transformers') ||
-    lowerTitle.includes('invincible') ||
-    lowerTitle.includes('saga') ||
-    lowerTitle.includes('walkin dead') ||
-    lowerTitle.includes('die:') ||
-    lowerTitle.includes('radiant black') ||
-    lowerTitle.includes('texas blood') ||
-    lowerTitle.includes('exquisite corpses') ||
-    lowerTitle.includes('g.i. joe')
+    /\b(spawn|transformers|invincible|saga|walking dead|die:|radiant black|texas blood|exquisite corpses|g\.i\. joe|ice cream man|witchblade|monstress)\b/.test(
+      lowerTitle
+    )
   ) {
     return 'Image';
   }
+  if (/\b(vol\.|omnibus|manga|manhwa)\b/.test(lowerTitle)) {
+    return 'Manga';
+  }
   return 'Indie';
+}
+
+function isExcludedKidsBook(title) {
+  return /\b(step into reading|little golden book|peppa pig|disney princess|disney zootopia|disney stitch|disney frozen|paw patrol|bluey|sesame street|thomas & friends|barbie|coloring book|activity book)\b/i.test(
+    title
+  );
 }
 
 function parseFreshComicsHtml(html, releaseDate) {
@@ -90,12 +67,12 @@ function parseFreshComicsHtml(html, releaseDate) {
     const coverUrl = decodeHtml(m[2]);
     const rawTitle = decodeHtml(m[3]);
     const title = stripVariantSuffix(rawTitle);
-    if (!title || title.length < 2) continue;
+    if (!title || title.length < 2 || isExcludedKidsBook(title)) continue;
     const dedupKey = title.toLowerCase().replace(/[^a-z0-9#]/g, '');
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
     const publisher = inferPublisher(href, title);
-    const isManga = /\(manga\)|\bmanga\b|manhwa|volume\s+\d+|vol\.\s*\d+/i.test(title);
+    const isManga = publisher === 'Manga' || /\(manga\)|\bmanga\b|manhwa|volume\s+\d+|vol\.\s*\d+/i.test(title);
     items.push({
       id: href.replace(/[^a-zA-Z0-9_-]/g, '_'),
       title,
@@ -127,7 +104,7 @@ async function fetchWeek(dateStr) {
   return parseFreshComicsHtml(html, dateStr);
 }
 
-const MAIN_PUBLISHERS_PRIORITY = { Marvel: 0, DC: 1, Image: 2, Indie: 3 };
+const MAIN_PUBLISHERS_PRIORITY = { Marvel: 0, DC: 1, Image: 2, Indie: 3, Manga: 4 };
 
 async function main() {
   const weeks = [upcomingWednesday(0), upcomingWednesday(1)];
@@ -136,7 +113,14 @@ async function main() {
     try {
       const items = await fetchWeek(w);
       console.log(`Fetched ${items.length} issues for ${w}`);
-      all = all.concat(items.slice(0, 60));
+      // Sort mainstream publishers to the front before slicing
+      items.sort((a, b) => {
+        const pa = MAIN_PUBLISHERS_PRIORITY[a.publisher] ?? 9;
+        const pb = MAIN_PUBLISHERS_PRIORITY[b.publisher] ?? 9;
+        if (pa !== pb) return pa - pb;
+        return a.title.localeCompare(b.title);
+      });
+      all = all.concat(items.slice(0, 80));
     } catch (err) {
       console.warn(`Warning: failed fetching ${w}:`, err.message);
     }
